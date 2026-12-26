@@ -270,6 +270,14 @@ static void key_reached_globals(KeyWords& h, const Module& m, const CodeRefs& re
     }
 }
 
+// A function from the memo: its hash, and the host functions it calls marked as called, as the optimizer would.
+static void reused(FuncCode& code) {
+    hash_code(code);
+    for (const CallFix& c : code.calls)
+        if (c.target->undefined)
+            std::atomic_ref<bool>(c.target->undefined_called).store(true, std::memory_order_relaxed);
+}
+
 bool Executable::memo(IR::Function& f, int level) {
     FuncMemo* fm = func_memo;
     FuncCodeCache* cc = func_code_cache;
@@ -303,7 +311,7 @@ bool Executable::memo(IR::Function& f, int level) {
         }
         bool trig = false, trig2 = false;
         for (Function* c : p->refs.callees.list) {
-            if (c->undefined) return false;
+            if (c->undefined && !target_host_function(c->name)) return false;
             key_callee_facts(h, *c);
             trig |= c->is_runtime && (c->name == "sinf" || c->name == "cosf");
             trig2 |= c->is_runtime && (c->name == "sin" || c->name == "cos");
@@ -337,6 +345,8 @@ bool Executable::memo(IR::Function& f, int level) {
         for (const Function* g : s_->memo.calls)
             if (!exact && level > 0 && (g->name == "memset" || g->name == "memmove")) p->mem.push_back(const_cast<Function*>(g));
         if (exact) p->stored_key = {};
+        // The key has every thread-local global by name, so code that needs the slot finds it at the same ordinal.
+        if (s_->memo.tls_slot >= 0) p->refs.globals.ordinal(s_->memo.tls_slot);
         return true;
     };
     if (!make_key(!f.c_runtime)) return delete p, false;
@@ -353,7 +363,7 @@ bool Executable::memo(IR::Function& f, int level) {
                 delete out;
             } else if (!fm->verify) {
                 ++fm->hits;
-                hash_code(*out);
+                reused(*out);
                 f.code = out;
                 delete p;
                 return true;
@@ -373,7 +383,7 @@ bool Executable::memo(IR::Function& f, int level) {
             delete out;
         } else if (out && !fm->verify) {
             ++fm->hits;
-            hash_code(*out);
+            reused(*out);
             f.code = out;
             delete p;
             return true;
@@ -393,7 +403,7 @@ bool Executable::memo(IR::Function& f, int level) {
             delete out;
         } else if (out && !cc->verify) {
             ++cc->hits;
-            hash_code(*out);
+            reused(*out);
             out->cached = {std::move(p->pack_key), {}, it->second};
             f.code = out;
             delete p;

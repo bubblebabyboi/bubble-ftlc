@@ -48,3 +48,8 @@ build/cross-$target $flags $defines -fsigned-char -Isrc -I$gen src/unity.cpp -o 
 `build/a64-macos/ftlc` is `ftlc-a64-macos` of `checksums.txt`. The other cross compilers take
 `-DFTL_ARCH_X64 -DFTL_OS_WINDOWS` (`x64-windows`), `-DFTL_ARCH_WASM64 -DFTL_OS_WASI` (`wasm64-wasi`) and
 `-DFTL_ARCH_WASM32 -DFTL_OS_WASI` (`wasm32-wasi`).
+
+This cross build leaves out the cache of precompiled runtime code, which is recorded by running the compiler. To
+include it on an arm64 Mac, follow the first section there instead, with `build/mkembed src build/gen a64-macos`, the
+two defines above added to `flags`, `shasum -a 256` for `sha256sum`, and no `-static`. The code signature contains the
+output's file name, so give stages 2 and 3 the same name in different directories before comparing them.

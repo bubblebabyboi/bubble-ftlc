@@ -57,9 +57,11 @@ struct KeyWords {
     }
 };
 
-// What a function's code can refer to that its IR does not name yet: the runtime functions passes insert calls to.
+// What a function's code can refer to that its IR does not name yet: the runtime functions passes insert calls to, and
+// on macOS the global that holds the key of the thread-local storage (-1: none).
 struct MemoContext {
     Vec<const IR::Function*> calls;
+    i32 tls_slot = -1;
     void find(const IR::Module& m) {
         calls.clear();
         for (const IR::Function* g : m.funcs)
@@ -67,6 +69,10 @@ struct MemoContext {
                 && (g->name == "memset" || g->name == "memmove" || g->name == "__ftl_sincosf2" || g->name == "__ftl_sincos2"
                     || g->name == "__ftl_fd_write"))
                 calls.push_back(g);
+        tls_slot = -1;
+        if constexpr (target_os_macos)
+            for (usize g = 0; g < m.globals.size() && tls_slot < 0; ++g)
+                if (m.globals[g].name == "__ftl_tls_slot") tls_slot = i32(g);
     }
 };
 

@@ -5,6 +5,7 @@
 
 #include "arch/a64/a64_asm.h"
 #include "backend/funcalloc.h"
+#include "backend/memo.h"
 #include "ir/cfg.h"
 #include "ir/passes.h"
 #include "ir/util.h"
@@ -49,6 +50,8 @@ struct FuncCode {
     A64Asm a;
     Vec<DataFix> data;
     Vec<CallFix> calls;
+    FuncCodeCache::Code cached;
+    bool handwritten = false;
 };
 
 bool is_fp(Ty t) { return t == Ty::F64 || t == Ty::F32; }
@@ -2477,20 +2480,71 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
     return false;
 }
 
-void generate(Function* f, const Module& m, FuncCode& out, bool optimized) {
+void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode& out) {
     codegen_fn = f->name.c_str();
-    if (emit_handwritten(f, m, out)) return;
+    if ((out.handwritten = emit_handwritten(f, m, out))) return;
     if (f->naked_asm)
         for (const Inst* i : insts_of(*f))
             if (is_asm(i, AsmOp::NakedBlob)) {
                 for (char c : m.strings[asm_arg(i)]) out.a.code.push_back(u8(c));
                 return;
             }
-    FuncGen g(*f, m, out, optimized, false);
+    FuncGen g(*f, m, out, opts.optimize, false);
     g.run();
     if (!g.out_of_range) return;
     out.a.code.clear(), out.data.clear(), out.calls.clear();
-    FuncGen(*f, m, out, optimized, true).run();
+    FuncGen(*f, m, out, opts.optimize, true).run();
+}
+
+void hash_code(FuncCode&) {}
+
+String encode_code(const FuncCode& fc, CodeRefs& refs) {
+    String out;
+    // Never reused: which functions such code calls depends on the module, not on the body its key has.
+    if (fc.handwritten) return out;
+    code_put(out, fc.a.code.size());
+    out.append(reinterpret_cast<const char*>(fc.a.code.data()), fc.a.code.size());
+    code_put(out, fc.data.size());
+    for (const DataFix& d : fc.data) {
+        i32 k = (d.is_string ? refs.strings : refs.globals).find(d.index);
+        if (k < 0) return {};
+        code_put(out, u64(d.at) | u64(u8(d.kind)) << 32 | u64(d.is_string) << 40);
+        code_put(out, u64(k));
+        code_put(out, u64(d.addend));
+    }
+    code_put(out, fc.calls.size());
+    for (const CallFix& c : fc.calls) {
+        i32 k = refs.callees.find(c.target);
+        if (k < 0) return {};
+        code_put(out, u64(c.at) | u64(k) << 32);
+    }
+    return out;
+}
+
+bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc) {
+    u64 n = 0;
+    if (!code_get(in, n) || n > in.size()) return false;
+    fc.a.code.resize(n);
+    if (n) std::memcpy(fc.a.code.data(), in.data(), n);
+    in.remove_prefix(n);
+    if (!code_get(in, n) || n > in.size() / 24) return false;
+    fc.data.reserve(n);
+    for (u64 k = 0; k < n; ++k) {
+        u64 bits, index, addend;
+        if (!code_get(in, bits) || !code_get(in, index) || !code_get(in, addend)) return false;
+        bool is_string = bits >> 40 & 1;
+        const Vec<i32>& list = (is_string ? refs.strings : refs.globals).list;
+        if (index >= list.size() || u64(u32(bits)) + 4 > fc.a.code.size() || u8(bits >> 32) > u8(RelocKind::A64Lo12)) return false;
+        fc.data.push_back({u32(bits), list[index], i64(addend), is_string, RelocKind(u8(bits >> 32))});
+    }
+    if (!code_get(in, n) || n > in.size() / 8) return false;
+    fc.calls.reserve(n);
+    for (u64 k = 0; k < n; ++k) {
+        u64 c;
+        if (!code_get(in, c) || c >> 32 >= refs.callees.size() || u64(u32(c)) + 4 > fc.a.code.size()) return false;
+        fc.calls.push_back({u32(c), refs.callees.list[c >> 32]});
+    }
+    return in.empty();
 }
 
 }
@@ -2502,6 +2556,7 @@ void generate(Function* f, const Module& m, FuncCode& out, bool optimized) {
 struct ExecutableState {
     FuncCode entry;
     i32 tcb = -1;
+    MemoContext memo;
 };
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__FTLC__)
 #pragma GCC diagnostic pop
@@ -2515,6 +2570,7 @@ void Executable::begin(IR::Module& m) {
     A64Asm& a = s_->entry.a;
     Function* exit_fn = find_function(m, "__ftl_exit");
     s_->tcb = add_tcb_global(m);
+    if (memo_on) s_->memo.find(m);
     if constexpr (target_os_macos) {
         for (u32 k = 0; k < 3; ++k) a.ins(mov_reg(1, 19 + k, k));
     } else {
@@ -2554,16 +2610,6 @@ void Executable::begin(IR::Module& m) {
     a.ins(brk0());
 }
 
-FuncMemo* func_memo = nullptr;
-void FuncMemo::init() {}
-bool Executable::memo(IR::Function&, int) { return false; }
-
-void Executable::take(IR::Function& f) {
-    auto* code = new FuncCode;
-    f.code = code;
-    generate(&f, *m_, *code, opts_.optimize);
-}
-
 Executable::CodeFacts Executable::code_facts(const IR::Function& f) {
     return {u32(static_cast<const FuncCode*>(f.code)->a.code.size()), 0, 0};
 }
@@ -2589,6 +2635,7 @@ void Executable::write(const char* path) {
         Unique<FuncCode> owned(static_cast<FuncCode*>(m.funcs[k]->code));
         m.funcs[k]->code = nullptr;
         FuncCode& fc = *owned;
+        if (func_code_cache) func_code_cache->fresh.push_back(std::move(fc.cached));
         if (fc.a.code.empty()) continue;
         u32 al = max<u32>(16, m.funcs[k]->align);
         link.code_align = max(link.code_align, al);
