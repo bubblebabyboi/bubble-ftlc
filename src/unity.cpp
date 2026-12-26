@@ -109,6 +109,9 @@
 #include "arch/wasm/locals.cpp"
 #include "arch/wasm/codegen.cpp"
 #endif
+#if defined(FTL_ARCH_X64)
+#include "backend/memo.cpp"
+#endif
 #if defined(FTL_OS_LINUX) || defined(FTL_OS_WINDOWS)
 #include "os/dwarf.cpp"
 #include "os/linux/elf.cpp"
