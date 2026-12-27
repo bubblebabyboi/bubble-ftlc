@@ -395,7 +395,7 @@ Vec<Vec<Function*>> call_graph_sccs(Module& m, CallLists& calls, const Vec<u8>* 
         for_each_function(m, m.funcs, [&](Function&, usize k) {
             if (keep && !(*keep)[k]) return;
             for (Function* g : calls.of_listed(k))
-                if (u32 p = calls.position(g); !keep || (*keep)[p]) succ[k].push_back(p);
+                if (u32 p = calls.position(g); !keep || (p != outside && (*keep)[p])) succ[k].push_back(p);
         });
     }
     UnorderedMap<Function*, u32> extra;
@@ -1913,13 +1913,15 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         bool outside = false;
         for (usize k = 0; k < nf && !outside; ++k)
             for (Function* g : calls.of_listed(k))
-                if (u32 p = calls.position(g); p == ~u32{0}) outside = true;
-                else ++start[p];
+                // A function of the system has no body here, and nothing to do with this.
+                if (u32 p = calls.position(g); p != ~u32{0}) ++start[p];
+                else outside |= !g->blocks.empty();
         if (!outside) {
             for (usize p = 0; p < nf; ++p) start[p + 1] += start[p];
             Vec<u32> caller(start[nf]);
             for (usize k = nf; k-- > 0;)
-                for (Function* g : calls.of_listed(k)) caller[--start[calls.position(g)]] = u32(k);
+                for (Function* g : calls.of_listed(k))
+                    if (u32 p = calls.position(g); p != ~u32{0}) caller[--start[p]] = u32(k);
             keep.assign(nf, 0);
             Vec<u32> work;
             for (usize k = 0; k < nf; ++k)
@@ -2255,6 +2257,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         UnorderedSet<const Function*> members_gone;
         auto member_live_sites = [&](Function* g) {
             return live_sites(g) - std::count(member_dead.begin(), member_dead.end(), u32(id(g)));
+        };
+        auto nothing_forced = [&](const Function* f) {
+            return none_of(callee_ids[id(f)], [&](u32 g) { return forced_id[g] || intrinsic[g]; });
         };
         auto process_member = [&](Function* f, UnorderedMap<u32, i32>& delta, u8& any_change) {
             if (vector_only) {
@@ -2839,7 +2844,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 for (usize k = 0; k < scc.size() && split; ++k)
                     if (late[k] == round && (largest == scc.size() || size_of[id(scc[k])] > size_of[id(scc[largest])])) largest = k;
                 for (usize k = 0; k < scc.size(); ++k)
-                    if ((late.empty() ? 0 : late[k]) == round && k != largest)
+                    if ((late.empty() ? 0 : late[k]) == round && k != largest && !(vector_only && nothing_forced(scc[k])))
                         tasks.push_back(helpers.defer([&, k] { process_member(scc[k], deltas[k], changed[k]); }));
                 if (largest < scc.size()) process_member(scc[largest], deltas[largest], changed[largest]);
                 for (DeferredTask* t : tasks) helpers.wait(t);
