@@ -328,9 +328,9 @@ class CallLists {
     // `also` is run on each function in the same loop. Without `every` that finds the positions of the callees, too.
     template <class F>
     CallLists(Module& m, bool every, F&& also)
-        : lists_(m.funcs.size()), every_(every ? m.funcs.size() : 0), at_(every ? 0 : m.funcs.size()) {
+        : m_(m), lists_(m.funcs.size()), every_(every ? m.funcs.size() : 0), at_(every ? 0 : m.funcs.size()) {
         const Vec<Function*>& funcs = m.funcs;
-        for (usize k = 0; k < funcs.size(); ++k) pos_.emplace(funcs[k], u32(k));
+        number_functions(m);
         for_each_function(m, funcs, [&](Function& f, usize k) {
             also(f, k);
             lists_[k] = scan(&f, every ? &every_[k] : nullptr);
@@ -339,9 +339,9 @@ class CallLists {
             for (const Function* g : lists_[k]) at_[k].push_back(position(g));
         });
     }
-    CallLists(Module& m, Vec<Vec<Function*>>&& every) : lists_(m.funcs.size()), every_(std::move(every)) {
+    CallLists(Module& m, Vec<Vec<Function*>>&& every) : m_(m), lists_(m.funcs.size()), every_(std::move(every)) {
         const Vec<Function*>& funcs = m.funcs;
-        for (usize k = 0; k < funcs.size(); ++k) pos_.emplace(funcs[k], u32(k));
+        number_functions(m);
         for_each_function(m, funcs, [&](Function&, usize k) {
             for (Function* g : every_[k])
                 if (inlining_callee(g)) lists_[k].push_back(g);
@@ -350,13 +350,9 @@ class CallLists {
     Vec<Function*>& every_listed(usize k) { return every_[k]; }
     const Vec<Function*>& of_listed(usize k) const { return lists_[k]; }
     Vec<Vec<u32>> take_positions() { return std::move(at_); }
-    const UnorderedMap<const Function*, u32>& positions() const { return pos_; }
-    u32 position(const Function* f) const {
-        auto it = pos_.find(f);
-        return it == pos_.end() ? ~u32{0} : it->second;
-    }
+    u32 position(const Function* f) const { return function_position(m_, f); }
     const Vec<Function*>& of(Function* f) {
-        if (auto it = pos_.find(f); it != pos_.end()) return lists_[it->second];
+        if (u32 p = position(f); p != ~u32{0}) return lists_[p];
         auto [it, fresh] = extra_.try_emplace(f);
         if (fresh) it->second = scan(f);
         return it->second;
@@ -384,7 +380,7 @@ class CallLists {
     }
     Mutex hidden_mu_;
     Vec<Pair<const Function*, const Function*>> hidden_;
-    UnorderedMap<const Function*, u32> pos_;
+    const Module& m_;
     Vec<Vec<Function*>> lists_, every_;
     Vec<Vec<u32>> at_;
     UnorderedMap<const Function*, Vec<Function*>> extra_;
@@ -399,7 +395,7 @@ Vec<Vec<Function*>> call_graph_sccs(Module& m, CallLists& calls, const Vec<u8>* 
         for_each_function(m, m.funcs, [&](Function&, usize k) {
             if (keep && !(*keep)[k]) return;
             for (Function* g : calls.of_listed(k))
-                if (u32 p = calls.position(g); !keep || (*keep)[p]) succ[k].push_back(p);
+                if (u32 p = calls.position(g); !keep || (p != outside && (*keep)[p])) succ[k].push_back(p);
         });
     }
     UnorderedMap<Function*, u32> extra;
@@ -1917,13 +1913,15 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         bool outside = false;
         for (usize k = 0; k < nf && !outside; ++k)
             for (Function* g : calls.of_listed(k))
-                if (u32 p = calls.position(g); p == ~u32{0}) outside = true;
-                else ++start[p];
+                // A function of the system has no body here, and nothing to do with this.
+                if (u32 p = calls.position(g); p != ~u32{0}) ++start[p];
+                else outside |= !g->blocks.empty();
         if (!outside) {
             for (usize p = 0; p < nf; ++p) start[p + 1] += start[p];
             Vec<u32> caller(start[nf]);
             for (usize k = nf; k-- > 0;)
-                for (Function* g : calls.of_listed(k)) caller[--start[calls.position(g)]] = u32(k);
+                for (Function* g : calls.of_listed(k))
+                    if (u32 p = calls.position(g); p != ~u32{0}) caller[--start[p]] = u32(k);
             keep.assign(nf, 0);
             Vec<u32> work;
             for (usize k = 0; k < nf; ++k)
@@ -1938,7 +1936,13 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 if (forced(m.funcs[k])) {
                     keep[k] = 1;
                     for (u32 e = start[k]; e < start[k + 1]; ++e) keep[caller[e]] = 1;
+                    work.push_back(u32(k));
                 }
+            // Nothing is copied within a cycle of calls. All functions of one can be reached from each of them.
+            Vec<u8> reached(nf, 0);
+            while (!work.empty())
+                for (Function* g : calls.of_listed(take_back(work)))
+                    if (u32 p = calls.position(g); p != ~u32{0} && !reached[p]) keep[p] = reached[p] = 1, work.push_back(p);
         }
     }
     auto sccs = call_graph_sccs(m, calls, keep.empty() ? nullptr : &keep);
@@ -1951,6 +1955,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         ~ClearIds() { for (auto& scc : s) for (Function* f : scc) f->inline_id = ~0u; }
     } clear_ids{sccs};
     auto id = [&](const Function* g) -> usize { return min(g->inline_id, n); };
+    Vec<u8> forced_id(n + 1, 0);
+    for (const Function* f : forced_set) forced_id[id(f)] = 1;
+    forced_id[n] = 0;
     Vec<u32> call_sites(n + 1, 0), size_of(n + 1, 0);
     Vec<u64> branchy(n + 1, 0);
     Vec<u64> loop_bounds(n + 1, 0);
@@ -2257,12 +2264,15 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         auto member_live_sites = [&](Function* g) {
             return live_sites(g) - std::count(member_dead.begin(), member_dead.end(), u32(id(g)));
         };
+        auto nothing_forced = [&](const Function* f) {
+            return none_of(callee_ids[id(f)], [&](u32 g) { return forced_id[g] || intrinsic[g]; });
+        };
         auto process_member = [&](Function* f, UnorderedMap<u32, i32>& delta, u8& any_change) {
             if (vector_only) {
                 bool any_vector = false, any_forced = false;
                 for (u32 g : callee_ids[id(f)])
                     if (g < n && !(scc.size() > 1 && member_pos.contains(all[g])))
-                        any_vector |= intrinsic[g], any_forced |= forced(all[g]);
+                        any_vector |= intrinsic[g], any_forced |= forced_id[g] != 0;
                 if (!any_vector && !any_forced) return;
                 if (!sized[id(f)] && (any_vector || forced(f))) finish_function(f);
                 else if (!sized[id(f)])
@@ -2840,7 +2850,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 for (usize k = 0; k < scc.size() && split; ++k)
                     if (late[k] == round && (largest == scc.size() || size_of[id(scc[k])] > size_of[id(scc[largest])])) largest = k;
                 for (usize k = 0; k < scc.size(); ++k)
-                    if ((late.empty() ? 0 : late[k]) == round && k != largest)
+                    if ((late.empty() ? 0 : late[k]) == round && k != largest && !(vector_only && nothing_forced(scc[k])))
                         tasks.push_back(helpers.defer([&, k] { process_member(scc[k], deltas[k], changed[k]); }));
                 if (largest < scc.size()) process_member(scc[largest], deltas[largest], changed[largest]);
                 for (DeferredTask* t : tasks) helpers.wait(t);
@@ -2946,6 +2956,35 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (loop_stats_on) note_loop(work * work_ns, threads, start);
         }
     }
+    // At -O0 a program without vector code only gets copies of the small functions in forced_set. Once those are complete,
+    // their callers do not depend on each other. Level by level, the threads would mostly wait.
+    if (vector_only && !contains(intrinsic, u8{1})) {
+        by_level = false;
+        Vec<u32> small, callers;
+        for (usize s = 0; s < sccs.size(); ++s)
+            if (any_of(sccs[s], [&](const Function* f) { return forced_id[id(f)] != 0; })) small.push_back(u32(s));
+            else if (any_of(sccs[s], [&](const Function* f) {
+                         return any_of(callee_ids[id(f)], [&](u32 g) { return forced_id[g] != 0; });
+                     }))
+                callers.push_back(u32(s));
+        std::ranges::stable_sort(small, {}, [&](u32 s) { return level[s]; });
+        TaskQueue here(false, 0);
+        for (u32 s : small) process(s, here);
+        u64 work = 0;
+        usize tasks = 0;
+        Vec<u32> order = largest_first(callers.size(), [&](usize k) {
+            u64 w = 0;
+            for (const Function* f : sccs[callers[k]]) {
+                w += u64(f->next_id);
+                for (u32 g : callee_ids[id(f)]) w += forced_id[g] ? size_of[g] : 0;
+            }
+            return w;
+        }, work);
+        for (u32& k : order) k = callers[k];
+        for (u32 s : callers)
+            if (sccs[s].size() > 1) tasks += sccs[s].size();
+        parallel_for_with_tasks(order, work * work_ns, tasks, process);
+    }
     Vec<Vec<u32>> waves(by_level ? levels : 0);
     for (usize s = 0; s < sccs.size() && by_level; ++s) waves[level[s]].push_back(u32(s));
     for (Vec<u32>& wave : waves) {
@@ -3034,7 +3073,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     for (usize k = 0; k < m.funcs.size(); ++k)
         if (changed_here.contains(m.funcs[k])) rescan(k);
     if (!vector_only) {
-        mark_reachable(m, callees, &calls.positions());
+        mark_reachable(m, callees);
         Vec<Function*> kept;
         Vec<Vec<Inst*>> kept_calls;
         UnorderedMap<const Function*, u32> kept_pos;
@@ -3110,15 +3149,17 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         any |= !lates.empty();
     }
     if (!any) return false;
-    drop_uncalled_functions(m, callees, &calls.positions());
+    drop_uncalled_functions(m, callees);
     return !vector_only || vector_inlined;
 }
 
 static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const FuncPositions* known_pos) {
-    FuncPositions own;
-    if (!known_pos)
-        for (usize k = 0; k < m.funcs.size(); ++k) own.emplace(m.funcs[k], u32(k));
-    const FuncPositions& pos = known_pos ? *known_pos : own;
+    if (!known_pos) number_functions(m);
+    auto position = [&](const Function* f) {
+        if (!known_pos) return function_position(m, f);
+        auto it = known_pos->find(f);
+        return it == known_pos->end() ? ~u32{0} : it->second;
+    };
     Vec<Function*> work;
     for (Function* f : m.funcs) {
         f->reachable = f == m.main || f->name == "__ftl_exit"
@@ -3137,8 +3178,8 @@ static void mark_reachable(Module& m, const Vec<Vec<Function*>>& callees, const 
     while (!work.empty()) {
         Function* f = take_back(work);
         for (Function* g : f->fnptr_table) visit(g);
-        if (auto it = pos.find(f); it != pos.end()) {
-            for (Function* g : callees[it->second]) visit(g);
+        if (u32 p = position(f); p != ~u32{0}) {
+            for (Function* g : callees[p]) visit(g);
         } else {
             for (Inst* i : insts_of(*f))
                 if (i->op == Op::Call) visit(i->callee);

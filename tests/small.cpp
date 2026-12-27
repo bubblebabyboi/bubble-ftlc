@@ -30,6 +30,7 @@ static const std::vector<Program> all = {
     {"tinyxml2", {}},
     {"json", {"-Itests/programs/json"}},
     {"fmt", {"-Itests/programs/fmt"}},
+    {"inline", {}},
 };
 
 static Args sources(const fs::path& dir) {
