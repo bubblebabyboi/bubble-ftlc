@@ -2,6 +2,80 @@
 
 ## Results
 
+Median times on an Apple M4 with nothing else running, 27 December 2026. [`benchmarks/m4.txt`](../benchmarks/m4.txt)
+has every single run.
+
+| Code | Option | GCC 15 | Clang 23 | FTLC 0.4.26 | **bubble-ftlc** | Less time than FTLC |
+|---|---|--:|--:|--:|--:|--:|
+| nlohmann/json | `-O0` | 1.31 s | 671 ms | 42.0 ms | **37.9 ms** | 10% |
+| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 59.9 ms | **52.7 ms** | 12% |
+| SQLite | `-O0` | 2.02 s | 477 ms | 90.0 ms | **88.3 ms** | 2% |
+| SQLite | `-O3` | 17.5 s | 5.07 s | 209 ms | **202 ms** | 3% |
+| zstd | `-O0` | 1.53 s | 598 ms | 44.1 ms | **39.3 ms** | 11% |
+| zstd | `-O3` | 5.76 s | 1.35 s | 82.3 ms | **74.5 ms** | 9% |
+| FTLC itself | `-O0` | – | 19.7 s | 765 ms | **650 ms** | 15% |
+| FTLC itself | `-O3` | – | 79.4 s | 1.54 s | **1.39 s** | 9% |
+| Lua | `-O0` | 510 ms | 238 ms | 38.0 ms | **33.2 ms** | 13% |
+| Lua | `-O3` | 1.24 s | 447 ms | 81.0 ms | **71.5 ms** | 12% |
+| zlib | `-O0` | 262 ms | 143 ms | 15.4 ms | **13.1 ms** | 15% |
+| zlib | `-O3` | 528 ms | 243 ms | 23.3 ms | **20.9 ms** | 10% |
+| cJSON | `-O0` | 130 ms | 84.5 ms | 8.7 ms | **7.2 ms** | 17% |
+| cJSON | `-O3` | 384 ms | 151 ms | 14.8 ms | **12.4 ms** | 16% |
+| fmt | `-O0` | 733 ms | – | 36.2 ms | **31.9 ms** | 12% |
+| fmt | `-O3` | 2.07 s | – | 52.3 ms | **46.5 ms** | 11% |
+| tinyxml2 | `-O0` | 225 ms | 104 ms | 16.5 ms | **14.0 ms** | 15% |
+| tinyxml2 | `-O3` | 1.08 s | 258 ms | 28.1 ms | **21.2 ms** | 24% |
+
+Over all rows bubble-ftlc takes 12.2% less time than FTLC (95% range 12.1% to 12.3%). Clang takes about 14 times as
+long as bubble-ftlc, and GCC about 30 times.
+
+Two results are missing. FTLC's source does not support GCC on macOS, and Clang 23 does not accept fmt 11.0.2.
+
+## How it was measured
+
+- **Machine:** a Mac mini rented from AWS (`mac-m4.metal`): Apple M4, 4 fast and 6 efficient cores, 24 GB, macOS
+  26.7.4.
+- **What is timed:** from starting the compiler to a finished program, linking included.
+- **Runs:** 30 of FTLC and bubble-ftlc and 10 of GCC and Clang for each row; for FTLC's own source 15 and 5. The
+  compilers took turns in random order.
+- **GCC and Clang** compiled each source file in its own process, up to ten at once, and then linked, as `make -j`
+  does. FTLC takes all files in one command.
+- **No caches** and no precompiled headers.
+- **Same output:** FTLC and bubble-ftlc wrote identical programs for all nine codebases at `-O0`, `-O3` and `-Os`.
+
+| Compiler | Version |
+|---|---|
+| GCC | 15.3.0, Homebrew |
+| Clang | 23.1.8, Homebrew |
+| FTLC | 0.4.26, the official Mac download |
+| bubble-ftlc | commit `7a2c6b2`, built on that machine with `src/tools/macos_clang.sh` |
+
+| Code | What is compiled |
+|---|---|
+| nlohmann/json 3.11.3 | a 15-line C++ program that writes and reads JSON with the single-header library |
+| SQLite 3.46.1 | `sqlite3.c` and `shell.c`, 289,000 lines of C |
+| zstd 1.5.6 | the library's common, compress and decompress parts and an example, 27,000 lines of C |
+| FTLC | bubble-ftlc's own source as one C++ file |
+| Lua 5.4.7 | the interpreter, 24,000 lines of C |
+| zlib 1.3.1 | the library and `minigzip`, 10,000 lines of C |
+| cJSON 1.7.18 | the library and its test program, 3,400 lines of C |
+| fmt 11.0.2 | `format.cc` and a small C++ program that formats with it |
+| tinyxml2 10.0.0 | the library and its test program, 5,800 lines of C++ |
+
+## What this does not say
+
+These are compile times only. They say nothing about how fast the compiled programs run, and `-O3` does not mean the
+same work in each compiler. FTLC also has an advantage by design: its standard library is built into the compiler,
+where GCC and Clang read headers from disk.
+
+FTLC and bubble-ftlc can be compared exactly, because they write the same bytes.
+
+## On a busy Mac
+
+The same comparison on an Apple M3 laptop, 26 December 2026, while other programs kept every core busy. Everything
+takes longer and the numbers are noisy, but the picture is the same: bubble-ftlc takes about 12% less time than FTLC.
+Versions here were GCC 15.1.0 and Clang 23.1.5, and Clang built FTLC only once per option.
+
 | Code | Option | GCC 15 | Clang 23 | FTLC 0.4.26 | **bubble-ftlc** |
 |---|---|--:|--:|--:|--:|
 | nlohmann/json | `-O0` | 5.4 s | 2.5 s | 143 ms | **114 ms** |
@@ -13,82 +87,15 @@
 | FTLC itself | `-O0` | – | 101.0 s | 2.6 s | **2.2 s** |
 | FTLC itself | `-O3` | – | 380.2 s | 6.3 s | **5.8 s** |
 
-The fastest and slowest run of each, and the number of runs:
+## Run it yourself
 
-| Code | Option | GCC 15 | Clang 23 | FTLC 0.4.26 | **bubble-ftlc** |
-|---|---|--:|--:|--:|--:|
-| nlohmann/json | `-O0` | 4.5 s – 10.5 s (6) | 1.8 s – 3.3 s (6) | 115 ms – 226 ms (18) | 91 ms – 181 ms (18) |
-| nlohmann/json | `-O3` | 6.2 s – 12.7 s (6) | 2.9 s – 9.2 s (6) | 144 ms – 364 ms (18) | 130 ms – 434 ms (18) |
-| SQLite | `-O0` | 6.3 s – 11.1 s (6) | 1.4 s – 1.8 s (6) | 235 ms – 421 ms (18) | 207 ms – 381 ms (18) |
-| SQLite | `-O3` | 52.6 s – 82.9 s (6) | 16.8 s – 20.4 s (6) | 617 ms – 1.1 s (18) | 577 ms – 819 ms (18) |
-| zstd | `-O0` | 5.2 s – 7.5 s (6) | 1.7 s – 2.7 s (6) | 113 ms – 226 ms (18) | 96 ms – 157 ms (18) |
-| zstd | `-O3` | 19.7 s – 27.9 s (6) | 4.4 s – 7.5 s (6) | 214 ms – 478 ms (18) | 186 ms – 338 ms (18) |
-| FTLC itself | `-O0` | – | 101.0 s – 101.0 s (1) | 2.0 s – 5.1 s (18) | 1.9 s – 3.1 s (18) |
-| FTLC itself | `-O3` | – | 380.2 s – 380.2 s (1) | 5.1 s – 7.6 s (18) | 4.2 s – 7.7 s (18) |
+[`benchmarks/bench.py`](../benchmarks/bench.py) is the script that was used. Its settings,
+[`bench.json`](../benchmarks/bench.json), list the compilers and the files of each codebase. To repeat the run:
 
-These are medians. Averaged over the eight rows, bubble-ftlc takes about 12% less time than FTLC. The 3% on SQLite at
-`-O0` is within the noise.
+1. Make a directory and unpack the codebases in it, at the paths in `bench.json`. Put `json_app.cpp` and `fmt_app.cpp`
+   in `w/`.
+2. Copy `bench.json` there and change the compilers' paths to yours.
+3. Run `python3 benchmarks/bench.py <directory> 10`.
 
-GCC has no result for FTLC's own source because that source does not support GCC on macOS.
-
-## How it was measured
-
-- **Machine:** Apple M3 (4 fast and 4 efficient cores), 16 GB, macOS 26.6.2, plugged in, 26 December 2026. Other
-  programs kept every core busy throughout. That makes all times longer than on an idle Mac and adds noise, so trust
-  the large differences more than the small ones.
-- **What is timed:** from starting the compiler to a finished program, linking included.
-- **Order:** the compilers took turns in random order, so all of them met the same conditions. The exception is
-  FTLC's own source: Clang built it once per option, and most runs of the other two came after that.
-- **GCC and Clang** compiled each source file in its own process, up to eight at once, and then linked, as `make -j8`
-  does. FTLC takes all files in one command.
-- **No caches** and no precompiled headers.
-
-| Compiler | Version |
-|---|---|
-| GCC | 15.1.0, Homebrew |
-| Clang | 23.1.5, Homebrew |
-| FTLC | 0.4.26, the official Mac download |
-| bubble-ftlc | this repository, built with `src/tools/macos_clang.sh` |
-
-| Code | What is compiled |
-|---|---|
-| nlohmann/json 3.11.3 | a 15-line C++ program that writes and reads JSON with the single-header library |
-| SQLite 3.46.1 | `sqlite3.c` and `shell.c`, 289,000 lines of C |
-| zstd 1.5.6 | the library's common, compress and decompress parts and an example, 27,000 lines of C |
-| FTLC | bubble-ftlc's own source as one C++ file |
-
-## What this does not say
-
-These are compile times only. They say nothing about how fast the compiled programs run, and `-O3` does not mean the
-same work in each compiler. FTLC also has an advantage by design: its standard library is built into the compiler,
-where GCC and Clang read headers from disk.
-
-FTLC and bubble-ftlc can be compared exactly, because they write the same bytes.
-
-## bubble-ftlc against FTLC on more code
-
-An earlier run, against the official FTLC 0.4.24 on the same busy Mac, with 37 runs each. Both compilers wrote
-identical programs.
-
-| Code | `-O0` | `-O3` |
-|---|---|---|
-| cJSON | 38% less time | 38% less |
-| tinyxml2 | 26% | 24% |
-| zlib | 25% | 15% |
-| Lua | 21% | 12% (within the noise) |
-| fmt | 20% | 17% |
-| nlohmann/json | 16% | 20% |
-| zstd | 16% | 19% |
-| SQLite | 12% | 5% (within the noise) |
-
-Over all of them that is about 21% less time, with a 95% range of 18% to 22%. Small programs gain the most.
-
-## Try it yourself
-
-```sh
-export FTLC_NOCACHE=1
-time ~/.ftlc/bin/ftlc.upstream -O0 main.cpp -o a
-time ~/.ftlc/bin/ftlc -O0 main.cpp -o b
-```
-
-Run each several times and alternate between them. `ftlc --time` shows where the time goes.
+The times go to `raw.json` in that directory. Close other programs first: on a busy machine the difference between
+FTLC and bubble-ftlc is hard to see.

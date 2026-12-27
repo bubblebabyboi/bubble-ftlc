@@ -1,0 +1,179 @@
+{
+ "compilers": {
+  "gcc": [
+   "/opt/homebrew/bin/gcc-15",
+   "/opt/homebrew/bin/g++-15"
+  ],
+  "clang": [
+   "/opt/homebrew/opt/llvm/bin/clang",
+   "/opt/homebrew/opt/llvm/bin/clang++"
+  ],
+  "ftlc": "/Users/ec2-user/b/ftlc-official",
+  "bubble": "/Users/ec2-user/b/bubble-ftlc/build/mac/fast/ftlc"
+ },
+ "projects": {
+  "sqlite": {
+   "flags": [
+    "-DSQLITE_THREADSAFE=0",
+    "-DSQLITE_OMIT_LOAD_EXTENSION",
+    "-Isqlite/sqlite-amalgamation-3460100"
+   ],
+   "files": [
+    "sqlite/sqlite-amalgamation-3460100/sqlite3.c",
+    "sqlite/sqlite-amalgamation-3460100/shell.c"
+   ]
+  },
+  "lua": {
+   "flags": [
+    "-Ilua/lua-5.4.7/src"
+   ],
+   "files": [
+    "lua/lua-5.4.7/src/lapi.c",
+    "lua/lua-5.4.7/src/lauxlib.c",
+    "lua/lua-5.4.7/src/lbaselib.c",
+    "lua/lua-5.4.7/src/lcode.c",
+    "lua/lua-5.4.7/src/lcorolib.c",
+    "lua/lua-5.4.7/src/lctype.c",
+    "lua/lua-5.4.7/src/ldblib.c",
+    "lua/lua-5.4.7/src/ldebug.c",
+    "lua/lua-5.4.7/src/ldo.c",
+    "lua/lua-5.4.7/src/ldump.c",
+    "lua/lua-5.4.7/src/lfunc.c",
+    "lua/lua-5.4.7/src/lgc.c",
+    "lua/lua-5.4.7/src/linit.c",
+    "lua/lua-5.4.7/src/liolib.c",
+    "lua/lua-5.4.7/src/llex.c",
+    "lua/lua-5.4.7/src/lmathlib.c",
+    "lua/lua-5.4.7/src/lmem.c",
+    "lua/lua-5.4.7/src/loadlib.c",
+    "lua/lua-5.4.7/src/lobject.c",
+    "lua/lua-5.4.7/src/lopcodes.c",
+    "lua/lua-5.4.7/src/loslib.c",
+    "lua/lua-5.4.7/src/lparser.c",
+    "lua/lua-5.4.7/src/lstate.c",
+    "lua/lua-5.4.7/src/lstring.c",
+    "lua/lua-5.4.7/src/lstrlib.c",
+    "lua/lua-5.4.7/src/ltable.c",
+    "lua/lua-5.4.7/src/ltablib.c",
+    "lua/lua-5.4.7/src/ltm.c",
+    "lua/lua-5.4.7/src/lua.c",
+    "lua/lua-5.4.7/src/lundump.c",
+    "lua/lua-5.4.7/src/lutf8lib.c",
+    "lua/lua-5.4.7/src/lvm.c",
+    "lua/lua-5.4.7/src/lzio.c"
+   ]
+  },
+  "zlib": {
+   "flags": [
+    "-DHAVE_UNISTD_H",
+    "-Izlib/zlib-1.3.1"
+   ],
+   "files": [
+    "zlib/zlib-1.3.1/adler32.c",
+    "zlib/zlib-1.3.1/compress.c",
+    "zlib/zlib-1.3.1/crc32.c",
+    "zlib/zlib-1.3.1/deflate.c",
+    "zlib/zlib-1.3.1/gzclose.c",
+    "zlib/zlib-1.3.1/gzlib.c",
+    "zlib/zlib-1.3.1/gzread.c",
+    "zlib/zlib-1.3.1/gzwrite.c",
+    "zlib/zlib-1.3.1/infback.c",
+    "zlib/zlib-1.3.1/inffast.c",
+    "zlib/zlib-1.3.1/inflate.c",
+    "zlib/zlib-1.3.1/inftrees.c",
+    "zlib/zlib-1.3.1/trees.c",
+    "zlib/zlib-1.3.1/uncompr.c",
+    "zlib/zlib-1.3.1/zutil.c",
+    "zlib/zlib-1.3.1/test/minigzip.c"
+   ]
+  },
+  "zstd": {
+   "flags": [
+    "-DZSTD_DISABLE_ASM",
+    "-Izstd/zstd-1.5.6/lib",
+    "-Izstd/zstd-1.5.6/lib/common",
+    "-Izstd/zstd-1.5.6/examples"
+   ],
+   "files": [
+    "zstd/zstd-1.5.6/lib/common/debug.c",
+    "zstd/zstd-1.5.6/lib/common/entropy_common.c",
+    "zstd/zstd-1.5.6/lib/common/error_private.c",
+    "zstd/zstd-1.5.6/lib/common/fse_decompress.c",
+    "zstd/zstd-1.5.6/lib/common/pool.c",
+    "zstd/zstd-1.5.6/lib/common/threading.c",
+    "zstd/zstd-1.5.6/lib/common/xxhash.c",
+    "zstd/zstd-1.5.6/lib/common/zstd_common.c",
+    "zstd/zstd-1.5.6/lib/compress/fse_compress.c",
+    "zstd/zstd-1.5.6/lib/compress/hist.c",
+    "zstd/zstd-1.5.6/lib/compress/huf_compress.c",
+    "zstd/zstd-1.5.6/lib/compress/zstd_compress_literals.c",
+    "zstd/zstd-1.5.6/lib/compress/zstd_compress_sequences.c",
+    "zstd/zstd-1.5.6/lib/compress/zstd_compress_superblock.c",
+    "zstd/zstd-1.5.6/lib/compress/zstd_compress.c",
+    "zstd/zstd-1.5.6/lib/compress/zstd_double_fast.c",
+    "zstd/zstd-1.5.6/lib/compress/zstd_fast.c",
+    "zstd/zstd-1.5.6/lib/compress/zstd_lazy.c",
+    "zstd/zstd-1.5.6/lib/compress/zstd_ldm.c",
+    "zstd/zstd-1.5.6/lib/compress/zstd_opt.c",
+    "zstd/zstd-1.5.6/lib/compress/zstdmt_compress.c",
+    "zstd/zstd-1.5.6/lib/decompress/huf_decompress.c",
+    "zstd/zstd-1.5.6/lib/decompress/zstd_ddict.c",
+    "zstd/zstd-1.5.6/lib/decompress/zstd_decompress_block.c",
+    "zstd/zstd-1.5.6/lib/decompress/zstd_decompress.c",
+    "zstd/zstd-1.5.6/examples/simple_compression.c"
+   ]
+  },
+  "cjson": {
+   "flags": [
+    "-Icjson/cJSON-1.7.18"
+   ],
+   "files": [
+    "cjson/cJSON-1.7.18/cJSON.c",
+    "cjson/cJSON-1.7.18/test.c"
+   ]
+  },
+  "nlohmann": {
+   "flags": [
+    "-Ijson/json-3.11.3/single_include"
+   ],
+   "files": [
+    "w/json_app.cpp"
+   ]
+  },
+  "fmt": {
+   "flags": [
+    "-Ifmt/fmt-11.0.2/include"
+   ],
+   "files": [
+    "w/fmt_app.cpp",
+    "fmt/fmt-11.0.2/src/format.cc"
+   ],
+   "skip": [
+    "clang"
+   ]
+  },
+  "tinyxml2": {
+   "flags": [
+    "-Itinyxml2/tinyxml2-10.0.0"
+   ],
+   "files": [
+    "tinyxml2/tinyxml2-10.0.0/tinyxml2.cpp",
+    "tinyxml2/tinyxml2-10.0.0/xmltest.cpp"
+   ]
+  },
+  "self": {
+   "flags": [
+    "-DFTL_ARCH_A64",
+    "-DFTL_OS_MACOS",
+    "-Ibubble-ftlc/src",
+    "-Ibubble-ftlc/build/mac/gen"
+   ],
+   "files": [
+    "bubble-ftlc/src/unity.cpp"
+   ],
+   "skip": [
+    "gcc"
+   ]
+  }
+ }
+}

@@ -6,21 +6,22 @@ byte for byte**: no optimization was given up for the speed.
 
 ## Compile times
 
-| Code | Option | GCC 15 | Clang 23 | FTLC 0.4.26 | **bubble-ftlc** |
-|---|---|--:|--:|--:|--:|
-| nlohmann/json | `-O0` | 5.4 s | 2.5 s | 143 ms | **114 ms** |
-| nlohmann/json | `-O3` | 10.2 s | 4.1 s | 181 ms | **167 ms** |
-| SQLite | `-O0` | 7.3 s | 1.6 s | 269 ms | **261 ms** |
-| SQLite | `-O3` | 62.1 s | 19.6 s | 709 ms | **662 ms** |
-| zstd | `-O0` | 7.0 s | 2.2 s | 134 ms | **110 ms** |
-| zstd | `-O3` | 24.9 s | 5.9 s | 253 ms | **221 ms** |
-| FTLC itself | `-O0` | – | 101.0 s | 2.6 s | **2.2 s** |
-| FTLC itself | `-O3` | – | 380.2 s | 6.3 s | **5.8 s** |
+| Code | Option | GCC 15 | Clang 23 | FTLC 0.4.26 | **bubble-ftlc** | Less time than FTLC |
+|---|---|--:|--:|--:|--:|--:|
+| nlohmann/json | `-O0` | 1.31 s | 671 ms | 42.0 ms | **37.9 ms** | 10% |
+| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 59.9 ms | **52.7 ms** | 12% |
+| SQLite | `-O0` | 2.02 s | 477 ms | 90.0 ms | **88.3 ms** | 2% |
+| SQLite | `-O3` | 17.5 s | 5.07 s | 209 ms | **202 ms** | 3% |
+| zstd | `-O0` | 1.53 s | 598 ms | 44.1 ms | **39.3 ms** | 11% |
+| zstd | `-O3` | 5.76 s | 1.35 s | 82.3 ms | **74.5 ms** | 9% |
+| FTLC itself | `-O0` | – | 19.7 s | 765 ms | **650 ms** | 15% |
+| FTLC itself | `-O3` | – | 79.4 s | 1.54 s | **1.39 s** | 9% |
 
-Time from source to finished program on an Apple M3; less is better. Averaged over the table, bubble-ftlc takes about
-12% less time than FTLC. GCC cannot build FTLC on a Mac. The Mac was busy with other work, so read these as a
-comparison, not as the best each compiler can do. [Benchmarks](docs/benchmarks.md) has
-the method, the versions and the spread.
+Time from source to finished program on an Apple M4 with nothing else running; less is better. Over all nine codebases
+we measured, bubble-ftlc takes about **12% less time than FTLC**, and Clang takes 5 to 57 times as long as
+bubble-ftlc. GCC cannot build FTLC on a Mac.
+
+The [full results](benchmarks/m4.txt) have every run, and [Benchmarks](docs/benchmarks.md) says how they were made.
 
 ## What we changed
 

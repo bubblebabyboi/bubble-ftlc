@@ -1,8 +1,8 @@
 # What makes it faster
 
 Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs without giving up any optimization:
-**the programs it writes are identical, byte for byte, to upstream's.** For the overall numbers, see
-[Benchmarks](benchmarks.md).
+**the programs it writes are identical, byte for byte, to upstream's.** Together the changes take about 12% off a
+compile; see [Benchmarks](benchmarks.md).
 
 ## What we changed
 
