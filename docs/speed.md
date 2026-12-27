@@ -134,6 +134,22 @@ One pass looks for arguments that point at the same constant data in every call.
 when ftlc compiled itself. Each function is now looked at on any thread, and the changes are still made one after
 another in the same order. Large programs compile in about 1% less time at `-O3`.
 
+### Functions inlined without waiting for a whole level
+
+A function is inlined into its callers after it is finished itself. The compiler went through the program level by level, and
+at the end of each level all threads waited for the slowest one. Now a group of functions begins as soon as the ones it calls
+are done, and the group with the longest path of callers goes first. The members of a large cycle of calls, 2,457 functions
+in SQLite, are looked at on all threads, and the functions are gone through fewer times before and after.
+
+At `-O3` on an M4: {fmt} compiles in 5% less time, nlohmann/json and the standard containers in 4%, Lua in 3%, and zstd and
+SQLite in about 1%.
+
+### Repeated headers in C programs
+
+When one command compiles several C files, each reads its headers again. The tokens are now copied a few pages at a time, so
+that they are still in the cache when their lines are moved. And a header that is reached by two paths, such as
+`compress/../common/mem.h` and `common/mem.h`, is read from disk once. @@TIMES@@
+
 ### Less work on every thread
 
 - Dead code is found in one walk backwards over a function. Before, it took a walk and a list of everything alive.
@@ -153,8 +169,6 @@ Together: 2 to 4% less time at `-O3` and 1 to 3% less at `-O0` on an M4, for up 
 - A second, context-sensitive profile. It gains 0.5% without `-flto` and nothing with it.
 - Other orders of the functions. Even a random one costs only 0.9%, and no order at all 0.5%.
 - Splitting cold code from hot functions, more code without branches, no jump tables, no vectorizing, other alignments.
-- When functions that call each other are inlined, waiting for fewer of them. Half of the waits could go, but the ones
-  that remain take as long.
 
 ## What is left
 
