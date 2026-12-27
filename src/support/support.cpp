@@ -63,7 +63,9 @@ struct ChunkPrefetch {
     bool started = false;
 };
 ChunkPrefetch& chunk_prefetch() {
-    static ChunkPrefetch* c = new ChunkPrefetch;
+    // Not with `new`: that may ask for a chunk, and come back here.
+    alignas(ChunkPrefetch) static char at[sizeof(ChunkPrefetch)];
+    static ChunkPrefetch* c = new (at) ChunkPrefetch;
     return *c;
 }
 int job_request = 0, job_count = 0;
