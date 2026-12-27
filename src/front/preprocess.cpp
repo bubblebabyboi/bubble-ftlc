@@ -3660,8 +3660,18 @@ struct Preprocessor {
                 if (twin != f && text.empty()) {
                     TokenSpan t = file_span(twin);
                     u32 from = first_line_of(twin) + (twin < moved_by.size() ? moved_by[twin] : 0);
-                    v.assign(t.p, t.p + t.n);
-                    for (Token& x : v) x.line = x.line - from + line;
+                    v.reserve(t.n);
+                    for (const Token& same : std::span(t.p, t.n)) {
+                        Token& x = v.emplace_back(same);
+                        x.line = x.line - from + line;
+                        if (program_files->units.empty() || x.kind != Tok::EmbedLit || x.ival == ProgramFiles::Unseen) continue;
+                        // The file that this #include names may have another path from here.
+                        x.ival = ProgramFiles::Unseen;
+                        Token name = x;
+                        name.kind = Tok::StrLit, name.suffix = 0, name.str = u32(lx.strings.size());
+                        lx.strings.push_back('\x01' + program_files->name_at(same.line - from + program_files->first_line[twin]));
+                        v.push_back(name);
+                    }
                 } else {
                     RawLexer rl(text.data(), text.data() + text.size(), lx, v);
                     rl.line = line;

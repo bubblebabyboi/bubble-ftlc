@@ -347,6 +347,8 @@ struct ProgramFiles {
     enum : i32 { Builtin = -1, EmptyName = -2, Unseen = INT32_MIN };
     Vec<u32> first_line;
     Vec<Pair<u32, i32>> includes;
+    // The names in `includes`, in a program of several C files: a file that is read by another path looks for them again.
+    Vec<String> include_names;
     Vec<String> missing;
     Vec<u32> tok_begin;
     Vec<u32> pushed;
@@ -382,6 +384,9 @@ struct ProgramFiles {
         auto it = std::lower_bound(includes.begin(), includes.end(), line,
                                    [](const Pair<u32, i32>& a, u32 l) { return a.first < l; });
         return it != includes.end() && it->first == line ? it->second : Unseen;
+    }
+    const String& name_at(u32 line) const {
+        return include_names[usize(std::ranges::lower_bound(includes, line, {}, &Pair<u32, i32>::first) - includes.begin())];
     }
 };
 extern bool x87_long_double;
