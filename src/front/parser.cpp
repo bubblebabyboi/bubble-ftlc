@@ -1778,7 +1778,7 @@ void Parser::leave_room_for_rest() {
     toks_.insert(toks_.end(), hp.token_room, eof);
     headers_throw_ = has_exc_;
     if (cxx()) has_exc_ |= hp.rest_throws;
-    hp.usable &= !has_coro_ && !contract_words_ && !unit_langs_ && !view_on_;
+    hp.usable &= !has_coro_ && !(contract_words_ && contracts()) && !unit_langs_ && !view_on_;
 }
 
 // Whether the > or >> at a place surely ends the arguments of a template, as in List<T>::f(x). In a > ::f(x) it does not,
@@ -2019,6 +2019,12 @@ bool Parser::take_rest() {
     }
     for (usize k = hosts; k < lx_.host_attrs.size(); ++k) lx_.host_attrs[k].at += u32(rest_at_);
     bool throws = headers_throw_, uses_std = false;
+    // What was read ahead takes each file of a program to use namespace std like the changed one. A directive in a header counts
+    // for all of them.
+    auto same_std = [&] {
+        if (ahead_ && !using_std_ && uses_std != hp.rest_uses_std) give_up();
+        uses_std = false;
+    };
     if (cxx())
         for (usize k = 0; k < rest.size(); ++k) {
             const Token& t = rest[k];
@@ -2033,16 +2039,20 @@ bool Parser::take_rest() {
                 && rest[k - 1].kind == Tok::Gt && after == Tok::Ident && after2 == Tok::Lt)
                 give_up();
             if (t.kind != Tok::Ident) continue;
+            if (tu_main_lines_ && t.sym == sym_tu_end_) same_std();
             // The first `new` looks through the whole file for these.
             if ((ahead_ || alloc_scan_done_) && t.sym == S_operator && after == Tok::Ident
                 && (rest[k + 1].sym == S_new || rest[k + 1].sym == S_delete))
                 give_up();
             throws |= t.sym == S_throw || t.sym == S_try || exc_library_word(t.sym);
+            // Without contracts, or where nothing in parentheses follows, pre and post are names like others.
+            const bool a_name = (t.sym == S_pre || t.sym == S_post) && (!contracts() || after != Tok::LParen);
             if (t.sym == sym_co_await_ || t.sym == sym_co_yield_ || t.sym == sym_co_return_
-                || t.sym - S_contract_assert <= S_pre - S_contract_assert)
+                || (t.sym - S_contract_assert <= S_pre - S_contract_assert && !a_name))
                 give_up();
         }
-    if (throws != has_exc_ || (ahead_ && cxx() && uses_std != hp.rest_uses_std)) give_up();
+    if (cxx() && !(tu_main_lines_ && !rest.empty() && rest.back().kind == Tok::Ident && rest.back().sym == sym_tu_end_)) same_std();
+    if (throws != has_exc_) give_up();
     std::copy(rest.begin(), rest.end(), toks_.begin() + rest_at_);
     prog_end_ = rest_at_ + rest.size();
     if (!cxx()) c_names(rest_at_, prog_end_);
