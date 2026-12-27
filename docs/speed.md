@@ -65,6 +65,21 @@ runs is packed together, in the order it first runs. Small programs compile in a
 The profile comes from small programs, from ftlc compiling itself, and from the six real programs in `tests/programs`.
 Adding those six made ftlc 1 to 2% faster on real code it had not seen.
 
+Six more settings take another 3% off a compile, on all nine programs of the [benchmarks](benchmarks.md) and at both
+`-O0` and `-O3`. This is what each adds on an M4, measured by leaving it out:
+
+| Setting | Less time |
+|---|---|
+| No code for exceptions, which ftlc never catches (`-fignore-exceptions`) | 0.9% |
+| No stack protector (`-fno-stack-protector`) | 0.7% |
+| Optimizing once more in the link (`-flto`) | 0.6% |
+| Less inlining: only the code behind 95% of the counts is hot, not 99%, and `inline` functions get no higher limit | 0.6% and 0.3% |
+| Real programs weigh more in the profile than the small ones in `src/tools/train` | 0.4% |
+| Blocks placed for fewer jumps (`-enable-ext-tsp-block-placement`) | 0.3% |
+
+`-fno-assume-sane-operator-new` is there for safety, not speed. ftlc's `operator delete` reads a header in front of the
+object. Clang otherwise assumes that nothing is there, and with some settings it built an ftlc that crashed.
+
 In that build, the code signature is hashed with the processor's SHA-256 instructions, and source text is scanned 16
 bytes at a time with NEON. Neither matters as much as the layout.
 
@@ -104,7 +119,10 @@ another in the same order. Large programs compile in about 1% less time at `-O3`
 - More or fewer threads, or different thread priorities.
 - Building the compiler for size.
 - FTLC's own profile-guided build, in place of Clang's.
-- Clang's `-O3` in place of `-O2` for the compiler itself.
+- Clang's `-O3` in place of `-O2` for the compiler itself. With the settings above it is 1% slower.
+- A second, context-sensitive profile. It gains 0.5% without `-flto` and nothing with it.
+- Other orders of the functions. Even a random one costs only 0.9%, and no order at all 0.5%.
+- Splitting cold code from hot functions, more code without branches, no jump tables, no vectorizing, other alignments.
 - When functions that call each other are inlined, waiting for fewer of them. Half of the waits could go, but the ones
   that remain take as long.
 
