@@ -218,11 +218,12 @@ static int edits(const std::string& ftlc) {
         "static inline int caught(void) { try { return Late().at(\"a\"); } catch (int e) { return e; } }\n#else\nstatic inline int caught(void) { return 5; }\n#endif\n"
         "static inline int late(int x) { return deep(x) * BY + (INT_MAX > 0); }\nstatic inline int late_line(void) { return __LINE__; }\n#endif\n";
     std::ofstream(parts / "deep.h") << "#pragma once\nstatic inline int deep(int x) { return x + 1; }\n";
-    for (const char* f : {"late.c", "late.cpp"}) std::ofstream(parts / f) << "#include <stdio.h>\n";
+    for (const char* f : {"late.c", "late.cpp"})
+        std::ofstream(parts / f) << "typedef int number;\n#include <stdio.h>\nstruct Later;\nextern int far_away(number, struct Later*);\n#include <stddef.h>\n";
     std::ofstream(parts / "extra.h") << "static int extra(void) { return 44; }\n";
     const std::string table = "int t[] = {\n#include \"table.h\"\n};\n", late = "#include \"late.h\"\n#ifdef _WIN32\n#include <windows.h>\n#endif\n#ifdef EXTRA\n#include EXTRA\n#endif\n",
                       cases = "int pick(int x) {\n  switch (x) {\n#include \"cases.h\"\n  }\n  return BY + x;\n}\n#include <string.h>\n",
-                      show = "int main(void) { return printf(\"%d %d %d %d %d %d %d %d\\n\", t[2], late(4), late_line(), caught(), pick(1), pick(2), (int)strlen(\"abc\"), __LINE__) < 0; }\n";
+                      show = "int main(void) { number n = 4; return printf(\"%d %d %d %d %d %d %d %d\\n\", t[2], late(n), late_line(), caught(), pick(1), pick(2), (int)strlen(\"abc\"), __LINE__) < 0; }\n";
     const Changes in_late = {
         {"files in the middle", "#define BY 3\n" + table + late + cases + show},
         {"more lines before them", "#define BY 5\nint one(void) { return 1; }\n\n\nint two(void) { return BY; }\n" + table + "int three;\n" + late + cases + show},

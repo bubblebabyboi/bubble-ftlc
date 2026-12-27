@@ -177,6 +177,16 @@ bool plain_pragmas(StringView s) {
 
 // The length of the part of a main file that ends with its last #include, or 0 when more than directives, comments and
 // blank lines come before that, or when the rest has something that this file leaves to an ordinary compile.
+// The end of a declaration that often stands between #includes and defines nothing, or 0: typedef int number;
+usize past_declaration(StringView s, usize at) {
+    usize e = at;
+    while (e < s.size() && ident(s[e])) ++e;
+    const StringView word = s.substr(at, e - at);
+    if (word != "typedef" && word != "using" && word != "extern" && word != "struct" && word != "class" && word != "union") return 0;
+    e = s.find_first_of(";{}#\"'\\=", e);
+    return e != StringView::npos && s[e] == ';' && !s.substr(at, e - at).contains("/*") && !s.substr(at, e - at).contains("//") ? e + 1 : 0;
+}
+
 usize header_part(StringView s, String* late = nullptr) {
     usize at = 0, end = 0;
     int depth = 0;
@@ -200,6 +210,10 @@ usize header_part(StringView s, String* late = nullptr) {
             usize e = s.find('\n', at);
             if (e == StringView::npos || s[e - 1] == '\\') break;
             at = e + 1;
+            continue;
+        }
+        if (const usize e = c == '#' ? 0 : past_declaration(s, at)) {
+            at = e;
             continue;
         }
         if (c != '#') break;
