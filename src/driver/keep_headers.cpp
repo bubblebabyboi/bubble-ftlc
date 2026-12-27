@@ -49,7 +49,12 @@ Mode mode = Mode::Off;
 bool trace = false, leave_one = false;
 int unasked = 0;
 const auto started = std::chrono::steady_clock::now();
+// The file that changes from one compile to the next: the source, or for a link of .o files the newest of them.
 const char* input = nullptr;
+bool link = false;
+// In a helper for a link: the changing file without its source, and where the options of the first file are now.
+String same_fields;
+usize first_unit = 0;
 
 struct Helper : HeaderPause {
     Track::Recorder own;
@@ -60,7 +65,7 @@ struct Helper : HeaderPause {
 Helper* helper = nullptr;
 
 // Where a helper that cannot serve this command line says so.
-String refusal() { return socket_path + ".no"; }
+String refusal() { return socket_path + (link ? "." + hash128(StringView(input)).hex().substr(0, 6) : String()) + ".no"; }
 }
 
 namespace Ftl {
@@ -143,6 +148,22 @@ usize header_part(StringView s) {
     return end;
 }
 
+// Everything in an object file but its source, and the names that the source defines and needs.
+String other_fields(Unit u) {
+    u.src.clear(), u.defs.clear(), u.undefs.clear();
+    return serialize_unit(u);
+}
+
+// The source text of the changing file, from what is in it.
+bool source_in(const String& bytes, String& text) {
+    if (!link) return text = bytes, true;
+    Unit u;
+    if (StringView o = Backend::object_unit_section(bytes); o.empty() || !deserialize_unit(o, u)) return false;
+    if (helper && !same_fields.empty() && other_fields(u) != same_fields) return false;
+    text = std::move(u.src);
+    return true;
+}
+
 // What the helper compiles: see src/front/header_pause.h.
 String paused_text(const String& s) {
     const usize at = header_part(s);
@@ -159,12 +180,34 @@ String paused_text(const String& s) {
     return out + "__ftl_rest_end\n#endif\n";
 }
 
+// Puts the edited file of a link after all the others.
+void pause_link(Vec<Unit>& units, const Options& opt) {
+    usize k = 0;
+    while (k < opt.inputs.size() && opt.inputs[k] != input) ++k;
+    if (units.size() != opt.inputs.size() || k == units.size()) give_up();
+    for (const Unit& u : units)
+        if (u.cxx != units[0].cxx || u.member || u.link.debug || u.contracts) give_up();
+    header_pause->units = units.size(), header_pause->place = k, header_pause->moved = k + 1 < units.size();
+    first_unit = k ? 0 : units.size() - 1;
+    std::rotate(units.begin() + isize(k), units.begin() + isize(k) + 1, units.end());
+    same_fields = other_fields(units.back());
+    units.back().src = paused_text(units.back().src);
+}
+
+// The rest in the place of the old one. What comes after it stays on its lines.
 String with_rest(StringView paused, StringView rest) {
-    constexpr StringView begin = "\n__ftl_rest_begin\n", pad = "\n__ftl_rest_pad\n";
+    constexpr StringView begin = "\n__ftl_rest_begin\n", pad = "\n__ftl_rest_pad\n", line = "\"\"\n";
     usize a = paused.find(begin), b = paused.find(pad);
     if (a == StringView::npos || b == StringView::npos) give_up();
-    String out(paused.substr(0, a + begin.size()));
+    a += begin.size();
+    const isize more = std::ranges::count(rest, '\n') - std::ranges::count(paused.substr(a, max(a, b) - a), '\n');
+    String out(paused.substr(0, a));
     out += rest;
+    out += pad;
+    b += pad.size();
+    for (isize k = more; k < 0; ++k) out += line;
+    for (isize k = 0; k < more; ++k, b += line.size())
+        if (!paused.substr(b).starts_with(line)) give_up();
     out += paused.substr(b);
     return out;
 }
@@ -208,8 +251,9 @@ bool read_all(int fd, void* p, usize n) {
 struct Request {
     u64 size, dir_device, dir_file;
     u32 mask, version;
+    Hash128 whole;  // of the bytes of the changing file; the helper sets it
 };
-constexpr u32 request_version = 3;
+constexpr u32 request_version = 4;
 struct Answer {
     u32 done = 0, status = 0;  // done: 2 when the compile began before the command
     u64 said = 0;
@@ -436,7 +480,7 @@ bool make_worker(Worker& w, const Worker& other) {
     for (Track::Entry& e : Track::recorder->entries)
         if (e.kind == Track::Read && e.path == input) {
             String sig = Track::stat_sig(input, true);
-            e.value = hash128(h.text).hex() + (sig.empty() ? "" : "@" + sig);
+            e.value = q.whole.hex() + (sig.empty() ? "" : "@" + sig);
         }
     return false;
 }
@@ -465,8 +509,8 @@ void wait(HeaderPause&) {
     const mode_t own_mask = umask(0);
     umask(own_mask);
     auto fits = [&](StringView text) { return text.starts_with(h.headers) && header_part(text) == h.headers.size(); };
-    auto send = [&](const Worker& w, const String& text) {
-        const Request q{text.size(), 0, 0, u32(own_mask), request_version};
+    auto send = [&](const Worker& w, const String& text, const Hash128& whole) {
+        const Request q{text.size(), 0, 0, u32(own_mask), request_version, whole};
         return write_all(w.to, &q, sizeof q) && write_all(w.to, text.data(), text.size());
     };
     auto same_choice = [&](StringView text) { return h.same_choice(h.choice_arg, text.substr(h.headers.size())); };
@@ -476,21 +520,22 @@ void wait(HeaderPause&) {
     };
     // False in a new process.
     auto compile_saved = [&](bool first) {
-        String text;
-        if (unasked >= max_unasked || !read_regular_file(input, text) || (!first && text == (ahead.pid ? saved : h.text)))
+        String bytes, text;
+        if (unasked >= max_unasked || !read_regular_file(input, bytes) || !source_in(bytes, text) || (!first && text == (ahead.pid ? saved : h.text)))
             return true;
         forget_saved();
         if (text.size() > max_text || (!first && text == h.text) || !fits(text)) return true;
         if (!next.pid && !make_worker(next, ahead)) return false;
-        if (!send(next, text)) leave();
+        if (!send(next, text, hash128(bytes))) leave();
         ahead = next, next = {}, saved = std::move(text), ++unasked;
         saved_same = same_choice(saved), saved_done = false;
         // The next copy is made when this one is done: making it takes time that a command may be waiting for.
         return true;
     };
     auto other_headers = [&] {
-        String text;
-        return !inputs_hold(rec) || (read_regular_file(input, text) && header_part(text) && !fits(text));
+        String bytes, text;
+        return !inputs_hold(rec)
+            || (read_regular_file(input, bytes) && (!source_in(bytes, text) || (header_part(text) && !fits(text))));
     };
     if (!make_worker(next, ahead)) return;
     Watch watch;
@@ -540,12 +585,12 @@ void wait(HeaderPause&) {
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
         Request q{}, here{};
         Answer answer;
-        String words;
+        String words, bytes;
         name_directory(here);
         if (read_all(c, &q, sizeof q) && q.version == request_version && q.size <= max_text
             && q.dir_device == here.dir_device && q.dir_file == here.dir_file) {
-            h.text.resize(q.size);
-            if (read_all(c, h.text.data(), q.size) && fits(h.text) && inputs_hold(rec)) {
+            bytes.resize(q.size);
+            if (read_all(c, bytes.data(), q.size) && source_in(bytes, h.text) && fits(h.text) && inputs_hold(rec)) {
                 const bool begun = ahead.pid && saved == h.text;
                 if (!begun) forget_saved();
                 if (!begun && !next.pid && !make_worker(next, ahead)) {
@@ -553,7 +598,7 @@ void wait(HeaderPause&) {
                     return;
                 }
                 Worker& w = begun ? ahead : next;
-                if (begun || send(w, h.text)) {
+                if (begun || send(w, h.text, hash128(bytes))) {
                     const Go go{begun ? saved_same : same_choice(h.text), q.mask};
                     write_all(w.to, &go, sizeof go);
                     int status = -1;
@@ -566,7 +611,8 @@ void wait(HeaderPause&) {
                         end = WIFEXITED(status) ? u8(WEXITSTATUS(status)) : 97;
                     }
                     words.resize(usize(max<off_t>(said(), 0)));
-                    if (go.ok && end <= 1 && pread(2, words.data(), words.size(), 0) == ssize_t(words.size()))
+                    // The messages of a link come in the order of the files.
+                    if (go.ok && end <= (link ? 0 : 1) && !(link && !words.empty()) && pread(2, words.data(), words.size(), 0) == ssize_t(words.size()))
                         answer = {begun ? 2u : 1u, end, words.size()};
                     forget_said();
                     close(w.to), close(w.from), w = {};
@@ -592,11 +638,27 @@ void wait(HeaderPause&) {
     }
 }
 
+// The input that was written last, or nullptr.
+const char* newest(const Options& opt) {
+    const char* last = nullptr;
+    timespec at{};
+    for (const char* in : opt.inputs) {
+        struct stat st;
+        if (stat(in, &st) != 0) return nullptr;
+        const timespec t = st.st_mtim;
+        if (last && (t.tv_sec != at.tv_sec ? t.tv_sec < at.tv_sec : t.tv_nsec < at.tv_nsec)) continue;
+        last = in, at = t;
+    }
+    return last;
+}
+
 // Whether the options are ones a helper can serve.
 bool serves(const Options& opt) {
 #if defined(__APPLE__) || defined(__linux__)
-    return mode != Mode::Off && opt.inputs.size() == 1 && opt.libs.empty() && !is_object_path(opt.input)
-        && input_lang(opt, opt.input) < Options::Lang::Asm && !opt.link.debug;
+    if (mode == Mode::Off || !opt.libs.empty() || opt.link.debug) return false;
+    if (opt.inputs.size() == 1) return !is_object_path(opt.input) && input_lang(opt, opt.input) < Options::Lang::Asm;
+    return link = !opt.compile_only && !opt.deps && link_want.empty() && opt.exports.empty() && !opt.inputs.empty()
+               && std::ranges::all_of(opt.inputs, [](StringView in) { return in.ends_with(".o"); });
 #else
     return static_cast<void>(opt), false;
 #endif
@@ -628,7 +690,8 @@ bool find_place(const Options& opt, const BuildCache::Config& cfg, const Hash128
     String dir = cfg.dir + "/headers";
     // A socket cannot have a long name.
     socket_path = dir + "/" + h.finish().hex().substr(0, 16);
-    input = opt.input;
+    input = link ? newest(opt) : opt.input;
+    if (!input) return false;
     if (socket_path.size() + 9 >= sizeof(sockaddr_un{}.sun_path)) return false;
     struct stat st;
     if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
@@ -658,8 +721,8 @@ void leave_helper();
 
 // Have a waiting helper compile the file: the status of the compile, or -1 if there is none that can.
 int compiled() {
-    String text;
-    leave_one = read_regular_file(input, text) && header_part(text);
+    String text, source;
+    leave_one = read_regular_file(input, text) && source_in(text, source) && header_part(source);
     if (!leave_one) return -1;
     at_failed_end = leave_helper;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);

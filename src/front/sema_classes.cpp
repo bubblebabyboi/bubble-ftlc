@@ -7549,7 +7549,9 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
     bool weak_def = tu_main_lines_ && !lx_.attrs.empty() && (attrs_in(decl_from, pos_).fn & FnAttr::Weak);
     auto yields = [&](Func* m) {
         auto it = tu_main_lines_ ? tu_defs_.find(m) : tu_defs_.end();
-        return it != tu_defs_.end() && it->second.unit != tu_count_ && (it->second.weak || weak_def);
+        if (it == tu_defs_.end() || it->second.unit == tu_count_ || !(it->second.weak || weak_def)) return false;
+        if (it->second.weak && weak_def) first_one_counts(it->second.pos);
+        return true;
     };
     for (int pass = 0; pass < 2 && !target; ++pass)
         for (Func* m : method_index(cls->sd)->by_name[name]) {
@@ -7580,6 +7582,10 @@ void Parser::out_of_class_body(Type* cls, u32 name, Type* fty, Vec<Var*>& params
                 && m->const_method == last_const_qual_ && m->ref_qual == last_ref_qual_
                 && m->ty->params.size() - m->hidden == fty->params.size()
                 && equal(fty->params, std::span(m->ty->params).subspan(m->hidden), [&](Type* x, Type* y) { return same_type(x, y); })) {
+                if (header_pause) [[unlikely]] {
+                    auto it = tu_defs_.find(m);
+                    first_one_counts(it == tu_defs_.end() ? SIZE_MAX : it->second.pos);
+                }
                 if (defaulted) {
                     pos_ += 2;
                     expect(Tok::Semi);

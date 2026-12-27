@@ -58,6 +58,10 @@ struct HeaderPause {
     bool usable = false;
     // The compile writes an object, which lists what the file uses: nothing in it may come from an older version.
     bool exact_uses = false;
+    // A link of several files: the one that changes comes last, and `place` is where it stood. Whatever goes by the order
+    // of the files gives up when it is not the last one anyway.
+    usize units = 0, place = 0;
+    bool moved = false;
     Shared<void> state;
 };
 inline HeaderPause* header_pause = nullptr;

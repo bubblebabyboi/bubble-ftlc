@@ -635,6 +635,9 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                         else const_cast<Entry*>(e)->p = nf, forget_lookup(name);
                         return nf;
                     }
+                if (header_pause && !cxx() && !f->runtime && !in_runtime() && !tu_funcs_.contains(f)
+                    && !(same_signature(f->ty, ty) && same_type(f->ty->base, ty->base))) [[unlikely]]
+                    first_one_counts(SIZE_MAX);
                 if (!cxx() && tu_main_lines_ && !in_runtime() && !ty->noproto && !f->ty->noproto
                     && !ty->variadic && !f->ty->variadic && (f->link || f->ty->params.size() != ty->params.size())
                     && !tu_funcs_.contains(f) && same_register_classes(f->ty, ty)) {

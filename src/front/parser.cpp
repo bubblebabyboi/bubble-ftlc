@@ -184,6 +184,7 @@ Program Parser::run() {
             }
             break;
         }
+    if (header_pause) [[unlikely]] check_order();
     Vec<Stmt*> dtor_regs;
     for (auto [f, dtor, prio] : init_fns_) {
         while (f->link) f = f->link;
@@ -1514,6 +1515,7 @@ void Parser::end_translation_unit() {
     }
     tu_enums_.clear();
     tu_unit_defs_built_ = false;
+    if (header_pause) [[unlikely]] tag_answers_.clear(), unit_work_.push_back(ordered_work());
     ++tu_count_;
     tu_start_ = pos_;
     for (usize k = 1; k < nss_.size(); ++k)
@@ -1776,7 +1778,7 @@ void Parser::leave_room_for_rest() {
     toks_.insert(toks_.end(), hp.token_room, eof);
     headers_throw_ = has_exc_;
     if (cxx()) has_exc_ |= hp.rest_throws;
-    hp.usable &= !has_coro_ && !contract_words_ && !tu_main_lines_ && !unit_langs_ && !view_on_;
+    hp.usable &= !has_coro_ && !contract_words_ && !unit_langs_ && !view_on_;
 }
 
 void Parser::read_queued() {
@@ -1802,6 +1804,28 @@ usize Parser::start_up_work() const {
     for (const DeferredStaticInit& d : deferred_static_inits_) n += d.g && d.g->referenced;
     for (const ConstexprDyn& d : constexpr_dyn_) n += !d.instance || d.g->referenced;
     return n;
+}
+
+// How much there is that goes by the order of the files, for a link.
+usize Parser::ordered_work() const {
+    return start_up_work() + static_objs_.size() + (tls_lazy_ ? tls_lazy_->body->list().size() : 0);
+}
+
+// The file that a paused link has moved to the end, when both it and a file it was moved past do something at the start
+// or the end of the program.
+void Parser::check_order() const {
+    const HeaderPause& hp = *header_pause;
+    if (!hp.moved || unit_work_.size() + 1 != hp.units) return;
+    const usize before = hp.place ? unit_work_[hp.place - 1] : 0;
+    if (unit_work_.back() != before && ordered_work() != unit_work_.back()) give_up();
+}
+
+// In a file that a paused link has moved to the end, a definition that another file has too, and the first one counts.
+// `first` is where the other one is.
+void Parser::first_one_counts(usize first) const {
+    const HeaderPause* hp = header_pause;
+    if (hp && hp->moved && tu_count_ + 1 == hp->units && (first == SIZE_MAX || tu_first_difference(first, pos_) != SIZE_MAX))
+        give_up();
 }
 
 // Read what the end of the file needs anyway. Then a copy of the process compiles the main file as it is now, and tells
@@ -1938,6 +1962,11 @@ bool Parser::take_rest() {
     std::copy(rest.begin(), rest.end(), toks_.begin() + rest_at_);
     prog_end_ = rest_at_ + rest.size();
     if (!cxx()) c_names(rest_at_, prog_end_);
+    if (tu_unit_defs_built_) {
+        find_unit_defs(rest_at_);
+        for (const TagAnswer& a : tag_answers_)
+            if ((a.pos == SIZE_MAX ? unit_defines_tag(a.name) : tu_unit_defines_same(a.name, a.pos)) != a.yes) give_up();
+    }
     return peek().kind != Tok::Eof;
 }
 

@@ -3028,6 +3028,18 @@ class Parser {
     void odr_differs(usize prev, usize k, u32 name, SrcLoc loc);
     bool class_redefined(Type* st, SrcLoc loc);
     void skip_class_body();
+    // What a paused compile was told about the classes of its last file, whose rest may define others.
+    struct TagAnswer {
+        u32 name;
+        usize pos;
+        bool yes;
+    };
+    Vec<TagAnswer> tag_answers_;
+    Vec<usize> unit_work_;
+    usize ordered_work() const;
+    void check_order() const;
+    void first_one_counts(usize first) const;
+    void find_unit_defs(usize from);
     bool unit_defines_tag(u32 name);
     bool tu_unit_defines_same(u32 name, usize pos);
     struct TuEnum {

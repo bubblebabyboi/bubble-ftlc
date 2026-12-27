@@ -2800,6 +2800,7 @@ void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& unde
         want(Ftl::interner().name(u.fn->name)), want(Ftl::Types::signature(u.fn));
     while (!work.empty()) lines(dropped_members[take_back(work)].second, want);
     if (args.empty()) return;
+    if (Ftl::header_pause) Ftl::give_up();
     Vec<char*> argv(main_argv, main_argv + main_argc);
     usize at = 1;
     while (at < argv.size() && StringView(argv[at]) != "--") ++at;
@@ -2856,6 +2857,17 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     bool hygiene = false;
     bool every_header = false;
     Ftl::unit_base_files.clear();
+    // The #includes in a program of several files that name one of its own, or that another file has read.
+    auto drop_shared = [&plan](TextScan& scan, StringView text) {
+        u32 line = 1;
+        usize at = 0;
+        erase_if(scan.includes, [&](usize i) {
+            line += u32(std::count(text.begin() + at, text.begin() + i, '\n'));
+            at = i;
+            return plan.target(line) >= 0
+                || std::ranges::binary_search(plan.other_reads, line, {}, &Pair<u32, u32>::first);
+        });
+    };
     if (front_units) {
         opt.isa = 0;
         for (const Unit& u : *units) mixed |= u.cxx != (*units)[0].cxx;
@@ -2866,10 +2878,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                     if (u.cxx == (c == 1)) by_lang.push_back(std::move(u));
             units->swap(by_lang);
         }
-        const Unit* first_c = nullptr;
+        const Unit& u0 = (*units)[KeepHeaders::first_unit];
+        const Unit* first_c = u0.cxx ? nullptr : &u0;
         for (const Unit& u : *units)
             if (!u.cxx && !first_c) first_c = &u;
-        const Unit& u0 = (*units)[0];
         opt.x87_long_double = static_cast<Options::Tri>(u0.x87_long_double), opt.zmm = u0.zmm;
         opt.macro_prefix_map = u0.macro_prefix_map;
         if (first_c) {
@@ -2919,14 +2931,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             parse_setup.unit_reads = &plan.unit_read_sets;
             parse_setup.exact_reads = &plan.unit_exact_reads;
             spliced = scan_text(src), spliced_known = true;
-            u32 line = 1;
-            usize at = 0;
-            erase_if(spliced.includes, [&](usize i) {
-                line += u32(std::count(src.begin() + at, src.begin() + i, '\n'));
-                at = i;
-                return plan.target(line) >= 0
-                    || std::ranges::binary_search(plan.other_reads, line, {}, &Pair<u32, u32>::first);
-            });
+            drop_shared(spliced, src);
         }
         Ftl::set_line_map(user_map);
         parse_setup.main_lines = &main_lines;
@@ -2999,6 +3004,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         String text = KeepHeaders::with_rest(src, rest);
         TextScan scan;
         if (spliced_known) scan = scan_text(text);
+        if (plan.share) drop_shared(scan, text);
         PreludeSelection now = prelude_selection(text, spliced_known ? &scan : nullptr, cxx);
         return now.headers == sel.headers && (now.all || every_header) == sel.all && now.scan.unsure == sel.scan.unsure
             && now.scan.scoped == sel.scan.scoped && now.scan.ticked == sel.scan.ticked;
@@ -3164,7 +3170,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if constexpr (Ftl::target_fma_is_baseline) opt.isa |= Fma;
     target_isa_bits = opt.isa;
     target_attr_isa = Ftl::target_is_x64 ? target_attr_isa_x64 : nullptr;
-    load_dirs = front_units ? (*units)[0].include_dirs : opt.quote_dirs;
+    load_dirs = front_units ? (*units)[KeepHeaders::first_unit].include_dirs : opt.quote_dirs;
     load_unit_dirs.clear();
     if (units && units->size() > 1)
         for (const Unit& u : *units) load_unit_dirs.push_back(u.include_dirs);
@@ -3910,6 +3916,7 @@ int compile_main(Options& opt) {
             if (!u.fresh) quiet.push_back(u.shown.empty() ? u.path : u.shown);
         Ftl::diag_set_quiet_files(std::move(quiet));
     }
+    if (Ftl::header_pause) KeepHeaders::pause_link(units, opt);
     return compile(opt, &units, nullptr);
 }
 

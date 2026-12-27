@@ -924,7 +924,12 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
         if (lex_options.unit_langs && !lazy_bodies) pp.start_units(lex_options.unit_langs);
         pp.strict_directives = !lazy_bodies;
         if (lex_options.files && !lazy_bodies) pp.start_program_files(lex_options.files);
+        pp.pause_at_end = pause;
         pp.run();
+        if (pause && pp.paused) {
+            const u32 root = pp.program_files->units.back().root, by = root < pp.moved_by.size() ? pp.moved_by[root] : 0;
+            pause->line += by, pause->last_line += by;
+        }
         if (ProgramFiles* pf = pp.program_files) {
             stable_sort(out.line_marks,
                              [](const LexResult::LineMark& a, const LexResult::LineMark& b) { return a.from < b.from; });
@@ -933,7 +938,8 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
             pf->order.erase(std::unique(pf->order.begin(), pf->order.end(),
                                         [](const Pair<u32, u32>& a, const Pair<u32, u32>& b) { return a.first == b.first; }),
                             pf->order.end());
-            pp.order_unit_strings(base, lexed_strings);
+            // Not for a paused file: the macros that its rest will use have the numbers of their strings.
+            if (!pp.paused) pp.order_unit_strings(base, lexed_strings);
             for (auto& [table, at] : out.collect_uses) {
                 u32 from = *std::prev(std::ranges::upper_bound(pf->first_line, at.line));
                 auto reading = find(pf->line_alias, from, &Pair<u32, u32>::second);

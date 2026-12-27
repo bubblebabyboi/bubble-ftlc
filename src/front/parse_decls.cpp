@@ -6431,6 +6431,7 @@ void Parser::top_level() {
                 if (f->body && tu_main_lines_) {
                     auto it = tu_defs_.find(f);
                     if (it != tu_defs_.end() && it->second.unit != tu_count_) {
+                        if (weak_here && it->second.weak) first_one_counts(it->second.pos);
                         if (weak_here) {
                             skip_braces();
                             return;
@@ -6515,6 +6516,7 @@ void Parser::top_level() {
 
 void Parser::tu_redefinition(Func* f, bool is_inline, SrcLoc loc) {
     auto it = tu_defs_.find(f);
+    if (header_pause && is_inline) [[unlikely]] first_one_counts(it == tu_defs_.end() ? SIZE_MAX : it->second.pos);
     if (it == tu_defs_.end() || it->second.unit == tu_count_ || diag_quiet()) return;
     const TuDef& first = it->second;
     String sig = Types::signature(f);
@@ -6642,29 +6644,33 @@ bool Parser::class_redefined(Type* st, SrcLoc loc) {
     return true;
 }
 
-bool Parser::unit_defines_tag(u32 name) {
-    if (!tu_unit_defs_built_) {
-        tu_unit_defs_built_ = true;
-        for (usize i = pos_; i + 2 < toks_.size(); ++i) {
-            const Token& t = toks_[i];
-            if (t.kind == Tok::Eof || (t.kind == Tok::Ident && t.sym == sym_tu_end_)) break;
-            if (t.kind != Tok::KwStruct && t.kind != Tok::KwClass && !(t.kind == Tok::Ident && t.sym == S_union))
-                continue;
-            if (toks_[i + 1].kind != Tok::Ident) continue;
-            usize k = i + 2;
-            if (toks_[k].kind == Tok::Ident && toks_[k].sym == S_final) ++k;
-            if (toks_[k].kind == Tok::LBrace || (toks_[k].kind == Tok::Colon && toks_[k + 1].kind != Tok::Colon))
-                tu_unit_defs_.push_back({toks_[i + 1].sym, k});
-        }
+void Parser::find_unit_defs(usize from) {
+    for (usize i = from; i + 2 < toks_.size(); ++i) {
+        const Token& t = toks_[i];
+        if (t.kind == Tok::Eof || (t.kind == Tok::Ident && t.sym == sym_tu_end_)) break;
+        if (t.kind != Tok::KwStruct && t.kind != Tok::KwClass && !(t.kind == Tok::Ident && t.sym == S_union)) continue;
+        if (toks_[i + 1].kind != Tok::Ident) continue;
+        usize k = i + 2;
+        if (toks_[k].kind == Tok::Ident && toks_[k].sym == S_final) ++k;
+        if (toks_[k].kind == Tok::LBrace || (toks_[k].kind == Tok::Colon && toks_[k + 1].kind != Tok::Colon))
+            tu_unit_defs_.push_back({toks_[i + 1].sym, k});
     }
-    return any_of(tu_unit_defs_, [&](const Pair<u32, usize>& d) { return d.first == name; });
+}
+
+bool Parser::unit_defines_tag(u32 name) {
+    if (!tu_unit_defs_built_) tu_unit_defs_built_ = true, find_unit_defs(pos_);
+    const bool yes = any_of(tu_unit_defs_, [&](const Pair<u32, usize>& d) { return d.first == name; });
+    if (header_pause && !resumed) [[unlikely]] tag_answers_.push_back({name, SIZE_MAX, yes});
+    return yes;
 }
 
 bool Parser::tu_unit_defines_same(u32 name, usize pos) {
     unit_defines_tag(name);
-    for (auto& [sym, at] : tu_unit_defs_)
-        if (sym == name && tu_first_difference(pos, at) != SIZE_MAX) return false;
-    return true;
+    const bool yes = none_of(tu_unit_defs_, [&](const Pair<u32, usize>& d) {
+        return d.first == name && tu_first_difference(pos, d.second) != SIZE_MAX;
+    });
+    if (header_pause && !resumed) [[unlikely]] tag_answers_.push_back({name, pos, yes});
+    return yes;
 }
 
 bool Parser::weak_definition() const { return var_attrs_ && (var_attrs_->fn & FnAttr::Weak); }
@@ -6693,6 +6699,7 @@ bool Parser::tu_var_definition(Var* g, SrcLoc loc, bool no_init) {
     if (fresh || diag_quiet() || tentative) return true;
     TuDef& first = it->second;
     if (first.unit != tu_count_ && (weak || first.weak)) {
+        if (weak && first.weak) first_one_counts(SIZE_MAX);
         if (weak) return false;
         g->data.assign(g->data.size(), 0);
         g->relocs.clear();
@@ -7351,6 +7358,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
             g->data.resize(ty->size, 0);
         }
         if (tu_main_lines_ && ds.is_inline && cxx() && inline_var_defined_.contains(g)) {
+            first_one_counts(SIZE_MAX);
             init_abandoned_ = true;
             return;
         }
