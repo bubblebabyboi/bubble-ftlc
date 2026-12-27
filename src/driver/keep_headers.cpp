@@ -61,9 +61,6 @@ const auto started = std::chrono::steady_clock::now();
 // The file that changes from one compile to the next: the source, or for a program of several files the newest of them.
 const char* input = nullptr;
 bool link = false, from_sources = false;
-// In C++ the order of the files means more than in C: which definition of an inline function counts, what one file finds
-// of the others, when static objects are made. So a changing file that is not the last one is left to ordinary compiles.
-bool is_last = true, is_cxx = false;
 // In a helper for a link: the changing file without its source, and where the options of the first file are now.
 String same_fields;
 usize first_unit = 0;
@@ -286,7 +283,6 @@ bool source_in(const String& bytes, String& text) {
     if (!link || from_sources) return text = bytes, true;
     Unit u;
     if (StringView o = Backend::object_unit_section(bytes); o.empty() || !deserialize_unit(o, u)) return false;
-    is_cxx = u.cxx;
     if (helper && !same_fields.empty() && other_fields(u) != same_fields) return false;
     text = std::move(u.src);
     return true;
@@ -325,20 +321,25 @@ String paused_text(const String& s) {
     return out + "__ftl_rest_end\n#endif\n";
 }
 
-// Puts the edited file of a link after all the others.
+// Puts the edited file of a link after all the others. Not in C++, where the order of the files means more: which definition
+// of an inline function counts, what one file finds of the others, when static objects are made.
 void pause_link(Vec<Unit>& units, const Options& opt) {
     usize k = 0;
     while (k < opt.inputs.size() && opt.inputs[k] != input) ++k;
-    if (units.size() != opt.inputs.size() || k == units.size() || (units[0].cxx && k + 1 < units.size())) give_up();
+    if (units.size() != opt.inputs.size() || k == units.size()) give_up();
     // The checks are on for the whole program when any of the objects asks for them, and the next version may not.
     if (!from_sources && Ftl::sanitize.checks) give_up();
     for (const Unit& u : units)
         if (u.cxx != units[0].cxx || u.member || u.link.debug || u.contracts) give_up();
-    header_pause->units = units.size(), header_pause->place = k, header_pause->moved = k + 1 < units.size();
-    first_unit = k ? 0 : units.size() - 1;
-    std::rotate(units.begin() + isize(k), units.begin() + isize(k) + 1, units.end());
-    same_fields = other_fields(units.back());
-    units.back().src = paused_text(units.back().src);
+    header_pause->units = units.size(), header_pause->unit = header_pause->place = k;
+    if (!units[0].cxx && k + 1 < units.size()) {
+        std::rotate(units.begin() + isize(k), units.begin() + isize(k) + 1, units.end());
+        header_pause->unit = units.size() - 1, header_pause->moved = true;
+        if (!k) first_unit = units.size() - 1;
+    }
+    Unit& paused = units[header_pause->unit];
+    same_fields = other_fields(paused);
+    paused.src = paused_text(paused.src);
 }
 
 // The rest in the place of the old one. What comes after it stays on its lines.
@@ -920,7 +921,6 @@ bool serves(const Options& opt) {
         if (const char* in = opt.inputs[k]; from_sources ? is_object_path(in) || input_lang(opt, in, k) != lang || lang >= Options::Lang::Asm
                                                          : !StringView(in).ends_with(".o"))
             return false;
-    is_cxx = from_sources && lang == Options::Lang::Cxx;
     return link = true;
 #else
     return static_cast<void>(opt), false;
@@ -956,7 +956,6 @@ bool find_place(const Options& opt, const BuildCache::Config& cfg, const Hash128
     socket_path = dir + "/" + h.finish().hex().substr(0, 16);
     input = link ? newest(opt) : opt.input;
     if (!input) return false;
-    is_last = input == opt.inputs.back();
     one_of_many = opt.compile_only;
     output = opt.output_set ? opt.output : opt.compile_only ? source_stem(input) + ".o" : String("a.out");
     if (socket_path.size() + 9 >= sizeof(sockaddr_un{}.sun_path)) return false;
@@ -992,7 +991,7 @@ void leave_helper();
 // Have a waiting helper compile the file: the status of the compile, or -1 if there is none that can.
 int compiled() {
     String text, source;
-    leave_one = read_regular_file(input, text) && source_in(text, source) && (is_last || !is_cxx) && header_part(source);
+    leave_one = read_regular_file(input, text) && source_in(text, source) && header_part(source);
     if (!leave_one) return -1;
     struct stat in, out;
     if (stat(input, &in) == 0 && stat(output.c_str(), &out) == 0) edited = later(in.st_mtim, out.st_mtim);

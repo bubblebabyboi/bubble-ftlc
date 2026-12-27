@@ -784,13 +784,16 @@ void add_rest_files(HeaderPause& hp, const ProgramFiles& pf, TokenSpan in) {
     add(hp.line, hp.last_line);
     // The files of a C++ program share what they include, which goes by the whole of each file.
     if (!work.empty() && pf.share) hp.usable = false;
+    // The files after this one are read after its rest.
+    for (usize u = hp.unit + 1; u < pf.units.size(); ++u) work.push_back(pf.units[u].root);
     while (!work.empty() && hp.usable) {
         const u32 f = take_back(work);
         if (f + 1 >= pf.tok_begin.size()) continue;
         hp.token_room += (pf.tok_begin[f + 1] - pf.tok_begin[f]) * usize{5} / 4;
-        for (u32 k = pf.tok_begin[f]; k < pf.tok_begin[f + 1] && !hp.rest_throws; ++k)
+        for (u32 k = pf.tok_begin[f]; k < pf.tok_begin[f + 1]; ++k)
             if (in[k].kind == Tok::Ident)
-                hp.rest_throws = in[k].sym == S_throw || in[k].sym == S_try || exc_library_word(in[k].sym);
+                hp.rest_throws |= in[k].sym == S_throw || in[k].sym == S_try || exc_library_word(in[k].sym);
+            else hp.later_strings += in[k].kind == Tok::StrLit;
         add(pf.first_line[f], pf.first_line[f + 1]);
     }
 }
@@ -807,7 +810,7 @@ void settle_order(Preprocessor& pp, LexResult& lx) {
 }
 
 HeaderPause::Slots leave_strings(LexResult& lx) {
-    HeaderPause::Slots s{lx.strings.size(), header_pause_strings};
+    HeaderPause::Slots s{lx.strings.size(), header_pause_strings + 2 * header_pause->later_strings};
     lx.strings.resize(s.at + s.n);
     return s;
 }
@@ -983,7 +986,7 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
         pp.pause_at_end = pause;
         pp.run();
         if (pause && pp.paused) {
-            const u32 root = pp.program_files->units.back().root, by = root < pp.moved_by.size() ? pp.moved_by[root] : 0;
+            const u32 root = pp.program_files->units[pause->unit].root, by = root < pp.moved_by.size() ? pp.moved_by[root] : 0;
             pause->line += by, pause->last_line += by;
         }
         if (ProgramFiles* pf = pp.program_files) {

@@ -1155,6 +1155,8 @@ struct IncludePlan : Ftl::ProgramFiles {
         }
         return fresh;
     }
+    // The one of the main files that a paused compile continues with.
+    usize paused_file() const { return units.empty() ? head_lines.size() - 1 : units[Ftl::header_pause->unit].root; }
     bool scan() {
         bool ok = true;
         String builtins;
@@ -1221,7 +1223,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                 String found;
                 i32 target = target_of(f, name, angle, next, c != StringView::npos, &dir_at, &found);
                 // The rest of a paused file is not there for a file that includes it.
-                if (Ftl::header_pause && !found.empty() && files->identity(found) == files->identity(paths[head_lines.size() - 1])) [[unlikely]]
+                if (Ftl::header_pause && !found.empty() && files->identity(found) == files->identity(paths[paused_file()])) [[unlikely]]
                     Ftl::give_up();
                 if (!found.empty() && !ids.contains(key(found, search_of[f])) && canon_ids.contains(files->identity(found))) {
                     if (share) other_reads.push_back({at_line, id_file[canon_ids.find(files->identity(found))->second]});
@@ -1240,7 +1242,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                 }
                 includes.push_back({at_line, target});
                 if (keeps_names()) include_names.emplace_back(name);
-                if (Ftl::header_pause && f + 1 == head_lines.size()) [[unlikely]]
+                if (Ftl::header_pause && f == paused_file()) [[unlikely]]
                     Ftl::header_pause->files.push_back({Ftl::HeaderPause::name_of_file(name, angle, next), target});
             }
             line += directives.lines_before(e);

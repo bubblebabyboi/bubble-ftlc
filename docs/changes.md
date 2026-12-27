@@ -6,7 +6,7 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except 
 [kept headers](command-line.md#kept-headers) can change the order of functions and data.
 
 - A changed file compiles again with its headers already read, on by default on a Mac. This also works with `-c`, and for
-  programs of several files, where the other files are kept too. Functions that did not change keep their machine code.
+  programs of several files, where the other files are kept too (in C++, those that come before the changed one). Functions that did not change keep their machine code.
 - **Fixed: a build after an edit could give a wrong program**, without a message. It happened when the file itself changed
   what a header does: a class that the header only declares, held by a `std::unique_ptr`, was never destroyed; the
   program's own `operator new`, and its overloads, operators and specializations, were not used by functions of the header.

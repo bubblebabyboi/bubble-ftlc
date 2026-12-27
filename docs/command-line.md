@@ -93,8 +93,8 @@ starts from there. This is on by default on a Mac, for these commands:
 When a script compiles many programs one after the other, or many changed files, at most one helper starts every two
 seconds. When you change another file than last time, that build is an ordinary one, and the next helper is for that file.
 
-A C++ program of several files is only served when the file you change is the **last** one in the command. In C it can be
-any of them.
+In C++, the files that come after the changed one in the command are read again each time, because their meaning can depend on
+it. So a build takes the least time when the file you are working on is the last one.
 
 | Option or variable | Meaning |
 |---|---|
