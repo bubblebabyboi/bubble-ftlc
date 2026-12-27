@@ -11,7 +11,9 @@ concurrency: {group: release, queue: max}
 jobs:
   # The version, and whether it is published already (a push without a version bump: nothing to build or publish).
   # A draft does not count: a create that failed midway leaves one, and the release job replaces it.
+  # Upstream only: checksums.txt and the release are FTLC's, not this fork's.
   check:
+    if: github.repository == 'rysana-os/ftlc'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

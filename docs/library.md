@@ -1,50 +1,57 @@
-# Library additions
+# Extra library features
 
-FTLC's C and C++ libraries are the standard ones. These are the extras; other compilers do not have them.
+These come with ftlc's library and are not standard: code that uses them will not compile elsewhere.
 
-## Print any value: `<ftl/debug.h>`
-
-`ftl::debug(x)` formats any value for `std::format`, `std::print` and `<<`: classes member by member (private
-members too), containers, tuples, `optional`, `variant`, enums by name, strings quoted.
+## Print anything: `<ftl/debug.h>`
 
 ```cpp
-std::map<std::string, Point> m{{"a", {1, 2}}};
-std::println("{}", ftl::debug(m));                         // {"a": Point { x: 1, y: 2 }}
-auto n = ftl::dump(m.size());                              // prints 1 to stderr and returns it
-std::string s = ftl::debug_string(std::optional<int>(3));  // Some(3)
+#include <ftl/debug.h>
+#include <map>
+#include <print>
+#include <string>
+
+struct Point { int x, y; };
+
+int main() {
+    std::map<std::string, Point> m{{"a", {1, 2}}};
+    std::println("{}", ftl::debug(m));      // {"a": Point { x: 1, y: 2 }}
+    int n = ftl::dump(6 * 7);               // prints the value to stderr and returns it
+    return n == 42 ? 0 : 1;
+}
 ```
 
-## Fast random engines: `ftl::pcg32`, `ftl::pcg64`
-
-In `<random>`. Small, fast PCG generators (8 bytes of state) that work wherever a standard engine does.
-
-```cpp
-ftl::pcg32 rng(42);
-std::uniform_int_distribution<int> die(1, 6);
-int roll = die(rng);
-```
-
-`ftl::pcg32` returns 32-bit values, `ftl::pcg64` 64-bit ones.
+`ftl::debug` needs nothing from your types: it sees their members by itself, private ones too. `ftl::debug_string(x)`
+gives the text as a `std::string`.
 
 ## SHA-256: `<ftl/sha256.h>`
 
 ```cpp
-std::array<unsigned char, 32> d = ftl::sha256("abc");
-std::string hex = ftl::sha256_hex("abc");                  // "ba7816bf...f20015ad"
-ftl::sha256_state h;                                       // for data that comes in pieces
-std::array<unsigned char, 32> same = h.update("ab").update("c").finish();
+#include <ftl/sha256.h>
+#include <print>
+
+int main() {
+    std::println("{}", ftl::sha256_hex("abc"));     // ba7816bf...f20015ad
+}
 ```
 
-Each takes a `std::string_view` of bytes. After `finish()` the state starts over.
+`ftl::sha256` gives the 32 bytes. For data that arrives in pieces, call `update` on an `ftl::sha256_state` as often as
+needed and then `finish`.
 
-## `std::string::remove_prefix`, `remove_suffix`
+## Small random engines: `<random>`
 
-As on `std::string_view`: drop the first or last `n` characters.
+`ftl::pcg32` and `ftl::pcg64` are fast generators with 8 bytes of state. Use them wherever a standard engine goes:
 
 ```cpp
-std::string line = "key=value\n";
-line.remove_prefix(4);                                     // "value\n"
-line.remove_suffix(1);                                     // "value"
+#include <print>
+#include <random>
+
+int main() {
+    ftl::pcg32 rng(42);
+    std::uniform_int_distribution<int> die(1, 6);
+    std::println("{}", die(rng));
+}
 ```
 
-Where the standard library itself differs from GCC's: [how FTLC differs](differences.md#libraries).
+## `std::string::remove_prefix` and `remove_suffix`
+
+They drop characters from the start or the end, as the ones of `std::string_view` do.

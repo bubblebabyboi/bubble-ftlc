@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Questions
-    url: https://rysana.com/ftlc
-    about: Help, docs and news
+  - name: Docs
+    url: https://github.com/bubblebabyboi/bubble-ftlc/blob/master/docs/README.md
+    about: How to build and use bubble-ftlc

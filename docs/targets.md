@@ -1,13 +1,19 @@
 # Targets
 
-| Target | Status | Page |
-|---|---|---|
-| x86-64 Linux | stable; the released binary | [x64-linux](targets/x64-linux.md) |
-| arm64 Linux | experimental; a released binary | [a64-linux](targets/a64-linux.md) |
-| macOS (Apple silicon) | experimental; a released binary | [a64-macos](targets/a64-macos.md) |
-| Windows (x64) | experimental; built from `src/` | [x64-windows](targets/x64-windows.md) |
-| WebAssembly (WASI) | experimental; built from `src/` | [wasm](targets/wasm.md) |
+bubble-ftlc is built, tested and measured on **macOS on Apple silicon**. The code for upstream's other targets is
+still here, but the fork does not test it: x86-64 Linux, arm64 Linux, x86-64 Windows and WebAssembly. For those, use
+[upstream FTLC](https://github.com/rysana-os/ftlc).
 
-Each target is its own compiler binary; there is no `-target` option. "Experimental" means it passes FTLC's tests
-but has had little real use: please [report bugs](https://rysana.com/ftlc/issues). Windows and WebAssembly:
-[build from source](build.md).
+An `ftlc` writes programs for one target only. There is no `-target` option; [Building](build.md#for-another-system)
+shows how to make a compiler for another one.
+
+## macOS on Apple silicon
+
+- macOS 11 or later. No Intel Macs and no iOS.
+- Programs are signed executables that use only the system's own library.
+- Upstream calls this target experimental, and the compiler prints a line saying so.
+- `-g` records function names and types, but not yet line numbers.
+- `-S` does not work. Use `objdump -d` on the program.
+- `-march=` is accepted and ignored: programs run on every Apple silicon Mac, even though bubble-ftlc itself is built
+  for one processor.
+- C and C++ calls that exist only on Linux, such as `epoll`, are errors.

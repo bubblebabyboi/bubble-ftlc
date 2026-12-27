@@ -1,84 +1,73 @@
 # Command line
 
 ```sh
-ftlc [options] <file.c|file.cpp|file.o>...
-ftlc run [options] <file> [args]...      # several files: ftlc run <files>... -- [args]...
-ftlc upgrade [<version>] [--check] [--force]
-ftlc help [<topic>]
+ftlc [options] <files>...            # compile and link
+ftlc run [options] <file> [args]...  # compile and run
+ftlc help [<topic>]                  # output language warnings diagnostics speed target plugins env all
 ```
 
-Options follow GCC's spelling, so most build systems work with `CC=ftlc CXX=ftlc`. `ftlc help all` lists the main
-ones.
+Options are spelled as in GCC, so `make CC=ftlc CXX=ftlc` and similar usually work.
 
-## Output
+## What to produce
+
+| Option | Result |
+|---|---|
+| `-o <file>` | the program's name (default `a.out`) |
+| `-c` | one `.o` per source file, for `ftlc` to link later |
+| `-E` | the preprocessed source, on standard output |
+| `-fsyntax-only` | nothing: only check the code |
+| `-MD`, `-MMD` | also a `.d` file of dependencies, for make and ninja |
+| `-g` | debug information; means `-O0` unless you give an `-O` |
+
+A `.o` file from `ftlc -c` is not machine code. It holds your source text, paths and `-D` values, and the real compile
+happens at the link. Do not hand one out if the source is private.
+
+## How much to optimize
+
+| Option | Meaning |
+|---|---|
+| `-O0` | none: the fastest compile |
+| `-O3` | everything; the default. `-O1`, `-O2`, `-Og` and `-Ofast` are the same as `-O3` |
+| `-Os`, `-Oz` | everything that does not make the program much larger |
+| `--pgo-train='{exe} args'` | builds, runs that command to see which code is hot, and builds again |
+
+`-j <n>` sets the number of threads; the default is one per core. `--time` prints how long each phase of the compile
+took.
+
+## Language
+
+| Option | Meaning |
+|---|---|
+| `-std=<std>` | C defaults to `gnu23`. C++ is always C++23, or `c++26` for contracts |
+| `-I <dir>`, `-isystem <dir>` | where to look for headers |
+| `-D <name>[=<value>]`, `-U <name>` | define or remove a macro |
+| `-include <file>` | include a file before the source |
+| `-fsanitize=undefined` | check for undefined behavior while the program runs |
+
+## Warnings
+
+`-Wall` and `-Wextra` add warnings, `-Weverything` nearly all of them, `-w` turns them off. `-Wno-<name>` turns off
+one, `-Werror` makes them errors. See [Errors, warnings and fixes](diagnostics.md).
+
+## The cache
+
+| Option or variable | Meaning |
+|---|---|
+| `--cache`, `FTLC_CACHE=1` | reuse the result of a compile whose inputs have not changed |
+| `--cache=off`, `FTLC_NOCACHE=1` | do not use it, even when `FTLC_CACHE=1` is set |
+| `--cache=stats`, `--cache=clear` | show its size and place; empty it |
+| `FTLC_CACHE_DIR` | where it is (default `~/.cache/ftlc`) |
+| `FTLC_CACHE_SIZE` | the most it may hold (default `2G`) |
+
+Set `FTLC_NOCACHE=1` when you measure compile times, or you will be timing the cache.
+
+## Looking into a compile
 
 ```sh
-ftlc -o app main.c util.c   # a static executable (default name: a.out)
-ftlc -c util.c              # an object, for a later ftlc link only
-ftlc -S main.c              # writes main.s, an assembly listing for reading (needs objdump)
-ftlc -E main.c              # preprocess only
-ftlc -MD -MF dep.d main.c   # make dependencies (also -MMD -MT -MP)
+ftlc --time main.cpp                 # the time of each phase
+ftlc --diff-opt main.c               # run at -O0 and -O3 and compare what the program prints
+ftlc --facts=facts.json main.cpp     # what was inlined and vectorized, and why not, as JSON
 ```
 
-`-lm`, `-lpthread`, `-lstdc++` need nothing; any other library: add its sources.
-
-An object file (`-c`) and an archive of them hold the source text, absolute paths and the `-D` definitions:
-treat them as source; only `ftlc` can link them. To share a program without its source, ship the linked executable.
-
-## Speed
-
-```sh
-ftlc main.c                 # optimized: -O3 is the default
-ftlc -O0 main.c             # no optimization; -g alone also picks -O0
-ftlc -Os main.c             # smaller code
-ftlc -j 8 main.c            # threads (default: one per core)
-ftlc --cache main.c         # reuse unchanged compiles (FTLC_CACHE=1: always)
-ftlc --pgo-train='{exe} input.txt' main.c   # profile-guided, in one step
-ftlc --diff-opt main.c      # run at -O0 and -O3 and compare the output
-ftlc --facts=facts.json main.c   # what the optimizer did, as JSON
-```
-
-`-g` adds debug information. On x86-64 Linux at `-O0`, gdb stops at a function or a `file:line`, `bt` shows
-names and lines, and locals, arguments and class members print; library types such as `std::string` show their
-raw fields.
-
-`--facts=<file>` writes one JSON object, `{"ftlc_facts": 1, "opt": 3, "functions": [...]}`, with an entry for
-each function in the program: its `name`, where it is defined (`at`, as `file:line`), its size before and after
-optimization (`ir_before`, `ir_after`) and in machine code (`code_bytes`), the calls it inlined (`inlined`), the
-calls left and why each was not inlined (`calls`, e.g. `"callee too large (76 > 60 IR instructions)"`), its loops
-and whether each was vectorized, or why not (`loops`), and whether it may throw, allocate or make a system call
-(`may_throw`, `allocates`, `syscall`: `null`, or the call or instruction that does). `runtime` is `true` for the
-standard library's own functions. The program is the same as without `--facts`. The file is written at the link:
-with `-c` there is nothing to write.
-
-## Language and target
-
-```sh
-ftlc -std=c17 main.c                    # C standard (default gnu23)
-ftlc -std=c++26 main.cpp                # C++ is C++23; c++26 adds contracts
-ftlc -I inc -D NAME=1 main.c            # headers from inc; define NAME as 1
-ftlc -march=x86-64 main.c               # any x86-64 CPU (default: haswell)
-ftlc -fsanitize=undefined main.c        # check for undefined behavior at run time
-```
-
-## Warnings and diagnostics
-
-```sh
-ftlc -Wall -Wextra main.c       # more warnings
-ftlc -Wno-sign-compare main.c   # one warning off, by the [-W...] name it prints
-ftlc -Werror main.c             # warnings as errors
-ftlc --fix main.c               # apply the suggested fixes, build nothing (--fix-dry-run: a diff)
-ftlc --diagnostics-format=json main.c   # one JSON object per diagnostic
-```
-
-See [diagnostics](diagnostics.md).
-
-## Other commands
-
-```sh
-ftlc upgrade                    # install the newest release (x86-64 or arm64 Linux, macOS on Apple silicon)
-ftlc upgrade --check            # only say whether there is one
-```
-
-`ftlc upgrade <version>` installs that release, newer or older. `--force` reinstalls this version, or installs
-the latest release when it is older than this one.
+In a script, give `--diff-opt` an input that ends, such as `</dev/null`: it reads all of it to give both runs the same.
+When it finds a difference, the program most likely has undefined behavior.

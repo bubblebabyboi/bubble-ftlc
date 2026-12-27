@@ -1,0 +1,55 @@
+# Internals
+
+ftlc reads source and writes a finished program in one process. There is no assembler, no linker and no temporary
+file. `src/unity.cpp` includes every other source file, so the compiler itself is one compile.
+
+## What a compile does
+
+`main` in `src/driver/main.cpp` runs the phases that `ftlc --time` reports:
+
+| Phase | What happens | Where |
+|---|---|---|
+| lex + preprocess | Splits the source into tokens and expands macros. The standard library is not read from disk: it is in the compiler, already split. | `src/front/lexer.cpp`, `preprocess.cpp`, `libimage.cpp` |
+| parse + sema | Parses and checks types in one pass, and creates template instances. A library function's body is parsed only when something uses it. | `src/front/parse_*.cpp`, `sema_*.cpp` |
+| lower to IR | Turns functions into the intermediate form, several at a time. | `src/ir/lower.cpp` |
+| optimize + codegen | Runs the optimizer over that form, one function per thread, and generates machine code. | `src/ir/pipeline.cpp`, the other files in `src/ir`, `src/arch/<cpu>/codegen.cpp` |
+| write object | Places functions and data, fills in addresses, signs the file and writes it. | `src/arch`, `src/os` |
+
+Parsing is one thread's work and takes more than half of a small `-O0` compile. That is why more cores help large
+programs more than small ones.
+
+## Other parts
+
+| Directory | Contents |
+|---|---|
+| `src/rt` | the C and C++ libraries that programs get, as source |
+| `src/backend` | register allocation and the store of ready-made code, shared by the processors |
+| `src/support` | memory, threads, containers, hashing, error messages |
+| `src/driver` | options, the cache, `ftlc run` |
+| `src/plugin` | the plugin interface |
+| `src/tools` | the programs that build the compiler |
+
+## The runtime memo
+
+The library's C functions, such as the ones behind `printf` and `malloc`, are compiled from source into each program.
+To avoid optimizing them every time, the compiler carries their machine code.
+
+It cannot simply paste that code in: a function's best code can depend on the rest of the program. So for each library
+function, `Executable::memo` in `src/backend/memo.cpp` hashes everything its code depends on: its intermediate form,
+the options, and facts about the functions it calls and the data it uses. If the hash is among the stored ones, that
+code is what the compiler would have generated, and it is used. If not, the function is compiled as usual.
+
+`FTLC_RTMEMO_VERIFY=1` generates the code anyway and stops if it differs from the stored code. Use it after changing
+the optimizer or the code generator.
+
+## Memory
+
+The compiler takes memory in 2 MB chunks and rarely gives any back before it exits. On macOS the first touch of each
+16 KB page is slow, so in the Clang build a helper thread touches new chunks before the main thread gets to them
+(`MemoryHelper` in `src/support/support.cpp`). It never allocates anything itself, because the allocator waits for it.
+
+## The rule for changes
+
+A change that makes the compiler faster must not change what it writes. Every one in this fork was checked by
+comparing whole programs byte for byte. When you compare two compilers, give the outputs the same file name in two
+directories: macOS puts the name in the program's signature.

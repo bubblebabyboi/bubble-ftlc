@@ -1,23 +1,37 @@
 # Changes
 
-## 0.4.26 (2026-12-26)
+## bubble-ftlc
+
+Based on FTLC 0.4.26. The programs it writes are the same as upstream's.
+
+- A build for Apple silicon Macs with Clang and a profile: `src/tools/macos_clang.sh`.
+- Ready-made runtime code on arm64, and reuse of unchanged functions with `--cache`.
+- Memory is touched ahead of the main thread on macOS.
+- The ready-made code is looked up on several threads.
+- New documentation.
+
+[What makes it faster](speed.md) has the details.
+
+## Upstream releases
+
+### 0.4.26 (2026-12-26)
 
 - Various bug fixes and performance improvements.
 
-## 0.4.25 (2026-12-26)
+### 0.4.25 (2026-12-26)
 
 - Various bug fixes and performance improvements.
 
-## 0.4.24 (2026-12-26)
+### 0.4.24 (2026-12-26)
 
 - Various bug fixes and performance improvements.
 
-## 0.4.23 (2026-12-26)
+### 0.4.23 (2026-12-26)
 
 - Executables for a64-linux and a64-macos.
 - Various bug fixes and performance improvements.
 
-## 0.4.22 (2026-12-25)
+### 0.4.22 (2026-12-25)
 
 The first release.
 
