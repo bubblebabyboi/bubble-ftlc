@@ -394,9 +394,8 @@ void number_dominators(Function& f) {
 
 thread_local BodyFreeLists body_free_lists;
 
-void release_body(Function& f) {
-    BodyFreeLists& fl = body_free_lists;
-    for (Block* b : f.blocks) {
+static void take_apart(BodyFreeLists& fl, const Vec<Block*>& blocks) {
+    for (Block* b : blocks) {
         for (Inst* i : b->insts) {
             i->ops.release();
 #ifdef FTLC_ASAN_ARENA
@@ -413,6 +412,23 @@ void release_body(Function& f) {
         *reinterpret_cast<Block**>(b) = fl.blocks;
         fl.blocks = b;
 #endif
+    }
+}
+
+static thread_local Vec<Vec<Block*>> whole_bodies;
+
+void take_released_body(BodyFreeLists& fl) {
+    take_apart(fl, take_back(whole_bodies));
+    fl.whole = whole_bodies.size();
+}
+
+void release_body(Function& f) {
+    BodyFreeLists& fl = body_free_lists;
+    if constexpr (skip_teardown) {
+        if (!f.blocks.empty()) whole_bodies.push_back(std::move(f.blocks));
+        fl.whole = whole_bodies.size();
+    } else {
+        take_apart(fl, f.blocks);
     }
     Vec<Block*>().swap(f.blocks);
 }

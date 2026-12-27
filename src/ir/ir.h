@@ -357,8 +357,11 @@ static_assert(offsetof(Block, succs) + sizeof(Block::succs) <= 64, "Block: the w
 struct BodyFreeLists {
     Inst* insts = nullptr;
     Block* blocks = nullptr;
+    usize whole = 0;
 };
 extern thread_local BodyFreeLists body_free_lists;
+// Most released bodies are never needed again: release_body() keeps them whole, and this takes the last of them apart.
+void take_released_body(BodyFreeLists& fl);
 
 struct DebugType {
     enum Kind : u8 { Base, Pointer, Reference, Struct, Union, Array, Opaque } kind = Base;
@@ -512,6 +515,8 @@ struct Function {
 
     Inst* new_inst(Op op, Ty ty) {
         BodyFreeLists& fl = body_free_lists;
+        if (!fl.insts && fl.whole) [[unlikely]]
+            take_released_body(fl);
         void* p = fl.insts;
         if (p) fl.insts = *static_cast<Inst**>(p);
         else p = arena().alloc(sizeof(Inst), alignof(Inst));
@@ -531,6 +536,8 @@ struct Function {
     }
     Block* new_block() {
         BodyFreeLists& fl = body_free_lists;
+        if (!fl.blocks && fl.whole) [[unlikely]]
+            take_released_body(fl);
         void* p = fl.blocks;
         if (p) fl.blocks = *static_cast<Block**>(p);
         else p = arena().alloc(sizeof(Block), alignof(Block));
