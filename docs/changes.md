@@ -17,6 +17,9 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except 
 - A build for Apple silicon Macs with Clang and a profile: `src/tools/macos_clang.sh`.
 - Ready-made runtime code on arm64, and reuse of unchanged functions with `--cache`.
 - Memory is touched ahead of the main thread on macOS.
+- The text before the lexer is searched once, 16 bytes at a time, and ftlc itself starts faster.
+- Clang builds ftlc with `-flto` and settings that were measured one by one.
+- Less work on every thread: memory, dead code, captured pointers and the writing of the program.
 - The ready-made code is looked up on several threads.
 - Source files are read in place, and constant arguments are found on several threads.
 - Fixed two bugs that only our build with Clang had: a rare crash while the compiler exits, and `ftlc run` failing with
