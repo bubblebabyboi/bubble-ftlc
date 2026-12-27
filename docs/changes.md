@@ -6,6 +6,7 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except 
 [kept headers](command-line.md#kept-headers) can change the order of functions and data.
 
 - A changed file compiles again with its headers already read, on by default on a Mac.
+- `ftlc run` starts programs from memory on a Mac, without the 100 ms wait for a new executable file.
 - A build for Apple silicon Macs with Clang and a profile: `src/tools/macos_clang.sh`.
 - Ready-made runtime code on arm64, and reuse of unchanged functions with `--cache`.
 - Memory is touched ahead of the main thread on macOS.

@@ -28,6 +28,8 @@ The [full results](benchmarks/m4.txt) have every run, and [Benchmarks](docs/benc
 
 - **Headers kept between compiles.** After an edit, a program that uses nlohmann/json compiles in 15 ms where it took
   38 ms. This can change the order of functions in the program, and `--keep-headers=off` turns it off.
+- **Programs started from memory.** `ftlc run` no longer waits for macOS to examine each new executable file: edit and
+  run takes 30 ms for that program where it took 133 ms. `FTLC_RUN_MEMORY=0` turns it off.
 - **Built with Clang and a profile.** The compiler spent much of its time waiting for its own code to load. A profile
   recorded on your Mac packs the code that runs together, in the order it runs.
 - **Ready-made runtime code on arm64.** Upstream carries precompiled C library functions on x86-64 only. Now the Mac

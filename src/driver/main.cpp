@@ -505,6 +505,7 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "FTLC_CACHE_SIZE\tthe cache's largest size (default: 2G)\n"
      "FTLC_JOBS\tthe default thread count (as -j)\n"
      "FTLC_RUN_CACHE_MAX\thow many programs 'ftlc run' keeps (default: 256)\n"
+     "FTLC_RUN_MEMORY=0\ton a Mac, 'ftlc run' starts programs from their file\n"
      "FTLC_DIFF_TIMEOUT\tseconds each --diff-opt run may take\n"
      "SOURCE_DATE_EPOCH\tsets __DATE__ and __TIME__\n"
      "TMPDIR\twhere temporary files go\n"
@@ -3516,7 +3517,7 @@ StringView uncached_variable() {
     static constexpr StringView same_output[] = {"FTLC_CACHE=", "FTLC_CACHE_DIR=", "FTLC_CACHE_SIZE=",
         "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_MIN_PARALLEL_WORK=",
         "FTLC_VERIFY_IR=", "FTLC_RUN_CACHE_MAX=", "FTLC_DIFF_TIMEOUT=", "FTLC_REQUIRE_LEVEL=",
-        "FTLC_LINK_AGAIN=", "FTLC_KEEP_HEADERS="};
+        "FTLC_LINK_AGAIN=", "FTLC_KEEP_HEADERS=", "FTLC_RUN_MEMORY="};
     for (char** e = environ; *e; ++e) {
         StringView v(*e);
         if (v.starts_with("FTLC_") && none_of(same_output, [&](StringView a) { return v.starts_with(a); }))
@@ -3568,6 +3569,7 @@ bool cache_key(const Options& opt, int argc, char** argv, const Ftl::BuildCache:
     return true;
 }
 
+#include "driver/run_image.cpp"
 #include "driver/run.cpp"
 
 static char crash_line[1024];
@@ -4081,7 +4083,12 @@ extern "C" __attribute__((noinline)) void __ftl_cpu_gate(const long* sp) {
 extern "C" long __ftl_chunks_all;
 extern "C" __attribute__((weak)) long __ftl_vec_floor;
 #endif
+#if defined(__APPLE__) && !defined(__FTLC__)
+int main(int argc, char** argv, char**, char** apple) {
+    RunImage::begin(argc, argv, apple);
+#else
 int main(int argc, char** argv) {
+#endif
 #if defined(__ftl_windows__)
     static Vec<char*> words;
     for (int i = 0; i < argc; ++i) {

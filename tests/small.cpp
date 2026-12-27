@@ -2,9 +2,11 @@
 //   ftlc run -O2 tests/small.cpp same REF NEW [changes]    both write the same bytes, and the programs NEW makes work
 //   ftlc run -O2 tests/small.cpp speed REF NEW [rounds]    how long NEW takes next to REF; fails when it is clearly slower
 //   ftlc run -O2 tests/small.cpp edits NEW                 with --keep-headers, a changed program compiles as without it
+//   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
 #include "tools.h"
 
 #include <atomic>
+#include <cctype>
 #include <mutex>
 #include <thread>
 
@@ -193,6 +195,95 @@ static int edits(const std::string& ftlc) {
     return wrong || used * 10 < total * 8;
 }
 
+// Without what is different in every run of some programs: addresses, and the time of day.
+static std::string steady(std::string s) {
+    auto digit = [&](size_t k) { return k < s.size() && std::isdigit(static_cast<unsigned char>(s[k])); };
+    for (size_t k = 0; k < s.size(); ++k) {
+        if (s.compare(k, 2, "0x") == 0) {
+            size_t end = k + 2;
+            while (end < s.size() && std::isxdigit(static_cast<unsigned char>(s[end]))) ++end;
+            if (end - k > 9) s.replace(k, end - k, "ADDRESS");
+        } else if (digit(k) && digit(k + 1) && s.compare(k + 2, 1, ":") == 0 && digit(k + 3) && digit(k + 4)
+                   && s.compare(k + 5, 1, ":") == 0 && digit(k + 6) && digit(k + 7)) {
+            s.replace(k, 8, "TIME");
+        }
+    }
+    return s;
+}
+
+// Runs programs with ftlc run, which on a Mac starts them from memory, and once more from their file: the same output,
+// messages and status.
+static int runs(const std::string& ftlc) {
+    struct Job {
+        std::string name;
+        Args flags;
+    };
+    std::vector<Job> jobs;
+    for (const std::string& f : sources("src/tools/train"))
+        if (!fs::path(f).filename().string().starts_with("simd.")) jobs.push_back({f, {}});
+    for (const Program& p : all)
+        if (p.name == "json" || p.name == "fmt")
+            jobs.push_back({(programs / p.name / "app.cpp").string(), p.name == "fmt" ? Args{"-DFMT_HEADER_ONLY", p.flags[0]} : p.flags});
+    // How a program ends, what it is given, and what it may not write to.
+    static const std::vector<std::pair<std::string, std::string>> own = {
+        {"crash.c", "int main(void) { int* volatile p = 0; return *p; }\n"},
+        {"abort.c", "#include <stdlib.h>\nint main(void) { abort(); }\n"},
+        {"given.c", "#include <stdio.h>\nint main(int n, char** v) { for (int k = 1; k < n; k++) puts(v[k]); return 40 + n; }\n"},
+        {"constant.c", "const char* const s[] = {\"a\", \"b\"};\nint main(void) { *(const char* volatile*)&s[1] = \"c\"; return 5; }\n"},
+        {"deep.c", "int deep(int n) { volatile char a[1000]; a[0] = 1; return n ? deep(n - 1) + a[0] : 0; }\n"
+                   "int main(void) { return deep(6000) == 6000 ? 7 : 1; }\n"},
+        {"thrown.cpp", "#include <stdexcept>\nint main() { throw std::runtime_error(\"gone\"); }\n"},
+        {"exit.cpp", "#include <cstdio>\n#include <cstdlib>\nstruct S { ~S() { std::puts(\"end\"); } } s;\n"
+                     "int main() { std::atexit([] { std::puts(\"at exit\"); }); std::exit(3); }\n"},
+        {"path.c", "#include <stdio.h>\n#include <unistd.h>\nint main(void) { char b[4096]; long n = readlink(\"/proc/self/exe\", b, 4095);\n"
+                   "  b[n > 0 ? n : 0] = 0; puts(b); }\n"},
+    };
+    const fs::path top = fs::absolute(work / "runs");
+    fs::remove_all(top), fs::create_directories(top);
+    for (const auto& [name, text] : own) std::ofstream(top / name) << text, jobs.push_back({(top / name).string(), {}});
+    const size_t half = jobs.size();
+    std::atomic<size_t> next = 0;
+    int wrong = 0, memory = 0;
+    std::mutex mu;
+    auto worker = [&] {
+        for (size_t k; (k = next++) < 2 * half;) {
+            const Job& j = jobs[k % half];
+            const char* level = k < half ? "-O0" : "-O3";
+            fs::path dir = top / std::to_string(k);
+            fs::create_directories(dir);
+            std::string said[2];
+            bool from_memory = false;
+            int status[2];
+            for (int file : {0, 1}) {
+                Args a{"/usr/bin/env", "FTLC_NOCACHE=0", "FTLC_CACHE_DIR=" + (dir / "c").string(), "FTLC_KEEP_HEADERS=0",
+                       file ? "FTLC_RUN_MEMORY=0" : "FTLC_RUN_MEMORY=trace", ftlc, "run", "-w", level};
+                append(a, j.flags), append(a, {j.name, "one", "two words"});
+                status[file] = run(a, "tests/small.cpp", (dir / "out").string(), (dir / "err").string()).status;
+                std::string errors = contents(dir / "err");
+                constexpr std::string_view note = "ftlc: run: from memory\n";
+                if (size_t at = errors.find(note); at != std::string::npos) errors.erase(at, note.size()), from_memory = true;
+                said[file] = steady(contents(dir / "out") + errors);
+            }
+            std::lock_guard lock(mu);
+            memory += from_memory;
+            if (status[0] == status[1] && said[0] == said[1]) continue;
+            ++wrong;
+            std::println("FAIL {} {}: status {} and {}\n--- from memory\n{}--- from its file\n{}", j.name, level, status[0], status[1],
+                         said[0].substr(0, 600), said[1].substr(0, 600));
+        }
+    };
+    {
+        std::vector<std::jthread> pool;
+        for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;) pool.emplace_back(worker);
+    }
+    std::println("{} programs, {} started from memory, {} wrong", 2 * half, memory, wrong);
+#if defined(__APPLE__)
+    return wrong || size_t(memory) != 2 * half;
+#else
+    return wrong != 0;
+#endif
+}
+
 static int speed(const std::string& ref, const std::string& now, int rounds) {
     struct Case {
         const Program* program;
@@ -240,16 +331,16 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
-    if (what != "edits" && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW");
+    if (what != "edits" && what != "runs" && (argc < 4 || (what != "same" && what != "speed"))) {
+        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small runs NEW");
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
-    if (what == "edits") {
+    if (what == "edits" || what == "runs") {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
-        return edits(ftlc);
+        return what == "runs" ? runs(ftlc) : edits(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";
     for (const std::string& f : {ref, now})

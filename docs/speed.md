@@ -28,6 +28,22 @@ Time to compile again after a small edit, on an Apple M4 (median of 15):
 The first compile of a file takes as long as before. The helper then works for about as long as one compile, in the
 background.
 
+### Programs started from memory
+
+macOS examines a new executable file the first time it starts. That took longer than the compile, so `ftlc run` now
+[starts the program from memory](command-line.md#ftlc-run). Time from the command to the end of the program after a
+small edit, on an Apple M4 (median of 12), with kept headers in both columns:
+
+| Program | Options | From its file | From memory |
+|---|---|---|---|
+| nlohmann/json | `-O0` | 133 ms | **30 ms** |
+| nlohmann/json | `-O3` | 139 ms | **42 ms** |
+| standard containers | `-O0` | 126 ms | **31 ms** |
+| standard containers | `-O3` | 127 ms | **31 ms** |
+| hello.c | `-O0` | 112 ms | **24 ms** |
+
+Running json again without a change went from about 130 ms to 10 ms.
+
 ### Built with Clang and a profile
 
 Upstream's Mac compiler is built by ftlc itself. Measuring it showed that an M3 spent about 40% of its capacity
