@@ -640,6 +640,8 @@ static int meanings(const std::string& ftlc) {
          io + "int old(int x) { return x + 1; }\nstd::string name(const std::string& s) { return \"n\" + s; }\n"
          "namespace app { int count = 3; int Shape::area() const { return w * h; } int scale(const Shape& s, int by) { return s.area() * by; } }\n"
          "@static int unused_one() { return 1; }\nint main() { app::Shape s{2, 3}; printf(\"%d %s %d\\n\", more(s), greet().c_str(), app::count); }\n"},
+        {"names that are words in contracts", "#include <stdio.h>\ntemplate <class T> T pre(T x) { return x + 1; }\ninline int go() { int post = 3; return pre(post); }\n",
+         io + "@static int other() { int pre = 4; return pre; }\nint both(int post) { int pre = 2; return post + pre; }\nint main() { int pre = go(); printf(\"%d %d\\n\", pre, both(pre)); }\n"},
         {"nothing", "#include <vector>\n" + p + "template <class T> int size(const std::vector<T>& v) { return int(v.size()); }\ninline int two() { return size(std::vector<P>(2)); }\n",
          io + "void print(P) {}\nstruct Q { P p; };\ntemplate <class T> int size(T) { return 0; }\nint main() { printf(\"%d\\n\", two()); }\n"},
     };
@@ -748,6 +750,20 @@ static int links(const std::string& ftlc, bool sources_only) {
            {"the last file", "c.cpp", say + "Say c{\"c2\"};\n"},
            {"the last file again", "c.cpp", say + "Say c{\"c3\"}, d{\"d3\"};\n"},
            {"the last file once more", "c.cpp", say + "Say c{\"c4\"};\nstatic int n = std::printf(\"n\\n\");\n"}});
+    const std::string own_max = "#include <algorithm>\n#include <cstdio>\n#include <string>\nnamespace own { inline int max(int a, int b) { std::puts(\"own max\"); return a > b ? a : b; } }\nusing own::max;\n"
+                                "template <class T> void swap(T& a, T& b) { std::puts(\"own swap\"); T c = a; a = b; b = c; }\ntemplate <class T> int most(T a, T b) { swap(a, b); return int(max(a, b)); }\n"
+                                "inline int longest(std::string a, std::string b) { swap(a, b); return int(a.size()); }\n";
+    small("using namespace std in one file",
+          {{"", "h.h", own_max},
+           {"", "a.cpp", "#include \"h.h\"\nint a() { return most(1, 2) + longest(\"a\", \"bb\"); }\n"},
+           {"", "b.cpp", "#include \"h.h\"\nusing namespace std;\nint a();\nint b() { return most(1L, 5L) + most(1.0, 2.0) + longest(\"a\", \"bbb\"); }\nint main() { printf(\"%d %d\\n\", a(), b()); }\n"}},
+          {{"the first file", "a.cpp", "#include \"h.h\"\nint a() { return most(1, 3) + longest(\"a\", \"bb\"); }\n"},
+           {"the first file again", "a.cpp", "#include \"h.h\"\nint a() { return most(1, 4) + most(1u, 2u); }\n"},
+           {"the directive in the first file too", "a.cpp", "#include \"h.h\"\nusing namespace std;\nint a() { return most(1, 4) + most(1u, 2u); }\n"},
+           {"a new number", "a.cpp", "#include \"h.h\"\nusing namespace std;\nint a() { return most(1, 7) + most(1u, 2u); }\n"},
+           {"not in the second", "b.cpp", "#include \"h.h\"\nint a();\nint main() { std::printf(\"%d %d\\n\", a(), most(1L, 5L) + longest(\"a\", \"bbb\")); }\n"},
+           {"only in the first now", "a.cpp", "#include \"h.h\"\nusing namespace std;\nint a() { return most(1, 8) + most(1u, 2u); }\n"},
+           {"nowhere", "a.cpp", "#include \"h.h\"\nint a() { return most(1, 9) + most(1u, 2u); }\n"}});
     small("constructors",
           {{"", "a.c", c + "__attribute__((constructor)) static void f(void) { puts(\"a1\"); }\n"},
            {"", "b.c", c + "__attribute__((constructor)) static void f(void) { puts(\"b1\"); }\nint main(void) { puts(\"main\"); }\n"}},

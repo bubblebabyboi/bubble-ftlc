@@ -13,6 +13,8 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except 
   The same for a class template, an enum or a constant that the header only declares, and for functions that only a
   `concept`, a `requires` or a default argument looks for.
   Builds of bubble-ftlc from before this change have the fault. Full compiles never had it.
+- A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from
+  using kept headers.
 - The compile already starts when the file is saved.
 - `ftlc run` starts programs from memory on a Mac, when ftlc was built with Clang, without the wait of 100 ms or more
   for a new executable file. macOS then does not examine that file for malware; `FTLC_RUN_MEMORY=0` turns this off.
