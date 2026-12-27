@@ -8,6 +8,8 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's.
 - Ready-made runtime code on arm64, and reuse of unchanged functions with `--cache`.
 - Memory is touched ahead of the main thread on macOS.
 - The ready-made code is looked up on several threads.
+- Source files are read in place, and constant arguments are found on several threads.
+- Quick tests on real programs, for every pull request.
 - New documentation.
 
 [What makes it faster](speed.md) has the details.

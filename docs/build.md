@@ -19,7 +19,7 @@ The script works in five steps:
 2. Compile the programs in `src/tools/train` with it, and store the machine code of the runtime functions they use.
    Later compilers carry that code instead of generating it again.
 3. Build ftlc with Clang, with counters in it.
-4. Compile the same programs and ftlc itself with that, to learn which code is hot and in which order it first runs.
+4. Compile the same programs, the real ones in `tests/programs` and ftlc itself with that, to learn which code is hot and in which order it first runs.
 5. Build the final ftlc with that profile and that order.
 
 At the end it compares what the final compiler writes with what the one built by ftlc writes, for every training
