@@ -3495,11 +3495,14 @@ bool Parser::names_user_type(Type* t, int depth) const {
 
 // While the parser reads ahead: the rest of the file may declare more functions that these arguments find.
 void Parser::ask_name(u32 sym, const Vec<Expr*>& args) {
-    // A type of a C header is in the global namespace, where the program can declare functions for it.
+    // A type of a C header is in the global namespace, where the program can declare functions for it. Some of std are there
+    // too, but only inside of ftlc.
     for (const Expr* a : args) {
         const Type* t = Types::unqual(a->ty);
         while (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref || t->kind == TypeKind::Array) t = Types::unqual(t->base);
-        if (t->is_struct() && t->sd && !t->is_owning() && !t->sd->str_view && !t->sd->tmpl && !ns_effective(t->sd->ns)) asks_in(sym, 0);
+        if (t->is_struct() && t->sd && !t->is_owning() && !t->sd->str_view && !t->sd->tmpl && !ns_effective(t->sd->ns)
+            && !Types::display(t).starts_with("std::"))
+            asks_in(sym, 0);
     }
     if (std::ranges::none_of(args, [&](const Expr* a) { return names_user_type(a->ty); })) return;
     const AdlSet& as = adl_set(args);

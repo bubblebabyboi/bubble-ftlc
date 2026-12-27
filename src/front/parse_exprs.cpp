@@ -3192,6 +3192,7 @@ Expr* Parser::primary_cxx_local() {
     if (after == Tok::ColonColon || after == Tok::Lt || after == Tok::LBrace) return nullptr;
     const Token& id = peek();
     u32 sym = id.sym;
+    if (reading_ahead_) [[unlikely]] read_names_.insert(sym);
     if (pending(sym)) return nullptr;
     const Entry* e = lookup(sym);
     if (!e) return after == Tok::LParen ? primary_cxx_method_call(sym) : primary_cxx_field(sym);
@@ -4292,6 +4293,7 @@ Expr* Parser::primary_full() {
             if (f) e_copy.p = f, e_copy.rt = true;
         }
     }
+    if (reading_ahead_) [[unlikely]] read_names_.insert(id.sym);
     bool type_qual = cxx() && peek(1).kind == Tok::ColonColon && e
         && (e->kind == EntryKind::Type || e->kind == EntryKind::Template) && cur_class_ && cur_class_->is_struct()
         && !cur_class_->sd->nested_named(id.sym);

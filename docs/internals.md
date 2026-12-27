@@ -67,7 +67,7 @@ or operator, a specialization, the destructor of a class that the headers only d
 So the parser notes every name that is looked up, where it could be found and by the types of which arguments
 (`asked_names_`), and which classes, enums, constants and array sizes were not known (`before_rest`, `adds_to()`,
 `Settles`). When the rest declares any of that, it calls `give_up()`, but not for a function that the header has already
-declared the same way. The
+declared the same way, and for a constant only when something that was read ahead has its name in it. The
 driver leaves a mark for this file, and the next helper pauses after the headers without reading anything ahead: then
 nothing has been looked up too early. `tests/small.cpp meanings` has a program for each of these rules.
 
