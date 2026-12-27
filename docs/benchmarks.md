@@ -89,13 +89,17 @@ Versions here were GCC 15.1.0 and Clang 23.1.5, and Clang built FTLC only once p
 
 ## Run it yourself
 
-[`benchmarks/bench.py`](../benchmarks/bench.py) is the script that was used. Its settings,
-[`bench.json`](../benchmarks/bench.json), list the compilers and the files of each codebase. To repeat the run:
+[`benchmarks/bench.cpp`](../benchmarks/bench.cpp) does the runs. It has the list of the codebases and their files.
 
-1. Make a directory and unpack the codebases in it, at the paths in `bench.json`. Put `json_app.cpp` and `fmt_app.cpp`
-   in `w/`.
-2. Copy `bench.json` there and change the compilers' paths to yours.
-3. Run `python3 benchmarks/bench.py <directory> 10`.
+1. Make a directory and unpack the codebases in it, each under the name its archive has: `lua-5.4.7`, `zlib-1.3.1` and
+   so on. Copy `tests/programs/json/app.cpp` there as `json_app.cpp` and `tests/programs/fmt/app.cpp` as `fmt_app.cpp`.
+   For ftlc itself, put a built copy of this repository there as `bubble-ftlc`.
+2. Run it with the compilers to compare. GCC and Clang need their C and their C++ command:
 
-The times go to `raw.json` in that directory. Close other programs first: on a busy machine the difference between
-FTLC and bubble-ftlc is hard to see.
+   ```sh
+   ftlc run -O2 benchmarks/bench.cpp <directory> 10 ftlc=/path/to/ftlc bubble=/path/to/other/ftlc \
+       clang=/usr/bin/clang,/usr/bin/clang++ only=lua only=zlib
+   ```
+
+Without `only=` it does all nine. Close other programs first: on a busy machine the difference between FTLC and
+bubble-ftlc is hard to see. For quick checks while you change the compiler, see [Testing a change](testing.md).

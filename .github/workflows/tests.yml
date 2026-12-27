@@ -1,0 +1,52 @@
+# The quick tests of docs/testing.md on an Apple silicon runner: for every pull request, and again on master after a merge.
+name: tests
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+jobs:
+  small:
+    if: github.repository != 'rysana-os/ftlc'
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      # What to compare with: master before the push, or the branch a pull request goes to (the first parent of the merge
+      # that is checked out for it).
+      BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: new
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The code to compare with
+        run: git -C new worktree add --detach "$GITHUB_WORKSPACE/base" "$(git -C new rev-parse --verify --quiet "$BASE^{commit}" || git -C new rev-parse HEAD^)"
+      - name: The upstream ftlc to build with
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/.*ftlc_public_version = "\([^"]*\)".*/\1/p' base/src/version.h)
+          gh release download "$version" -R rysana-os/ftlc -p ftlc-a64-macos -p checksums.txt
+          grep ' ftlc-a64-macos$' checksums.txt | shasum -a 256 -c
+          chmod +x ftlc-a64-macos
+      - name: Build both with ftlc
+        run: |
+          (cd base && FTLC_ONLY=1 "$GITHUB_WORKSPACE/new/src/tools/macos_clang.sh" "$GITHUB_WORKSPACE/out/base" "$GITHUB_WORKSPACE/ftlc-a64-macos")
+          (cd new && FTLC_ONLY=1 src/tools/macos_clang.sh "$GITHUB_WORKSPACE/out/new" "$GITHUB_WORKSPACE/ftlc-a64-macos")
+      - name: Same output, and the programs work
+        working-directory: new
+        env:
+          # For a change that is meant to alter what the compiler writes: put this label on the pull request.
+          CHANGES: ${{ contains(github.event.pull_request.labels.*.name, 'changes-output') && 'changes' || '' }}
+        run: ../ftlc-a64-macos run -O2 tests/small.cpp same ../out/base/stage2/ftlc ../out/new/stage2/ftlc $CHANGES
+      - name: Not slower
+        if: success() || failure()
+        working-directory: new
+        run: ../ftlc-a64-macos run -O2 tests/small.cpp speed ../out/base/stage2/ftlc ../out/new/stage2/ftlc 25
