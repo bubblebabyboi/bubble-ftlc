@@ -865,6 +865,19 @@ void make_room() {
     for (usize k = 0; k + max_helpers <= places.size(); ++k) dismiss(places[k].second);
 }
 
+// Whether a script seems to compile one program after the other: another one got its helper just before.
+bool one_after_another() {
+    const String mark = socket_path.substr(0, socket_path.rfind('/')) + "/last";
+    struct stat st;
+    timespec now{};
+    clock_gettime(CLOCK_REALTIME, &now);
+    if (lstat(mark.c_str(), &st) == 0 && std::abs(double(now.tv_sec - st.st_mtim.tv_sec) + double(now.tv_nsec - st.st_mtim.tv_nsec) / 1e9) < 2)
+        return true;
+    close(open(mark.c_str(), O_WRONLY | O_CREAT, 0600));
+    utimensat(AT_FDCWD, mark.c_str(), nullptr, 0);
+    return false;
+}
+
 // After a compile, also one with errors: start a helper for the next one.
 void leave_helper() {
     if (!leave_one || resumed || helper) return;
@@ -876,6 +889,7 @@ void leave_helper() {
                    < (edited ? least_edited_ms : least_ms)))
         return;
     if (lstat(refusal().c_str(), &st) == 0 && i64(time(nullptr)) - i64(st.st_mtime) < idle_seconds) return;
+    if (mode == Mode::Auto && !edited && one_after_another()) return;
     make_room();
     start_helper();
 }

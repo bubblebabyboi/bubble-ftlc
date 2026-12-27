@@ -49,6 +49,15 @@ ftlc run -O2 tests/small.cpp edits $after
 with a helper and without: messages and status must be the same, and the programs must print the same. For half of the
 changes the helper has time to begin when the file is saved. Only an ftlc built by Clang does that.
 
+`links` and `sources` do the same for programs of several files, given as `.o` files or as sources in one command. Next to
+the real programs they use small ones where the order of the files matters. A helper has to leave most of those to an
+ordinary build, and the test fails when it does not.
+
+```sh
+ftlc run -O2 tests/small.cpp links $after
+ftlc run -O2 tests/small.cpp sources $after
+```
+
 `runs` tests [`ftlc run`](command-line.md#ftlc-run). On a Mac it starts programs from memory; this runs each one that way
 and from its file, and compares output, messages and status. Some of the programs crash, abort or throw on purpose. Then
 it runs one program eight times at once, just after a change.
@@ -67,7 +76,8 @@ the output on the programs in [Benchmarks](benchmarks.md).
 ## Pull requests
 
 Changes reach `master` through a pull request. The [`tests`](../.github/workflows/tests.yml) workflow builds the
-compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two, and `edits` and `runs` on the new one.
+compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two, and `edits`,
+`links`, `sources` and `runs` on the new one.
 Merge when it passes. It runs once more on `master` after the merge.
 
 A change that is meant to alter the output, such as an update from upstream, needs the label `changes-output`. The

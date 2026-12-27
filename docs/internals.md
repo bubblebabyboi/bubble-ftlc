@@ -72,12 +72,24 @@ exactly this text, it gets the go-ahead. If the file is saved again or the comma
 stopped, and the next copy starts over. If a header changed, the helper starts another one that reads the new header,
 and ends.
 
+**Includes after the first code.** The skipped part is inside an `#if 1-1`. Only the preprocessor works that out, so the
+files that the rest includes are found, read and turned into tokens with all others. The new text has to include the
+same files in the same order, and finds them by name (`HeaderPause::files`).
+
+**Several files.** A program of several files is compiled as one text, whether it comes from sources or from `.o` files,
+which hold their source. The helper moves the file that changed last to the end and pauses after its headers
+(`pause_link()`). Everything that goes by the order of the files calls `give_up()` when the changed file was not the last
+one: start-up code, thread-local constructors, and the choice between two versions of a weak or inline function. See
+`Parser::check_order()` and `first_one_counts()`.
+
 What keeps it correct:
 
 - Before each use, the helper checks every file the headers came from, and every place where a header was looked for.
 - The library parts chosen for the new text must be the same as for the old one. This is checked while the new process
   compiles, and it writes nothing before the answer is there.
 - Reading ahead must not add anything that runs when the program starts.
+- For several files, only an answer without any message counts. With a message the ordinary build runs, which has them in
+  the order of the files.
 - An object file lists the names it defines and needs, and a link takes files out of a library by them. So `find_stale()`
   leaves out what only an older version of the file used. It knows this from a record of which function used which.
 - Whatever else could make a difference calls `give_up()`, and the file is compiled in the ordinary way.

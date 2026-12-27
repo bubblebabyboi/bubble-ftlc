@@ -404,15 +404,18 @@ static int edits(const std::string& ftlc) {
         for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;) pool.emplace_back(worker);
     }
 #if defined(__APPLE__)
-    // With the default settings: a build of many files starts no helper, a compile of a file that somebody edits does.
+    // With the default settings: a build of many files starts no helper, a compile of a file that somebody edits does, and
+    // of many programs one after the other only the first gets one.
     {
         const fs::path dir = fs::absolute(work / "edits" / "m");
         fs::remove_all(dir), fs::create_directories(dir);
         const std::string file = (dir / "app.cpp").string(), app = contents("tests/programs/json/app.cpp"), cache = fs::relative(dir / "c").string();
-        auto helpers = [&](const char* when, bool edit, size_t expected) {
+        auto helpers = [&](const char* when, size_t expected, bool edit) {
             if (edit) std::ofstream(file) << app << "\nint " << when[0] << ";\n";
-            const bool ok = run({"/usr/bin/env", "-u", "CI", "-u", "FTLC_NOCACHE", "-u", "SOURCE_DATE_EPOCH", "FTLC_CACHE_DIR=" + cache, ftlc, "-O0", "-w", "-c", file, "-o",
-                                 file + ".o", "-I", fs::absolute("tests/programs/json").string()}, "", "", (dir / "said").string()).ok();
+            Args a{"/usr/bin/env", "-u", "CI", "-u", "FTLC_NOCACHE", "-u", "SOURCE_DATE_EPOCH", "FTLC_CACHE_DIR=" + cache, ftlc, "-O0", "-w", file, "-I",
+                   fs::absolute("tests/programs/json").string()};
+            append(a, {"-c", "-o", file + ".o"});
+            const bool ok = run(a, "", "", (dir / "said").string()).ok();
             size_t n = 0;
             for (int wait = 0; wait < (expected ? 40 : 10) && n <= expected && (!expected || n < expected); ++wait) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50)), n = 0;
@@ -421,9 +424,21 @@ static int edits(const std::string& ftlc) {
             }
             if (!ok || n != expected) ++wrong, std::println("FAIL helpers {}: {} instead of {}\n{}", when, n, expected, contents(dir / "said").substr(0, 300));
         };
-        helpers("after the first compile", true, 0);
-        helpers("built again without a change", false, 0);
-        helpers("edited", true, 1);
+        helpers("after the first compile", 0, true);
+        helpers("built again without a change", 0, false);
+        helpers("edited", 1, true);
+        bool built = true;
+        for (int k = 0; k < 4; ++k)
+            built &= run({"/usr/bin/env", "-u", "CI", "-u", "FTLC_NOCACHE", "-u", "SOURCE_DATE_EPOCH", "FTLC_CACHE_DIR=" + cache, ftlc, "-O0", "-w", file, "-I",
+                 fs::absolute("tests/programs/json").string(), "-DAPP_NUMBER=" + std::to_string(k), "-o", (dir / ("app" + std::to_string(k))).string()}).ok();
+        size_t n = 0;
+        // Some more time after the first one is there, for others that should not come.
+        for (int wait = 0, more = 0; wait < 100 && more < 10; ++wait, more += n > 1) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50)), n = 0;
+            for (const auto& e : fs::directory_iterator(dir / "c" / "headers")) n += e.is_socket();
+        }
+        // One is from before. On a busy machine these take longer than two seconds, and a second one gets a helper.
+        if (!built || n < 2 || n > 3) ++wrong, std::println("FAIL helpers after four programs: {} instead of 2{}", n, built ? "" : ", and one does not compile");
         fs::remove_all(dir / "c");
     }
 #endif
