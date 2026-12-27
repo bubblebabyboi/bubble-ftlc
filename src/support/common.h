@@ -107,6 +107,9 @@ inline constexpr usize arena_chunk_size = usize{2} << 20;
 void* new_arena_chunk();
 void release_arena_chunk(void* m, usize size);
 void enable_arena_chunk_prefault();
+void touch_ahead(void* p, usize n);
+void stop_touching(void* p, usize n);
+void load_file_ahead(StringView a, StringView b, StringView c);
 
 class Arena {
    public:

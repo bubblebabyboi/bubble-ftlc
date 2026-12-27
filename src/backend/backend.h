@@ -43,6 +43,8 @@ struct FuncMemo {
     void init();
 };
 extern FuncMemo* func_memo;
+// The directory and the code of the runtime memo inside ftlc.
+Pair<StringView, StringView> runtime_memo_image();
 
 class Executable final : public IR::FunctionSink {
    public:

@@ -81,10 +81,126 @@ void* chunk_prefetcher(void*) {
 }
 }
 
+#if defined(__APPLE__) && !defined(__FTLC__)
+// A page fault takes over a microsecond on macOS, and the main thread of a small compile would take most of them.
+// One helper thread touches the memory it is about to use, another the parts of ftlc's file that every compile reads.
+extern "C" const char mach_header_start __asm("__mh_execute_header");
+namespace {
+constexpr usize host_page = 16384;
+// Nothing here may allocate: the allocator gets its chunks through it.
+struct MemoryHelper {
+    struct Range {
+        char* at;
+        char* end;
+    };
+    static constexpr usize max_todo = 8;
+    std::condition_variable wanted, idle;
+    Range todo[max_todo];
+    usize ntodo = 0;
+    Range busy{};
+    void* spare = nullptr;
+    Mutex mu;
+    bool started = false;
+    void add(void* p, usize n) {
+        if (ntodo < max_todo) todo[ntodo++] = {static_cast<char*>(p), static_cast<char*>(p) + n};
+    }
+};
+MemoryHelper& memory_helper() {
+    alignas(MemoryHelper) static char at[sizeof(MemoryHelper)];
+    static MemoryHelper* h = new (at) MemoryHelper;
+    return *h;
+}
+void* touch_memory(void*) {
+    MemoryHelper& h = memory_helper();
+    std::unique_lock<Mutex> lock(h.mu);
+    for (;;) {
+        h.wanted.wait(lock, [&] { return h.ntodo || !h.spare; });
+        if (!h.ntodo) {
+            lock.unlock();
+            void* m = map_chunk();
+            lock.lock();
+            h.spare = m;
+            h.add(m, arena_chunk_size);
+            continue;
+        }
+        MemoryHelper::Range& r = h.todo[h.ntodo - 1];
+        h.busy = {r.at, min(r.end, r.at + 16 * host_page)};
+        r.at = h.busy.end;
+        if (r.at == r.end) --h.ntodo;
+        lock.unlock();
+        // The owner may be writing here already: add nothing, atomically.
+        for (char* p = h.busy.at; p < h.busy.end; p += host_page) __atomic_fetch_add(p, char(0), __ATOMIC_RELAXED);
+        lock.lock();
+        h.busy = {};
+        h.idle.notify_all();
+    }
+}
+StringView file_parts[4];
+void* touch_file(void*) {
+    volatile char sink = 0;
+    for (StringView s : file_parts)
+        for (usize o = 0; o < s.size(); o += host_page) sink = sink + s[o];
+    return nullptr;
+}
+bool start_helper(void* (*fn)(void*)) {
+    pthread_t t;
+    if (pthread_create(&t, nullptr, fn, nullptr) != 0) return false;
+    pthread_detach(t);
+    return true;
+}
+}
+void touch_ahead(void* p, usize n) {
+    if (!prefetching || jobs() <= 1 || !n) return;
+    MemoryHelper& h = memory_helper();
+    bool start;
+    {
+        Guard lock(h.mu);
+        h.add(p, n);
+        start = !exchange(h.started, true);
+    }
+    if (start) start_helper(touch_memory);
+    else h.wanted.notify_one();
+}
+void stop_touching(void* p, usize n) {
+    MemoryHelper& h = memory_helper();
+    const char *from = static_cast<char*>(p), *to = from + n;
+    std::unique_lock<Mutex> lock(h.mu);
+    usize w = 0;
+    for (usize i = 0; i < h.ntodo; ++i)
+        if (h.todo[i].at >= to || from >= h.todo[i].end) h.todo[w++] = h.todo[i];
+    h.ntodo = w;
+    h.idle.wait(lock, [&] { return h.busy.at >= to || from >= h.busy.end; });
+}
+void load_file_ahead(StringView a, StringView b, StringView c) {
+    if (jobs() <= 1) return;
+    // The functions are in the order they first run: src/tools/macos_clang.sh.
+    constexpr usize hot_code = usize{4} << 20;
+    file_parts[0] = {&mach_header_start, hot_code};
+    file_parts[1] = a, file_parts[2] = b, file_parts[3] = c;
+    start_helper(touch_file);
+}
+static void* new_touched_chunk() {
+    MemoryHelper& h = memory_helper();
+    void* m = nullptr;
+    {
+        Guard lock(h.mu);
+        swap(m, h.spare);
+    }
+    if (m) h.wanted.notify_one();
+    else touch_ahead(m = map_chunk(), arena_chunk_size);
+    return m;
+}
+#else
+void touch_ahead(void*, usize) {}
+void stop_touching(void*, usize) {}
+void load_file_ahead(StringView, StringView, StringView) {}
+#endif
+
 void enable_arena_chunk_prefault() { prefetching = true; }
 
 void release_arena_chunk(void* m, usize size) {
     if (size == arena_chunk_size) {
+        stop_touching(m, size);
         munmap(m, size);
         return;
     }
@@ -92,6 +208,9 @@ void release_arena_chunk(void* m, usize size) {
 }
 
 void* new_arena_chunk() {
+#if defined(__APPLE__) && !defined(__FTLC__)
+    if (prefetching && jobs() > 1) return new_touched_chunk();
+#endif
     if (prefetching) {
         ChunkPrefetch& c = chunk_prefetch();
         void* m = nullptr;

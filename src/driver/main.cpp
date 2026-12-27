@@ -2819,6 +2819,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     auto t0 = stamp();
     profiling = opt.pgo != Options::Pgo::None;
     enable_arena_chunk_prefault();
+    {
+        auto [entries, code] = Backend::runtime_memo_image();
+        // The start of the library's image: its directories and its most used headers.
+        load_file_ahead(entries, code, {lib_image, min<usize>(lib_image_size, usize{2} << 20)});
+    }
     front_end_cache_group(true);
     Vec<u8> main_lines, foreign_main_lines;
     IncludeFiles inc{opt.include_dirs, opt.quote_count};

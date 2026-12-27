@@ -187,6 +187,9 @@ constexpr usize rtmemo_name_count = 0;
 }
 
 FuncMemo* func_memo = nullptr;
+Pair<StringView, StringView> runtime_memo_image() {
+    return {{reinterpret_cast<const char*>(rtmemo_entries), sizeof rtmemo_entries}, {rtmemo_bytes, sizeof rtmemo_bytes}};
+}
 
 void FuncMemo::init() {
     record.clear(), image = verify = false;

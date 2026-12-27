@@ -2456,6 +2456,12 @@ struct Filter {
         lx.lib_demand_room = room;
         out.reserve(count + extra + room);
         prefault(out.data(), count * sizeof(Token));
+        struct TouchTokens {
+            void* p;
+            usize n;
+            TouchTokens(void* p, usize n) : p(p), n(n) { touch_ahead(p, n); }
+            ~TouchTokens() { stop_touching(p, n); }
+        } touch(out.data(), count * sizeof(Token));
         lx.c_shared_lib.clear();
         lx.lib_hooks.clear();
         usize nhook = 0;
