@@ -9,16 +9,19 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
   the file, only your own code is compiled.
 - **It starts when you save.** The helper compiles a file as soon as it is saved, so the result is often ready before
   you ask for it.
-- **It works for programs of several files.** When one `.o` file changed, the link starts from all the others, already
-  read.
-- **`ftlc run` starts programs from memory**, so macOS does not hold up each new program to examine its file.
+- **It works for programs of several files.** When one file changed, the build starts from all the others, already read.
+  They can be sources or `.o` files.
+- **`ftlc run`, which compiles a program and starts it, starts it from memory.** So macOS does not hold up each new
+  program to examine its file for malware.
 - **Every compile is faster too**, about TBD less time: the compiler is built with Clang and a profile of real programs,
-  uses more threads, and carries ready-made machine code for the C library on arm64.
-- **`--cache` reuses unchanged functions** on arm64 as well.
+  uses more threads, and carries finished machine code for its C library on Apple silicon (arm64). Upstream does that only
+  for Intel and AMD processors.
+- **`--cache` reuses unchanged functions** on Apple silicon as well.
 
 Full compiles write exactly the same bytes as FTLC. A compile after an edit has the same optimizations, but its functions
 and data can be in another order; `--keep-headers=off` turns that off. [What makes it faster](docs/speed.md) has the
-details of each one, and what we tried that did not help.
+details of each one, and [what we tried that did not help](docs/speed.md#what-did-not-help). A helper takes 10 to 150 MB of
+memory and ends after 10 minutes without work; [Kept headers](docs/command-line.md#kept-headers) says when there is one.
 
 ## Compile times
 
@@ -51,18 +54,18 @@ curl -fsSL https://ftlc.sh | bash        # upstream FTLC, to build with
 git clone https://github.com/bubblebabyboi/bubble-ftlc
 cd bubble-ftlc
 src/tools/macos_clang.sh build/mac ~/.ftlc/bin/ftlc
-build/mac/fast/ftlc --version
+build/mac/fast/ftlc --version            # prints 0.4.26, the same as upstream's
 ```
 
-It takes several minutes and checks its own output at the end. [Getting started](docs/getting-started.md) shows how to
-install it. The command is still called `ftlc`. Do not run `ftlc upgrade` afterwards: it would put upstream's compiler
-back.
+It takes several minutes. At the end it checks that the result writes the same bytes as an `ftlc` built without Clang.
+[Getting started](docs/getting-started.md) shows how to install it. The command is still called `ftlc`. Do not run `ftlc
+upgrade` afterwards: it would put upstream's compiler back.
 
 ## Use it
 
 ```sh
 ftlc hello.c -o hello                    # optimized: -O3 is the default
-ftlc -O0 -o app main.cpp util.cpp        # the fastest build
+ftlc -O0 -o app main.cpp util.cpp        # compiles fastest; the program is not optimized
 ftlc run hello.c                         # compile and run
 export FTLC_CACHE=1                      # reuse unchanged compiles
 ```
