@@ -8,6 +8,9 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#if defined(__ARM_FEATURE_SHA2) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace Ftl {
 
@@ -25,6 +28,21 @@ inline std::array<unsigned char, 32> sha256(std::string_view s) {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
     u32 h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
     auto block = [&](const char* p) {
+#if defined(__ARM_FEATURE_SHA2) && defined(__ARM_NEON)
+        uint32x4_t w[4], abcd = vld1q_u32(h), efgh = vld1q_u32(h + 4);
+        const uint32x4_t abcd0 = abcd, efgh0 = efgh;
+        for (u32 i = 0; i < 4; ++i)
+            w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(reinterpret_cast<const unsigned char*>(p) + 16 * i)));
+        for (u32 i = 0; i < 16; ++i) {
+            const uint32x4_t kw = vaddq_u32(w[i % 4], vld1q_u32(k + 4 * i)), was = abcd;
+            abcd = vsha256hq_u32(abcd, efgh, kw);
+            efgh = vsha256h2q_u32(efgh, was, kw);
+            if (i < 12)
+                w[i % 4] = vsha256su1q_u32(vsha256su0q_u32(w[i % 4], w[(i + 1) % 4]), w[(i + 2) % 4], w[(i + 3) % 4]);
+        }
+        vst1q_u32(h, vaddq_u32(abcd, abcd0));
+        vst1q_u32(h + 4, vaddq_u32(efgh, efgh0));
+#else
         u32 w[64];
         std::memcpy(w, p, 64);
         for (u32 i = 0; i < 16; ++i) w[i] = std::byteswap(w[i]);
@@ -43,6 +61,7 @@ inline std::array<unsigned char, 32> sha256(std::string_view s) {
             v[4] += t, v[0] = t + m;
         }
         for (u32 i = 0; i < 8; ++i) h[i] += v[i];
+#endif
     };
     usize at = 0;
     for (; at + 64 <= s.size(); at += 64) block(s.data() + at);

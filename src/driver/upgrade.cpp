@@ -235,6 +235,7 @@ inline int main(int argc, char** argv) {
     char exe[4096];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     String self(exe, usize(std::max<ssize_t>(n, 0)));
+    if (self.empty() && self_exe()[0] == '/' && access(self_exe(), F_OK) == 0) self = self_exe();
     if (self.ends_with(" (deleted)")) self.clear();
     String dir = self.substr(0, self.rfind('/'));
     constexpr const char* reinstall = "  curl -fsSL https://ftlc.sh | bash";

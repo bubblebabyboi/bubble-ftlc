@@ -1,0 +1,68 @@
+#!/bin/bash
+# Builds ftlc for the Mac it runs on with Clang and a profile measured there: docs/build.md, "A faster ftlc for one Mac".
+# Usage, from the top directory: src/tools/macos_clang.sh <build directory> [<ftlc to start from>]
+set -euo pipefail
+top=$PWD out=${1:?usage: src/tools/macos_clang.sh <build directory> [<ftlc>]} first=${2:-ftlc}
+llvm=${LLVM:-/opt/homebrew/opt/llvm}
+clang=$llvm/bin/clang++ profdata=$llvm/bin/llvm-profdata
+mkdir -p "$out" && cd "$out" && out=$PWD
+mkdir -p gen rtmemo raw programs stage1 stage2 plain fast
+export FTLC_NOCACHE=1
+unset FTLC_CACHE
+target="-DFTL_ARCH_A64 -DFTL_OS_MACOS"
+flags="-std=c++23 -O3 -w $target -I$top/src -Igen"
+quiet() { "$@" 2> >(grep -v '^experimental: ' >&2); }
+
+echo "1/5 ftlc with ftlc"
+quiet "$first" -std=c++23 -O3 -w "$top/src/tools/mkembed.cpp" -o mkembed
+./mkembed "$top/src" gen a64-macos
+quiet "$first" $flags "$top/src/tools/mkimage.cpp" -o mkimage
+(cd "$top" && "$out/mkimage" "$out/gen/libimage.bin" "$out/gen/libimage_embed.cpp")
+quiet "$first" $flags "$top/src/unity.cpp" -o stage1/ftlc
+
+echo "2/5 the cache of precompiled runtime code"
+n=0
+for f in "$top"/src/tools/train/*.c "$top"/src/tools/train/*.cpp; do
+    case $f in */simd.c*) continue ;; esac
+    for o in -O0 -O3; do n=$((n + 1)); mkdir -p rtmemo/$n; echo "$n $o $f"; done
+done > jobs
+xargs -P 4 -L 1 sh -c 'FTLC_RTMEMO_RECORD="$PWD/rtmemo/$0" stage1/ftlc -w "$1" "$2" -o programs/r$0 2>/dev/null' < jobs
+./mkembed --rtmemo rtmemo gen
+memo=-DFTLC_RTMEMO_IMAGE=$(shasum -a 256 gen/rtmemo.inc | cut -c1-64)
+quiet stage1/ftlc $flags $memo "$top/src/unity.cpp" -o stage2/ftlc
+
+# -ffp-contract=off: constants are folded with the arithmetic the source states.
+build="$clang -std=c++23 -O2 -w -mcpu=native -ffp-contract=off -fno-math-errno $target $memo -I$top/src -Igen"
+link() { # The C++ library inside, and no exported operator new: dyld would patch every system library to use it.
+    "$clang" "$1" -o "$2" -nostdlib++ "$llvm/lib/c++/libc++.a" "$llvm/lib/c++/libc++abi.a" -Wl,-dead_strip \
+        -Wl,-no_exported_symbols "${@:3}" 2> >(grep -v 'was built for newer' >&2)
+}
+echo "3/5 an instrumented ftlc with Clang (minutes)"
+$build -fprofile-generate -mllvm -pgo-temporal-instrumentation -c "$top/src/unity.cpp" -o plain/gen.o
+link plain/gen.o plain/ftlc -fprofile-generate
+
+echo "4/5 the profile"
+rm -f raw/*
+# FTLC_PROFILE makes ftlc leave through exit(), which writes the profile.
+export FTLC_PROFILE=/dev/null
+LLVM_PROFILE_FILE=raw/self.profraw quiet plain/ftlc $flags $memo "$top/src/unity.cpp" -o programs/ftlc
+xargs -P 4 -L 1 sh -c 'LLVM_PROFILE_FILE=raw/t$0.profraw plain/ftlc -w "$1" "$2" -o programs/t$0 2>/dev/null' < jobs
+unset FTLC_PROFILE
+cmp programs/ftlc stage2/ftlc
+"$profdata" merge -o small.profdata raw/t*.profraw
+# Everyday compiles count more than one of a large program.
+"$profdata" merge -weighted-input=6,small.profdata -weighted-input=1,raw/self.profraw -o all.profdata
+"$profdata" order small.profdata -o names.txt
+sed -e '/^#/d' -e 's/^/_/' names.txt > order.txt
+rm -f raw/*
+
+echo "5/5 the fast ftlc (minutes)"
+$build -fprofile-use=all.profdata -c "$top/src/unity.cpp" -o fast/ftlc.o
+link fast/ftlc.o fast/ftlc -Wl,-order_file,order.txt
+
+# It must write the same programs as the ftlc built with ftlc.
+quiet fast/ftlc $flags $memo "$top/src/unity.cpp" -o programs/ftlc
+cmp programs/ftlc stage2/ftlc
+xargs -P 4 -L 1 sh -c 'mkdir -p programs/$0a programs/$0b && stage2/ftlc -w "$1" "$2" -o programs/$0a/p 2>/dev/null &&
+    fast/ftlc -w "$1" "$2" -o programs/$0b/p 2>/dev/null && cmp programs/$0a/p programs/$0b/p' < jobs
+echo "built $out/fast/ftlc: the same output as $out/stage2/ftlc on $((n + 1)) programs"

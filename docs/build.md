@@ -53,3 +53,19 @@ This cross build leaves out the cache of precompiled runtime code, which is reco
 include it on an arm64 Mac, follow the first section there instead, with `build/mkembed src build/gen a64-macos`, the
 two defines above added to `flags`, `shasum -a 256` for `sha256sum`, and no `-static`. The code signature contains the
 output's file name, so give stages 2 and 3 the same name in different directories before comparing them.
+
+## A faster ftlc for one Mac
+
+On an Apple silicon Mac with Homebrew's `llvm` (Clang 18 or later), this builds an ftlc that writes the same programs
+and compiles faster:
+
+```sh
+src/tools/macos_clang.sh build/mac      # the ftlc to start from is the second argument (default: ftlc)
+```
+
+The compiler's time goes to fetching its own instructions more than to computing, so it is built with Clang and a
+profile of ftlc compiling `src/tools/train` and itself on that Mac: the code that runs is packed together, in the order
+it first runs. The build also hashes the code signature with the SHA-256 instructions and scans text with NEON, which
+`ftlc` does not compile for arm64 yet. The result, `build/mac/fast/ftlc`, is for that Mac's processor (`-mcpu=native`).
+The script ends by comparing what it writes with what an ftlc built by ftlc writes, and fails if a byte differs.
+`LLVM=<directory>` names another LLVM.

@@ -4,6 +4,8 @@
 #pragma once
 #if defined(__x86_64__)
 #include <emmintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 #include "support/containers.h"
@@ -23,6 +25,20 @@ inline const char* scan(const char* p, const char* e, char a, char b, char c) {
             if constexpr (N > 2) m = _mm_or_si128(m, _mm_cmpeq_epi8(w, vc));
             u32 z = u32(_mm_movemask_epi8(m));
             if (z) return p + __builtin_ctz(z);
+            p += 16;
+        } while (e - p >= 16);
+    }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    if (e - p >= 16) {
+        const uint8x16_t va = vdupq_n_u8(u8(a)), vb = vdupq_n_u8(u8(b)), vc = vdupq_n_u8(u8(c));
+        do {
+            uint8x16_t w = vld1q_u8(reinterpret_cast<const u8*>(p));
+            uint8x16_t m = vceqq_u8(w, va);
+            if constexpr (N > 1) m = vorrq_u8(m, vceqq_u8(w, vb));
+            if constexpr (N > 2) m = vorrq_u8(m, vceqq_u8(w, vc));
+            // Four bits of the narrowed mask for each byte.
+            u64 z = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+            if (z) return p + std::countr_zero(z) / 4;
             p += 16;
         } while (e - p >= 16);
     }
