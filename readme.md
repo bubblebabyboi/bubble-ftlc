@@ -13,9 +13,9 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
   They can be sources or `.o` files. In C++ the changed file has to be the last one in the command.
 - **`ftlc run`, which compiles a program and starts it, starts it from memory.** So macOS does not hold up each new
   program to examine its file for malware.
-- **Every compile is faster too**: the compiler is built with Clang and a profile of real programs,
-  uses more threads, and carries finished machine code for its C library on Apple silicon (arm64). Upstream does that only
-  for Intel and AMD processors.
+- **Every compile is faster too**, with 23% less time on average. The compiler is built with Clang and a profile of real
+  programs, searches source text 16 bytes at a time, starts faster and uses more threads. It also carries finished machine
+  code for its C library on Apple silicon (arm64). Upstream does that only for Intel and AMD processors.
 - **`--cache` reuses unchanged functions** on Apple silicon as well.
 
 Full compiles write exactly the same bytes as FTLC. A compile after an edit has the same optimizations, but its functions
@@ -25,20 +25,23 @@ memory and ends after 10 minutes without work; [Kept headers](docs/command-line.
 
 ## Compile times
 
-| Code | Option | GCC 15 | Clang 23 | FTLC 0.4.26 | **bubble-ftlc** |
-|---|---|--:|--:|--:|--:|
-| nlohmann/json | `-O0` | 1.31 s | 671 ms | 42.1 ms | **37.7 ms** |
-| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 59.8 ms | **52.5 ms** |
-| Lua | `-O0` | 510 ms | 238 ms | 36.7 ms | **31.9 ms** |
-| Lua | `-O3` | 1.24 s | 447 ms | 79.9 ms | **69.9 ms** |
-| SQLite | `-O0` | 2.02 s | 477 ms | 90.1 ms | **85.5 ms** |
-| SQLite | `-O3` | 17.5 s | 5.07 s | 209 ms | **198 ms** |
-| FTLC itself | `-O0` | – | 19.7 s | 774 ms | **657 ms** |
-| FTLC itself | `-O3` | – | 79.4 s | 1.54 s | **1.37 s** |
+| Code | Option | GCC 15 | Clang 23 | FTLC 0.4.26 | **bubble-ftlc** | **bubble-ftlc, after an edit** |
+|---|---|--:|--:|--:|--:|--:|
+| nlohmann/json | `-O0` | 1.31 s | 671 ms | 41.9 ms | **31.2 ms** | **12.4 ms** |
+| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 59.9 ms | **44.8 ms** | **12.5 ms** |
+| Lua | `-O0` | 510 ms | 238 ms | 36.7 ms | **28.4 ms** | **15.6 ms** |
+| Lua | `-O3` | 1.24 s | 447 ms | 79.9 ms | **63.8 ms** | **15.6 ms** |
+| SQLite | `-O0` | 2.02 s | 477 ms | 90.0 ms | **68.1 ms** | **28.3 ms** |
+| SQLite | `-O3` | 17.5 s | 5.07 s | 209 ms | **173 ms** | **14.9 ms** |
+| FTLC itself | `-O0` | – | 19.7 s | 768 ms | **608 ms** | **646 ms** |
+| FTLC itself | `-O3` | – | 79.4 s | 1.54 s | **1.28 s** | **1.32 s** |
 
-Time from source to finished program on an Apple M4 with nothing else running; less is better. These are full compiles. A
-compile after an edit takes less: nlohmann/json at `-O0` took 14.9 ms instead of 38.4 ms with an earlier version, and
-[What makes it faster](docs/speed.md#headers-kept-between-compiles) has more. GCC cannot build FTLC on a Mac.
+Time from source to finished program on an Apple M4 with nothing else running; less is better.
+
+**After an edit** means: the program was compiled before, one file got a small change, and the build starts 0.3 seconds after
+that file was saved. In the same situation FTLC takes 85.6 ms for nlohmann/json at `-O0` and 124 ms for Lua at `-O3`. That
+is more than its full compile, because a Mac slows down when it has nothing to do for a moment. FTLC's own source is one
+file that includes all the others, so each edit compiles all of it. GCC cannot build it on a Mac.
 
 The [full results](benchmarks/m4.txt) have more programs and every run, and [Benchmarks](docs/benchmarks.md) says how
 they were made.
