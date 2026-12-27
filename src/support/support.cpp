@@ -777,6 +777,11 @@ void write_output_file(const char* path, InitList<StringView> parts, bool execut
     if (before_writing) before_writing();
     if (output_copy)
         for (StringView p : parts) output_copy->append(p);
+    // An ordinary compile says it, or may write there.
+    auto failed = [&](const char* what, int e) {
+        if (resumed) _exit(not_now);
+        fatal("cannot {} output file '{}': {}", what, path, std::strerror(e));
+    };
     auto put_all = [&](int fd) {
         for (StringView p : parts)
             if (int e = write_all(fd, p)) return e;
@@ -790,12 +795,12 @@ void write_output_file(const char* path, InitList<StringView> parts, bool execut
         int fd = own >= 0 ? own : ::open(path, O_WRONLY | O_TRUNC | O_CLOEXEC);
         int err = fd < 0 ? errno : put_all(fd);
         if (own < 0 && fd >= 0 && ::close(fd) != 0 && !err) err = errno;
-        if (err) fatal("cannot write output file '{}': {}", path, std::strerror(err));
+        if (err) failed("write", err);
         return;
     }
     String tmp, dir(path, StringView(path).rfind('/') + 1);
     int fd = open_temp(dir, ".ftlc-out", executable ? 0777 : 0666, tmp);
-    if (fd < 0) fatal("cannot open output file '{}': {}", path, std::strerror(errno));
+    if (fd < 0) failed("open", errno);
     int err = put_all(fd);
     if (::close(fd) != 0 && !err) err = errno;
 #if defined(__linux__)
@@ -814,7 +819,7 @@ void write_output_file(const char* path, InitList<StringView> parts, bool execut
     if (err || ::rename(tmp.c_str(), path) != 0) {
         int e = err ? err : errno;
         ::unlink(tmp.c_str());
-        fatal("cannot write output file '{}': {}", path, std::strerror(e));
+        failed("write", e);
     }
 }
 

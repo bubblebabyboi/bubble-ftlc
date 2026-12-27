@@ -767,6 +767,8 @@ void Parser::pop_scope() {
 
 void Parser::note_overload_decl(u32 sym) {
     if (!cxx()) return;
+    if (resumed && header_pause && !asked_names_.empty() && !in_runtime()) [[unlikely]]
+        if (auto it = asked_names_.find(sym); it != asked_names_.end() && contains(it->second, ns_effective(cur_ns_))) give_up();
     if (sym >= op_sym_.size()) op_sym_.resize(max<usize>(sym + 64, op_sym_.size() * 2), 0);
     if (!op_sym_[sym]) op_sym_[sym] = interner().name(sym).starts_with("operator") ? 2 : 1;
     if (op_sym_[sym] == 2) note_lookup_change();

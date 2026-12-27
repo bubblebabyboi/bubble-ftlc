@@ -3606,6 +3606,8 @@ Type* Parser::class_body(Type* st, u32 name) {
     st->size = layout_round(off, align);
     st->align = align;
     sd->complete = true;
+    // A body that was read ahead may have done without what the class says now: its destructor, its base classes.
+    if (resumed && header_pause && sd->before_rest && ahead_user_ && cxx() && !in_runtime()) [[unlikely]] give_up();
     if (cxx() && (!sd->dtor || sd->dtor->defaulted)) {
         for (const Field& f : sd->fields) {
             Type* x = f.ty->elem();

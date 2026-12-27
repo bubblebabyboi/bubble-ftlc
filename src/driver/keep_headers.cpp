@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -32,6 +33,8 @@ namespace KeepHeaders {
 using namespace Ftl;
 
 constexpr int idle_seconds = 600, look_seconds = 15, max_helpers = 4;
+// How long one refusal counts. Several in a row count for as long as a helper waits.
+constexpr int refusal_seconds = 60;
 // So many saved versions in a row that nobody asked for, and the helper waits for the next command.
 constexpr int max_unasked = 8;
 // After a change to a header, a command that comes at once is not slowed down by a new helper.
@@ -52,10 +55,15 @@ bool trace = false, leave_one = false;
 bool edited = false, one_of_many = false;
 String output;
 int unasked = 0;
+// How long the helper before this one had been waiting for a command.
+int idle_before = 0;
 const auto started = std::chrono::steady_clock::now();
 // The file that changes from one compile to the next: the source, or for a program of several files the newest of them.
 const char* input = nullptr;
 bool link = false, from_sources = false;
+// In C++ the order of the files means more than in C: which definition of an inline function counts, what one file finds
+// of the others, when static objects are made. So a changing file that is not the last one is left to ordinary compiles.
+bool is_last = true, is_cxx = false;
 // In a helper for a link: the changing file without its source, and where the options of the first file are now.
 String same_fields;
 usize first_unit = 0;
@@ -71,23 +79,44 @@ Helper* helper = nullptr;
 // Where a helper that cannot serve this command line says so. The file has a byte for each time in a row.
 usize refusals = 0;
 constexpr usize max_refusals = 3;
-String refusal() { return socket_path + (link ? "." + hash128(StringView(input)).hex().substr(0, 6) : String()) + ".no"; }
+// What a process ends with that cannot compile this version of the file. When something else has changed it is not_now.
+constexpr int cannot_serve = 97;
+String mark_file(const char* kind) { return socket_path + (link ? "." + hash128(StringView(input)).hex().substr(0, 6) : String()) + kind; }
+String refusal() { return mark_file(".no"); }
+i64 age(const struct stat& st) { return i64(time(nullptr)) - i64(st.st_mtime); }
 usize recent_refusals(struct stat* st) {
-    return lstat(refusal().c_str(), st) == 0 && i64(time(nullptr)) - i64(st->st_mtime) < idle_seconds ? std::max<usize>(usize(st->st_size), 1) : 0;
+    if (lstat(refusal().c_str(), st) != 0) return 0;
+    const usize times = std::max<usize>(usize(st->st_size), 1);
+    return age(*st) < (times < max_refusals ? refusal_seconds : idle_seconds) ? times : 0;
 }
+void put_mark(const String& path, usize size) {
+    const int f = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    const String text(size, '.');
+    static_cast<void>(!write(f, text.data(), text.size()));
+    close(f);
+}
+// Whether a version of the file was one that cannot have what a helper read ahead.
+bool nothing_ahead() {
+    struct stat st;
+    return lstat(mark_file(".plain").c_str(), &st) == 0 && age(st) < idle_seconds;
+}
+void refuse(bool ahead) {
+    if (ahead) put_mark(mark_file(".plain"), 1);
+    else put_mark(refusal(), refusals + 1);
+}
+void start_helper();
 bool later(const timespec& a, const timespec& b) { return a.tv_sec != b.tv_sec ? a.tv_sec > b.tv_sec : a.tv_nsec > b.tv_nsec; }
 }
 
 namespace Ftl {
 void give_up() {
-    if (KeepHeaders::helper && !resumed) {
-        // A copy of the helper that gives up and then the helper itself write the same.
-        int f = open(KeepHeaders::refusal().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        const String times(KeepHeaders::refusals + 1, '.');
-        static_cast<void>(!write(f, times.data(), times.size()));
-        close(f);
+    using namespace KeepHeaders;
+    if (helper && !resumed) {
+        refuse(helper->reading);
+        // The next one reads nothing ahead.
+        if (helper->reading) start_helper();
     }
-    _exit(97);
+    _exit(cannot_serve);
 }
 }
 
@@ -257,6 +286,7 @@ bool source_in(const String& bytes, String& text) {
     if (!link || from_sources) return text = bytes, true;
     Unit u;
     if (StringView o = Backend::object_unit_section(bytes); o.empty() || !deserialize_unit(o, u)) return false;
+    is_cxx = u.cxx;
     if (helper && !same_fields.empty() && other_fields(u) != same_fields) return false;
     text = std::move(u.src);
     return true;
@@ -282,7 +312,9 @@ String paused_text(const String& s) {
 void pause_link(Vec<Unit>& units, const Options& opt) {
     usize k = 0;
     while (k < opt.inputs.size() && opt.inputs[k] != input) ++k;
-    if (units.size() != opt.inputs.size() || k == units.size()) give_up();
+    if (units.size() != opt.inputs.size() || k == units.size() || (units[0].cxx && k + 1 < units.size())) give_up();
+    // The checks are on for the whole program when any of the objects asks for them, and the next version may not.
+    if (!from_sources && Ftl::sanitize.checks) give_up();
     for (const Unit& u : units)
         if (u.cxx != units[0].cxx || u.member || u.link.debug || u.contracts) give_up();
     header_pause->units = units.size(), header_pause->place = k, header_pause->moved = k + 1 < units.size();
@@ -350,10 +382,13 @@ struct Request {
     u64 size, dir_device, dir_file;
     u32 mask, version;
     Hash128 whole;  // of the bytes of the changing file; the helper sets it
+    Hash128 file;   // of its name
 };
-constexpr u32 request_version = 4;
+constexpr u32 request_version = 5;
 struct Answer {
-    u32 done = 0, status = 0;  // done: 2 when the compile began before the command
+    // done: 2 when the compile began before the command, and 3 when the command has to compile the file itself, but the
+    // helper stays: the file has an error, or the messages would come in another order.
+    u32 done = 0, status = 0;
     u64 said = 0;
 };
 
@@ -371,8 +406,9 @@ sockaddr_un address(const String& path) {
 }
 
 // Every file the headers came from, and every name that was looked for, is as it was.
-bool inputs_hold(const Track::Recorder& r) {
-    for (const Track::Entry& e : r.entries) {
+bool inputs_hold(const Track::Recorder& r, usize from = 0) {
+    for (usize k = from; k < r.entries.size(); ++k) {
+        const Track::Entry& e = r.entries[k];
         if (e.path == input) continue;
         usize at = e.kind == Track::Read ? e.value.find('@') : String::npos;
         if (at != String::npos && StringView(Track::stat_sig(e.path.c_str(), false)) == StringView(e.value).substr(at + 1))
@@ -398,7 +434,7 @@ off_t said() {
     return fstat(2, &st) == 0 ? st.st_size : -1;
 }
 void forget_said() {
-    if (said() > 0 && ftruncate(2, 0) != 0) _exit(97);
+    if (said() > 0 && ftruncate(2, 0) != 0) _exit(cannot_serve);
     lseek(2, 0, SEEK_SET);
 }
 
@@ -420,14 +456,14 @@ Vec<u64> rehearse(HeaderPause& hp) {
     close(p[0]);
     int status = -1;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 97) give_up();
+    if (WIFEXITED(status) && WEXITSTATUS(status) == cannot_serve) give_up();
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) used.clear();
     forget_said();
     return used;
 }
-void report(HeaderPause& hp, const Vec<u64>& used) { write_all(hp.report_to, used.data(), used.size() * sizeof(u64)); }
-
-void start_helper();
+void report(HeaderPause& hp, const Vec<u64>& used) {
+    write_all(hp.report_to, used.data(), used.size() * sizeof(u64));
+}
 
 [[noreturn]] void leave() {
     struct stat st;
@@ -450,20 +486,30 @@ void* after_compile_arg = nullptr;
 
 struct Go {
     u32 ok, mask;
+    u32 begun;  // the compile began before the command
 };
+// What only this process has looked at, after the fork: the one that waits cannot check it.
+Track::Recorder* own_inputs = nullptr;
+usize shared_inputs = 0;
 
 // A new process waits here until the one that started it knows that the outcome is good.
 void before_output() {
     if (go_ahead < 0) return;
     write_all(tell_done, &ready_to_write, 1);
-    if (Go go{}; read_all(go_ahead, &go, sizeof go) && go.ok) umask(mode_t(go.mask));
-    else _exit(97);
+    Go go{};
+    if (!read_all(go_ahead, &go, sizeof go) || !go.ok) _exit(not_now);
+    umask(mode_t(go.mask));
+    if (own_inputs && ((go.begun && own_inputs->uncacheable) || !inputs_hold(*own_inputs, shared_inputs))) _exit(not_now);
     go_ahead = -1;
 }
 
+// An error that comes from reading ahead is none in an ordinary compile.
+void failed() {
+    if (helper && !resumed && helper->reading) give_up();
+}
 // The end of a process takes time: the answer need not wait for it.
 void done(int status) {
-    std::fflush(nullptr);
+    if (std::fflush(nullptr) != 0 || std::ferror(stderr)) status = not_now;
     if (u8 s = u8(status); tell_done >= 0) write_all(tell_done, &s, 1);
 }
 
@@ -533,23 +579,26 @@ struct Watch {
         files.resize(names.size(), -1);
         for (usize k = 0; k < names.size(); ++k) look_at(k);
     }
-    void take() {
+    // Whether it was more than the main file or another file next to it.
+    bool take() {
         struct kevent e[8];
         const timespec now{};
+        bool header = false;
         for (int n = 8; n == 8;) {
             n = kevent(queue, nullptr, 0, e, 8, &now);
             for (int i = 0; i < n; ++i)
                 for (usize k = 1; k < files.size(); ++k)
                     if (e[i].ident == uintptr_t(files[k])) {
-                        look_at(k);
+                        look_at(k), header = true;
                         break;
                     }
         }
         look_at(0);
+        return header;
     }
 #else
     void begin(const Track::Recorder&) {}
-    void take() {}
+    bool take() { return false; }
 #endif
 };
 
@@ -568,6 +617,7 @@ bool make_worker(Worker& w, const Worker& other) {
     close(p[1]), close(back[0]), close(h.listener);
     if (other.pid) close(other.to), close(other.from);
     go_ahead = p[0], tell_done = back[1];
+    own_inputs = Track::recorder, shared_inputs = own_inputs->entries.size();
     warm_memory();
     Request q{};
     if (!read_all(p[0], &q, sizeof q)) _exit(0);
@@ -586,7 +636,13 @@ bool make_worker(Worker& w, const Worker& other) {
 void wait(HeaderPause&) {
     Helper& h = *helper;
     Track::Recorder& rec = *Track::recorder;
-    if (rec.uncacheable || said() != 0 || memory_used() > max_memory) give_up();
+    // A message that comes from reading ahead is none in an ordinary compile.
+    if (said() != 0) give_up();
+    h.reading = false;
+    if (rec.uncacheable || memory_used() > max_memory) give_up();
+    // Another part of the program reads the changing file too, as a header.
+    for (const Track::Entry& e : rec.entries)
+        if (e.again && e.kind == Track::Read && e.path == input) give_up();
     String made = socket_path + "." + std::to_string(getpid());
     sockaddr_un a = address(made);
     struct stat st;
@@ -597,14 +653,13 @@ void wait(HeaderPause&) {
         give_up();
     }
     h.socket_id = st.st_ino;
-    unlink(refusal().c_str());
     // `next` waits for a text; `ahead` compiles `saved`, which nobody has asked for yet.
     Worker next, ahead;
     String saved;
     bool saved_same = false, saved_done = false, changed = false;
     Vec<pid_t> gone;
     using Clock = std::chrono::steady_clock;
-    auto last = Clock::now();
+    auto last = Clock::now() - std::chrono::seconds(idle_before);
     const mode_t own_mask = umask(0);
     umask(own_mask);
     auto fits = [&](StringView text) {
@@ -612,8 +667,38 @@ void wait(HeaderPause&) {
         return text.starts_with(h.headers) && header_part(text, &late) == h.headers.size() && late == h.late_includes;
     };
     auto send = [&](const Worker& w, const String& text, const Hash128& whole) {
-        const Request q{text.size(), 0, 0, u32(own_mask), request_version, whole};
+        const Request q{text.size(), 0, 0, u32(own_mask), request_version, whole, {}};
         return write_all(w.to, &q, sizeof q) && write_all(w.to, text.data(), text.size());
+    };
+    // Has a process write its output, if a command still waits for it: what the process ends with.
+    constexpr int nobody_waits = -1;
+    auto finish = [&](Worker& w, int c, const Go& go) {
+        u8 end = 0;
+        bool answered = false;
+        for (pollfd p[] = {{c, POLLIN, 0}, {w.from, POLLIN, 0}};;) {
+            if (poll(p, 2, -1) < 0) {
+                if (errno == EINTR) continue;
+                leave();
+            }
+            // The command says no more, so it has ended.
+            if (p[0].revents) {
+                stop(w);
+                return nobody_waits;
+            }
+            if (!(answered = read_all(w.from, &end, 1)) || end != ready_to_write) break;
+            write_all(w.to, &go, sizeof go);
+            answered = read_all(w.from, &end, 1);
+            break;
+        }
+        int status = end;
+        if (answered) gone.push_back(w.pid);
+        else {
+            int how = -1;
+            while (waitpid(w.pid, &how, 0) < 0 && errno == EINTR) {}
+            status = WIFEXITED(how) ? WEXITSTATUS(how) : not_now;
+        }
+        close(w.to), close(w.from), w = {};
+        return status;
     };
     auto same_choice = [&](StringView text) { return h.same_choice(h.choice_arg, text.substr(h.headers.size())); };
     auto forget_saved = [&] {
@@ -653,6 +738,7 @@ void wait(HeaderPause&) {
             if (!other_headers()) continue;
             stop(next);
             ++unasked;
+            idle_before = int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - last).count());
             start_helper();
             leave();
         }
@@ -670,8 +756,8 @@ void wait(HeaderPause&) {
                 continue;
             }
             if (ready > 0 && p[1].revents) {
-                watch.take();
-                changed = unasked < max_unasked && other_headers();
+                const bool header = watch.take();
+                changed = unasked < max_unasked && header && other_headers();
                 if (changed) forget_saved();
                 else if (!compile_saved(false)) return;
             }
@@ -689,41 +775,44 @@ void wait(HeaderPause&) {
         Answer answer;
         String words, bytes;
         name_directory(here);
-        if (read_all(c, &q, sizeof q) && q.version == request_version && q.size <= max_text
-            && q.dir_device == here.dir_device && q.dir_file == here.dir_file) {
+        bool stay = false;
+        if (read_all(c, &q, sizeof q) && q.version == request_version && q.size <= max_text && q.dir_device == here.dir_device
+            && q.dir_file == here.dir_file && q.file == hash128(StringView(input))) {
             bytes.resize(q.size);
             if (read_all(c, bytes.data(), q.size) && source_in(bytes, h.text) && fits(h.text) && inputs_hold(rec)) {
-                const bool begun = ahead.pid && saved == h.text;
-                if (!begun) forget_saved();
-                if (!begun && !next.pid && !make_worker(next, ahead)) {
-                    close(c);
-                    return;
-                }
-                Worker& w = begun ? ahead : next;
-                if (begun || send(w, h.text, hash128(bytes))) {
-                    const Go go{begun ? saved_same : same_choice(h.text), q.mask};
-                    write_all(w.to, &go, sizeof go);
-                    int status = -1;
-                    u8 end = 0;
-                    bool answered;
-                    while ((answered = read_all(w.from, &end, 1)) && end == ready_to_write) {}
-                    if (answered) gone.push_back(w.pid);
-                    else {
-                        while (waitpid(w.pid, &status, 0) < 0 && errno == EINTR) {}
-                        end = WIFEXITED(status) ? u8(WEXITSTATUS(status)) : 97;
+                const Hash128 whole = hash128(bytes);
+                int end = not_now;
+                // What was compiled when it was saved can be out of date where a new compile is not.
+                for (bool begun = ahead.pid && saved == h.text;; begun = false) {
+                    if (!begun) forget_saved();
+                    if (!begun && !next.pid && !make_worker(next, ahead)) {
+                        close(c);
+                        return;
                     }
-                    words.resize(usize(max<off_t>(said(), 0)));
-                    // The messages of a link come in the order of the files.
-                    if (go.ok && end <= (link ? 0 : 1) && !(link && !words.empty()) && pread(2, words.data(), words.size(), 0) == ssize_t(words.size()))
-                        answer = {begun ? 2u : 1u, end, words.size()};
-                    forget_said();
-                    close(w.to), close(w.from), w = {};
+                    Worker& w = begun ? ahead : next;
+                    if (!begun && !send(w, h.text, whole)) leave();
+                    end = finish(w, c, {begun ? saved_same : same_choice(h.text), q.mask, begun});
+                    if (end == 0 || !begun || end != not_now) {
+                        if (end == 0) answer.done = begun ? 2 : 1;
+                        break;
+                    }
                 }
+                const off_t n = said();
+                words.resize(usize(max<off_t>(n, 0)));
+                if (n < 0 || pread(2, words.data(), words.size(), 0) != ssize_t(words.size())) answer.done = 0;
+                // The messages of a link come in the order of the files. An error counts when the ordinary compile has it too.
+                if ((end == 0 && link && !words.empty()) || (end > 0 && end < cannot_serve)) answer.done = 3;
+                if (answer.done == 3) words.clear();
+                answer.said = words.size();
+                forget_said();
+                if (end == 0) unlink(refusal().c_str());
+                if (end == cannot_serve) refuse(h.rehearse);
+                stay = end == nobody_waits;
             }
         }
         if (write_all(c, &answer, sizeof answer) && answer.done) write_all(c, words.data(), words.size());
         close(c);
-        if (!answer.done) {
+        if (!answer.done && !stay) {
             stop(ahead);
             leave();
         }
@@ -758,6 +847,12 @@ const char* newest(const Options& opt) {
 bool serves(const Options& opt) {
 #if defined(__APPLE__) || defined(__linux__)
     if (mode == Mode::Off || !opt.libs.empty() || opt.link.debug) return false;
+    // A helper has another standard output.
+    for (StringView out : {StringView(opt.output), StringView(opt.dep_file)})
+        if (out == "-" || (out.starts_with("/dev/") && out != "/dev/null")) return false;
+    // It can only be read once.
+    for (StringView in : opt.inputs)
+        if (in.starts_with("/dev/") || in.starts_with("/proc/")) return false;
     if (opt.inputs.size() == 1) return !is_object_path(opt.input) && input_lang(opt, opt.input) < Options::Lang::Asm;
     if (opt.compile_only || opt.assembly || opt.preprocess || opt.syntax_only || opt.deps || !link_want.empty()
         || !opt.exports.empty() || opt.inputs.empty())
@@ -769,6 +864,7 @@ bool serves(const Options& opt) {
         if (const char* in = opt.inputs[k]; from_sources ? is_object_path(in) || input_lang(opt, in, k) != lang || lang >= Options::Lang::Asm
                                                          : !StringView(in).ends_with(".o"))
             return false;
+    is_cxx = from_sources && lang == Options::Lang::Cxx;
     return link = true;
 #else
     return static_cast<void>(opt), false;
@@ -795,14 +891,16 @@ void choose_mode(const Options& opt) {
 bool find_place(const Options& opt, const BuildCache::Config& cfg, const Hash128& key) {
     if (cfg.dir.empty()) return false;
     Hasher h;
-    h.field("ftlc kept headers 2").field(key.hex());
+    h.field("ftlc kept headers 3").field(key.hex());
     for (char** e = environ; *e; ++e)
-        if (StringView v = *e; v.starts_with("FTLC_") && !v.starts_with(helper_variable)) h.field(v);
+        // __TIME__ is in the time zone of the command.
+        if (StringView v = *e; (v.starts_with("FTLC_") && !v.starts_with(helper_variable)) || v.starts_with("TZ=")) h.field(v);
     String dir = cfg.dir + "/headers";
     // A socket cannot have a long name.
     socket_path = dir + "/" + h.finish().hex().substr(0, 16);
     input = link ? newest(opt) : opt.input;
     if (!input) return false;
+    is_last = input == opt.inputs.back();
     one_of_many = opt.compile_only;
     output = opt.output_set ? opt.output : opt.compile_only ? source_stem(input) + ".o" : String("a.out");
     if (socket_path.size() + 9 >= sizeof(sockaddr_un{}.sun_path)) return false;
@@ -817,9 +915,10 @@ void become_helper() {
     helper = new Helper;
     header_pause = helper;
     helper->wait = wait;
-    helper->rehearse = rehearse;
+    helper->rehearse = nothing_ahead() ? nullptr : rehearse;
     helper->report = report;
     at_resumed_end = done;
+    at_failed_end = failed;
     String name = temp_root() + "/ftlc-helper-XXXXXX";
     int fd = mkstemp(name.data());
     if (fd < 0) give_up();
@@ -837,7 +936,7 @@ void leave_helper();
 // Have a waiting helper compile the file: the status of the compile, or -1 if there is none that can.
 int compiled() {
     String text, source;
-    leave_one = read_regular_file(input, text) && source_in(text, source) && header_part(source);
+    leave_one = read_regular_file(input, text) && source_in(text, source) && (is_last || !is_cxx) && header_part(source);
     if (!leave_one) return -1;
     struct stat in, out;
     if (stat(input, &in) == 0 && stat(output.c_str(), &out) == 0) edited = later(in.st_mtim, out.st_mtim);
@@ -852,7 +951,7 @@ int compiled() {
         mode_t mask = umask(0);
         umask(mask);
         Request q{text.size(), 0, 0, u32(mask), request_version};
-        name_directory(q);
+        name_directory(q), q.file = hash128(StringView(input));
         if (!write_all(s, &q, sizeof q) || !write_all(s, text.data(), text.size()) || !read_all(s, &answer, sizeof answer))
             answer.done = 0;
         if (answer.done) {
@@ -863,8 +962,9 @@ int compiled() {
     close(s);
     signal(SIGPIPE, old_pipe);
     leave_one = !answer.done;
-    if (trace) std::fprintf(stderr, "ftlc: kept headers: %s\n", answer.done == 2 ? "used, compiled when it was saved" : answer.done ? "used" : "none");
-    if (!answer.done) return -1;
+    static constexpr const char* outcome[] = {"none", "used", "used, compiled when it was saved", "not used, there are messages"};
+    if (trace) std::fprintf(stderr, "ftlc: kept headers: %s\n", outcome[min(answer.done, 3u)]);
+    if (!answer.done || answer.done > 2) return -1;
     std::fwrite(words.data(), 1, words.size(), stderr);
     return int(answer.status);
 }
@@ -900,17 +1000,21 @@ void make_room() {
     for (usize k = 0; k + max_helpers <= places.size(); ++k) dismiss(places[k].second);
 }
 
-// Whether a script seems to compile one program after the other: another one got its helper just before.
+// Whether another file got its helper just before, as when a script compiles one program after the other, or when many
+// files of a program have changed.
 bool one_after_another() {
-    const String mark = socket_path.substr(0, socket_path.rfind('/')) + "/last";
-    struct stat st;
+    const int f = open((socket_path.substr(0, socket_path.rfind('/')) + "/last").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (f < 0) return false;
+    // Commands that end at the same time ask one after the other.
+    flock(f, LOCK_EX);
+    i64 then = 0;
     timespec now{};
     clock_gettime(CLOCK_REALTIME, &now);
-    if (lstat(mark.c_str(), &st) == 0 && std::abs(double(now.tv_sec - st.st_mtim.tv_sec) + double(now.tv_nsec - st.st_mtim.tv_nsec) / 1e9) < 2)
-        return true;
-    close(open(mark.c_str(), O_WRONLY | O_CREAT, 0600));
-    utimensat(AT_FDCWD, mark.c_str(), nullptr, 0);
-    return false;
+    const i64 ms = i64(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+    const bool just = pread(f, &then, sizeof then, 0) == ssize_t(sizeof then) && std::abs(ms - then) < 2000;
+    if (!just) static_cast<void>(!pwrite(f, &ms, sizeof ms, 0));
+    close(f);
+    return just;
 }
 
 // After a compile, also one with errors: start a helper for the next one.
@@ -928,13 +1032,13 @@ void leave_helper() {
     if (const usize n = recent_refusals(&st);
         n >= max_refusals || (n && (stat(input, &source) != 0 || !later(source.st_mtim, st.st_mtim))))
         return;
-    if (mode == Mode::Auto && !edited && one_after_another()) return;
+    if (mode == Mode::Auto && (!edited || one_of_many) && one_after_another()) return;
     make_room();
     start_helper();
 }
 
 void start_helper() {
-    String mark = String(helper_variable) + (diag_color() ? "=1" : "=0") + std::to_string(unasked);
+    String mark = String(helper_variable) + (diag_color() ? "=1" : "=0") + std::to_string(unasked) + ":" + std::to_string(idle_before);
     Vec<char*> env;
     for (char** e = environ; *e; ++e) env.push_back(*e);
     env.push_back(mark.data()), env.push_back(nullptr);

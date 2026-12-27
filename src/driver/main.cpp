@@ -3100,7 +3100,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     } line_marks_guard(&lx.line_marks);
     if (mixed && from_image) lex(src, lx, false, place_mixed_library, &mixed_lib);
     else lex(src, lx, false, from_image ? place_library_tokens : nullptr, &load);
-    usize pushed = 0;
+    usize pushed = 0, first_embeds = 0;
     auto note_files = [&] {
         for (; (opt.deps || object) && pushed < plan.pushed.size(); ++pushed) {
             const u32 f = plan.pushed[pushed];
@@ -3111,7 +3111,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if (lex_options.files) {
         lex_options.files = nullptr;
         note_files();
-        if (opt.deps || object) deps.insert(deps.end(), embed_deps.begin(), embed_deps.end());
+        if (opt.deps || object) deps.insert(deps.end(), embed_deps.begin(), embed_deps.end()), first_embeds = embed_deps.size();
         diag_set_line_order(&plan.order);
     }
     auto write_deps = [&](String rule, Vec<String> includes, StringView named) {
@@ -3204,7 +3204,11 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     }
     front_end_cache_group(false);
     // The rest of a file whose headers were kept can include more.
-    if (resumed) note_files();
+    if (resumed && (opt.deps || object)) {
+        deps.resize(deps.size() - first_embeds);
+        note_files();
+        deps.insert(deps.end(), embed_deps.begin(), embed_deps.end());
+    }
     auto t2 = stamp();
     Ftl::LoopStats l2 = loops();
     auto object_deps = [&] {
@@ -3670,7 +3674,7 @@ int main_on_large_stack(int argc, char** argv) {
     if (helper) {
         // The color is part of the cache's key.
         diag_set_color(*helper_color == '1' ? ColorMode::Always : ColorMode::Never);
-        if (*helper_color) KeepHeaders::unasked = std::atoi(helper_color + 1);
+        if (*helper_color) std::sscanf(helper_color + 1, "%d:%d", &KeepHeaders::unasked, &KeepHeaders::idle_before);
         unsetenv(KeepHeaders::helper_variable);
     }
     bool keyed = false, keep = false;

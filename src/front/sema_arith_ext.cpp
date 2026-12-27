@@ -61,6 +61,7 @@ void Parser::finish_gates() {
             ld_gated_.clear();
             more = true;
         }
+        released_ |= more;
         if (!more) {
             for (WrIf& w : wr_ifs_)
                 if (!wr_open(w.v)) empty_if(w.s);

@@ -1537,6 +1537,7 @@ Type* Parser::struct_spec() {
         StructDef* sd = arena().make<StructDef>();
         sd->name = name;
         sd->ns = cur_ns_;
+        sd->before_rest = header_pause && !resumed;
         sd->outer = nest ? nested_outer_ : nullptr;
         if (cxx() && fn_ && depth() > 0 && !anon) {
             sd->local_id = ++local_classes_, sd->local_fn = fn_;
@@ -6469,6 +6470,7 @@ void Parser::top_level() {
                 }
                 if (tu_main_lines_ && !unit_langs_ && !cxx() && !in_runtime() && ds.static_kw && is(Tok::LBrace) && !f->runtime
                     && !f->referenced && !(f->attrs & FnAttr::Naked)
+                    && !(header_pause && header_pause->moved && tu_count_ + 1 == header_pause->units)
                     && !header_statics_parsed_.insert(u64{diag_text_line(dloc.line)} << 32 | f->name).second) {
                     f->def_loc = dloc;
                     f->lazy = arena().make<LazyBody>(pos_, params);
@@ -6575,6 +6577,19 @@ Type* Parser::tu_same_class(u32 key, u32 name, SrcLoc loc) {
         return h;
     };
     if (k == SIZE_MAX && layout(it->second.pos) != layout(pos_)) return nullptr;
+    // The same words, but a type or a number in them may be one that only the other file has.
+    if (header_pause && !cxx() && k == SIZE_MAX) [[unlikely]]
+        for (usize i = pos_, depth = 0, sizes = 0; i + 1 < toks_.size(); ++i) {
+            const Tok t = toks_[i].kind, before = toks_[i - 1].kind, after = toks_[i + 1].kind;
+            depth += t == Tok::LBrace, sizes += t == Tok::LBrack, sizes -= t == Tok::RBrack && sizes;
+            if (t == Tok::Eof || (t == Tok::RBrace && depth && --depth == 0)) break;
+            if (t != Tok::Ident || before == Tok::KwStruct) continue;
+            const u32 sym = toks_[i].sym;
+            const bool type = (after == Tok::Ident || after == Tok::Star) && tu_prev_typedefs_.contains(sym),
+                       number = (sizes || before == Tok::Colon) && tu_prev_consts_.contains(sym);
+            if (type || number)
+                if (need_decl(sym), !lookup(sym)) first_one_counts(SIZE_MAX);
+        }
     for (usize i = pos_, depth = 0; k == SIZE_MAX && !cxx() && !(tu_distinct_tags_.empty() && tu_distinct_typedefs_.empty()) && i + 1 < toks_.size(); ++i) {
         const Token& t = toks_[i];
         if (t.kind == Tok::LBrace) ++depth;
@@ -7336,6 +7351,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     bool fresh = false;
     if (prev && prev->kind == EntryKind::Var && prev->depth == 0 && prev->ns == cur_ns_) {
         g = static_cast<Var*>(prev->p);
+        if (!cxx() && !in_runtime() && !same_type(Types::unqual(g->ty->elem()), Types::unqual(ty->elem()))) first_one_counts(SIZE_MAX);
         unit_shared(g, loc);
         if (cxx() && tu_main_lines_ && ds.is_extern && !in_runtime() && !in_tu_main(loc)
             && any_of(tu_local_, [&](const Pair<u32, void*>& l) { return l.second == g; }))

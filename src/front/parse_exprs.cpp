@@ -3233,6 +3233,10 @@ Expr* Parser::primary_c_ident() {
     if (e->kind == EntryKind::Func && lib_usings_.empty()) {
         Tok after = peek(1).kind;
         if (after == Tok::Lt) return nullptr;
+        // A function of another file, which this one does not declare.
+        if (header_pause && !cxx() && !in_runtime() && !e->rt && !static_cast<Func*>(e->p)->runtime
+            && !tu_funcs_.contains(static_cast<Func*>(e->p))) [[unlikely]]
+            first_one_counts(SIZE_MAX);
         if (e->rt && !in_runtime() && rename_pos_ != pos_) [[unlikely]]
             c_undeclared_library_function(static_cast<Func*>(e->p), loc);
         if (after == Tok::LParen && builtin_name(sym)) {

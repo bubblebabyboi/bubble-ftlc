@@ -1781,10 +1781,30 @@ void Parser::leave_room_for_rest() {
     hp.usable &= !has_coro_ && !contract_words_ && !unit_langs_ && !view_on_;
 }
 
+// What a function of the headers can find in the rest of the file, when an ordinary compile reads its body at the end.
+void Parser::asks_ahead(const Func* f) {
+    ahead_user_ |= !f->runtime || (f->cls && names_user_type(f->cls)) || (f->inst_of && names_user_type(f->ty));
+    if (f->runtime || !f->lazy || !(f->inst_of || (f->cls && f->cls->is_struct() && (f->cls->sd->tmpl || in_class_instance(f->cls))))) return;
+    // An instance calls functions by name: those of the nearest namespace that has any.
+    int d = 0;
+    const u32 from = f->cls && f->cls->is_struct() ? f->cls->sd->ns : f->ns;
+    for (usize k = f->lazy->pos; toks_[k].kind != Tok::Eof; ++k) {
+        if (toks_[k].kind == Tok::LBrace) ++d;
+        else if (toks_[k].kind == Tok::RBrace && --d <= 0) break;
+        else if (!d && toks_[k].kind == Tok::Semi) break;
+        if (toks_[k].kind == Tok::Ident && toks_[k + 1].kind == Tok::LParen && toks_[k - 1].kind != Tok::ColonColon)
+            for (u32 n = from;; n = nss_[n].parent) {
+                asks_in(toks_[k].sym, n);
+                if (!n || lookup_in(n, toks_[k].sym, false)) break;
+            }
+    }
+}
+
 void Parser::read_queued() {
     while (!lazy_queue_.empty()) {
         Func* f = lazy_queue_.back();
         lazy_queue_.pop_back();
+        if (reading_ahead_ && cxx() && !f->body) asks_ahead(f);
         if (!f->body) parse_lazy(f);
     }
 }
@@ -1808,7 +1828,7 @@ usize Parser::start_up_work() const {
 
 // How much there is that goes by the order of the files, for a link.
 usize Parser::ordered_work() const {
-    return start_up_work() + static_objs_.size() + (tls_lazy_ ? tls_lazy_->body->list().size() : 0);
+    return start_up_work() + static_objs_.size() + prog_.section_vars.size() + (tls_lazy_ ? tls_lazy_->body->list().size() : 0);
 }
 
 // The file that a paused link has moved to the end, when both it and a file it was moved past do something at the start
@@ -1833,8 +1853,9 @@ void Parser::first_one_counts(usize first) const {
 void Parser::read_ahead() {
     HeaderPause& hp = *header_pause;
     lib_prefix_ = false;
-    read_queued();
     if (!hp.rehearse) return;
+    ahead_ = reading_ahead_ = hp.reading = true;
+    read_queued();
     if (hp.exact_uses) {
         for (const Func* f : prog_.funcs) {
             if (f->body) bodies_before_.insert(f);
@@ -1905,6 +1926,8 @@ void Parser::find_stale() {
         if (body || reference) prog_.stale[f] = u8(body ? Program::stale_body : 0) | u8(reference ? Program::stale_reference : 0);
         bodies |= body;
     }
+    // A body that is not needed any more may have opened a gate: what that let in cannot be told apart.
+    if (bodies && released_) give_up();
     // Nothing says which version a variable came with.
     for (auto [g, library] : vars_ahead_)
         if (StringView n = interner().name(g->name); !made_up(n) && (library ? !n.contains("::") && (bodies || !g->referenced) : bodies))
@@ -1927,6 +1950,7 @@ bool Parser::take_rest() {
     HeaderPause& hp = *header_pause;
     if (pos_ != rest_at_ || !hp.usable || std_renamed_) give_up();
     read_ahead();
+    reading_ahead_ = false;
     if (hp.report_to < 0) hp.wait(hp);
     resumed = true;
     if (record_uses_) {
@@ -1951,8 +1975,19 @@ bool Parser::take_rest() {
     for (usize k = hosts; k < lx_.host_attrs.size(); ++k) lx_.host_attrs[k].at += u32(rest_at_);
     bool throws = headers_throw_;
     if (cxx())
-        for (const Token& t : rest) {
+        for (usize k = 0; k < rest.size(); ++k) {
+            const Token& t = rest[k];
+            const Tok after = k + 1 < rest.size() ? rest[k + 1].kind : Tok::Eof, after2 = k + 2 < rest.size() ? rest[k + 2].kind : Tok::Eof;
+            // What was read ahead has used the templates as they were. Specializations, and instantiations by name:
+            const Tok last = k ? rest[k - 1].kind : Tok::Eof;
+            if (ahead_ && t.kind == Tok::KwTemplate && last != Tok::Dot && last != Tok::Arrow && last != Tok::ColonColon
+                && (after != Tok::Lt || after2 == Tok::Gt))
+                give_up();
+            if (ahead_ && (t.kind == Tok::KwStruct || t.kind == Tok::KwClass || (t.kind == Tok::Ident && t.sym == S_union)) && k
+                && rest[k - 1].kind == Tok::Gt && after == Tok::Ident && after2 == Tok::Lt)
+                give_up();
             if (t.kind != Tok::Ident) continue;
+            if (ahead_ && t.sym == S_operator && after == Tok::Ident && (rest[k + 1].sym == S_new || rest[k + 1].sym == S_delete)) give_up();
             throws |= t.sym == S_throw || t.sym == S_try || exc_library_word(t.sym);
             if (t.sym == sym_co_await_ || t.sym == sym_co_yield_ || t.sym == sym_co_return_
                 || t.sym - S_contract_assert <= S_pre - S_contract_assert)

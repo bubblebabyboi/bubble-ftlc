@@ -24,6 +24,11 @@
 // Before it waits, the compiler reads the bodies of the functions that the headers use, which it otherwise does at the
 // end of the file, and of those that the main file uses as it is now. So the functions and the data of the program can
 // come in another order than in an ordinary compile.
+//
+// At the end of the file such a body could have found more: another overload, a specialization, the destructor of a class
+// that the headers only declare. The parser notes what it looks up while it reads ahead, and gives up when the rest
+// declares any of that. The caller can then pause after the headers without reading anything ahead: that takes longer, and
+// needs none of these rules.
 
 #pragma once
 
@@ -35,8 +40,10 @@ struct HeaderPause {
     // Waits until there is a rest to compile. It returns in a new process, once for each rest.
     void (*wait)(HeaderPause&) = nullptr;
     // Starts a copy of the process that compiles the rest the file has now, and returns what it reports. In the copy,
-    // it returns with `report_to` set.
+    // it returns with `report_to` set. Without this function nothing is read ahead.
     Vec<u64> (*rehearse)(HeaderPause&) = nullptr;
+    // Whether bodies are read ahead at the moment.
+    bool reading = false;
     int report_to = -1;
     void (*report)(HeaderPause&, const Vec<u64>&) = nullptr;
     // Whether the library parts chosen from the words of the whole file are the same with this rest. This takes a while:

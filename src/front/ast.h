@@ -237,6 +237,7 @@ struct StructDef {
     bool dtor_hidden = false;
     bool dtor_checked = false;
     bool complete = false;
+    bool before_rest = false;  // declared before a paused compile read ahead
     bool lazy = false;
     bool settled = false;
     bool is_closure = false;
