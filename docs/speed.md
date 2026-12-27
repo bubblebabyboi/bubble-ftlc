@@ -4,7 +4,7 @@ Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs
 **the programs it writes are identical, byte for byte, to upstream's.** The header cache, below, is the one exception: it
 can change the order of functions and data.
 
-Together the changes take about 25% off a full compile. After an edit, a program with large headers compiles 2 to 3
+Together the changes take about 26% off a full compile. After an edit, a program with large headers compiles 2 to 3
 times as fast as with upstream's compiler, and `ftlc run` is 5 to 7 times as fast. With longer pauses between the edits
 the gain can be smaller. [Benchmarks](benchmarks.md) has these numbers. The ones below are for one change at a time,
 measured when it was made.
