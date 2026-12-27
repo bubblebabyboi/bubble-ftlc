@@ -2903,37 +2903,48 @@ bool simplify(Function& f, bool lower_div, OfferedUses* offered) {
     return changed;
 }
 
+// A walk from the last instruction to the first meets most users before their operands. `late` has the operands it met
+// first: those of phis, and of blocks that are out of order.
 template <bool Count> static bool dead_code(Function& f, u32* uses) {
-    Marks<struct DeadCode> live(usize(f.next_id));
-    u8* lv = live.m;
-    const u8 g = live.g;
-    thread_local Vec<Inst*> stack;
-    if (stack.size() < usize(f.next_id)) stack.resize(usize(f.next_id));
-    Inst** const bottom = stack.data();
-    Inst** top = bottom;
-    for (Inst* i : insts_of(f))
-        if (((has_side_effects(i->op) && !pure_call(i)) || i->op == Op::Arg) && !(Count && lv[i->id] == g)) {
-            lv[i->id] = g;
-            for (Inst* o : i->ops) {
-                if constexpr (Count) ++uses[o->id];
-                if (lv[o->id] != g) {
-                    lv[o->id] = g;
-                    if (!o->ops.empty()) *top++ = o;
-                }
-            }
-        }
-    while (top != bottom) {
-        Inst* i = *--top;
+    thread_local Vec<u16> states;
+    thread_local u16 generation = 0;
+    thread_local Vec<Inst*> late;
+    thread_local Vec<Block*> with_unread;
+    auto n = usize(f.next_id);
+    if (states.size() < n) states.resize(n + n / 2);
+    if (generation > UINT16_MAX - 5) states.assign(states.size(), 0), generation = 0;
+    generation += 3;
+    u16* const state = states.data();
+    const u16 wanted = generation, unread = u16(wanted + 1), live = u16(wanted + 2);
+    auto read_operands = [&](const Inst* i) {
         for (Inst* o : i->ops) {
+            u16& s = state[o->id];
             if constexpr (Count) ++uses[o->id];
-            if (lv[o->id] != g) {
-                lv[o->id] = g;
-                if (!o->ops.empty()) *top++ = o;
+            if (s < wanted) s = wanted;
+            else if (s == unread) s = live, late.push_back(o);
+        }
+    };
+    for (usize k = f.blocks.size(); k-- > 0;) {
+        Block* b = f.blocks[k];
+        Inst* const* insts = b->insts.data();
+        bool any = false;
+        for (usize at = b->insts.size(); at-- > 0;) {
+            const Inst* i = insts[at];
+            u16& s = state[i->id];
+            if (s == wanted || (has_side_effects(i->op) && !pure_call(i)) || i->op == Op::Arg) {
+                s = live;
+                read_operands(i);
+            } else {
+                s = unread, any = true;
             }
         }
+        if (any) with_unread.push_back(b);
     }
+    while (!late.empty()) read_operands(take_back(late));
     bool changed = false;
-    for (Block* b : f.blocks) changed |= b->erase_if([lv, g](Inst* i) { return lv[i->id] != g; }) != 0;
+    for (Block* b : with_unread)
+        changed |= b->erase_if([=](const Inst* i) { return state[i->id] == unread; }) != 0;
+    with_unread.clear();
     return changed;
 }
 
