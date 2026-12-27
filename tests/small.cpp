@@ -3,6 +3,7 @@
 //   ftlc run -O2 tests/small.cpp speed REF NEW [rounds]    how long NEW takes next to REF; fails when it is clearly slower
 //   ftlc run -O2 tests/small.cpp edits NEW                 with --keep-headers, a changed program compiles as without it
 //   ftlc run -O2 tests/small.cpp links NEW                 the same for a link of several .o files, one of them changed
+//   ftlc run -O2 tests/small.cpp sources NEW               the same for several source files in one command
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
 #include "tools.h"
 
@@ -412,8 +413,9 @@ static int edits(const std::string& ftlc) {
 
 // Programs of several files, where one object file changes and the rest is linked again: with a helper that has read the
 // other files, and without one. The helper puts the changed file last, so everything that goes by the order of the files
-// is in here.
-static int links(const std::string& ftlc) {
+// is in here. `sources` gives the source files to one command, and no object files.
+static int links(const std::string& ftlc, bool sources_only) {
+    const std::string mode = sources_only ? "sources" : "links";
     struct Edit {
         std::string what, file, text;
     };
@@ -430,7 +432,7 @@ static int links(const std::string& ftlc) {
     auto small = [&](std::string name, std::vector<Edit> files, std::vector<Edit> edits) {
         for (const char* o : {"-O0", "-O3"}) {
             Job j{name, {o}, {}, {}, nullptr, {}};
-            const fs::path dir = fs::absolute(work / "links" / (name + o) / "from");
+            const fs::path dir = fs::absolute(work / mode / (name + o) / "from");
             fs::create_directories(dir);
             for (const Edit& f : files) {
                 std::ofstream(dir / f.file) << f.text;
@@ -561,14 +563,15 @@ static int links(const std::string& ftlc) {
     auto worker = [&] {
         for (size_t k; (k = next++) < jobs.size();) {
             const Job& j = jobs[k];
-            const fs::path dir = fs::absolute(work / "links" / std::to_string(k));
+            const fs::path dir = fs::absolute(work / mode / std::to_string(k));
             fs::remove_all(dir), fs::create_directories(dir);
             for (const auto& e : fs::directory_iterator(j.from))
                 if (e.is_regular_file()) fs::copy_file(e.path(), dir / e.path().filename());
             // A short name, because a socket cannot have a long one.
-            const std::string cache = "FTLC_CACHE_DIR=" + (work / "links" / std::to_string(k) / "c").string(), errors = (dir / "said").string();
+            const std::string cache = "FTLC_CACHE_DIR=" + (work / mode / std::to_string(k) / "c").string(), errors = (dir / "said").string();
             auto object = [&](const std::string& f) { return (dir / f).string() + ".o"; };
             auto compile = [&](const std::string& f) {
+                if (sources_only) return true;
                 Args a{ftlc, "-w", "-c", (dir / f).string(), "-o", object(f), "-I", dir.string()};
                 append(a, j.options);
                 return run(a, "", "", errors, "FTLC_KEEP_HEADERS=0").ok();
@@ -587,8 +590,9 @@ static int links(const std::string& ftlc) {
                     std::string out = (dir / "program").string();
                     fs::remove(out);
                     Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc};
-                    for (const std::string& f : j.files) a.push_back(object(f));
+                    for (const std::string& f : j.files) a.push_back(sources_only ? (dir / f).string() : object(f));
                     append(a, {"-o", out});
+                    if (sources_only) append(a, j.options), append(a, {j.real ? "-w" : "-Wall", "-I", dir.string()});
                     r[with] = run(a, "", "", errors);
                     said[with] = contents(errors);
                     if (!r[with].ok() || (j.real && in_row != 2)) continue;
@@ -623,7 +627,7 @@ static int links(const std::string& ftlc) {
     }
     for (const auto& [name, n] : by_name) std::print("{} {}/{}, ", name, n.first, n.second);
     std::println("by a helper");
-    std::println("{} links of real programs, {} by a helper; {} of made-up ones ({}), {} by a helper; {} wrong", total, used, small_total, made_up, small_used, wrong);
+    std::println("{} builds of real programs, {} by a helper; {} of made-up ones ({}), {} by a helper; {} wrong", total, used, small_total, made_up, small_used, wrong);
     // Most of the made-up ones are what a helper has to leave to an ordinary link.
     return wrong || used * 10 < total * 8 || small_used * 5 < small_total;
 }
@@ -802,9 +806,9 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
-    const bool alone = what == "edits" || what == "links" || what == "runs";
+    const bool alone = what == "edits" || what == "links" || what == "sources" || what == "runs";
     if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small links NEW | small runs NEW");
+        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small links NEW | small sources NEW | small runs NEW");
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
@@ -812,7 +816,7 @@ int main(int argc, char** argv) {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
-        return what == "runs" ? runs(ftlc) : what == "links" ? links(ftlc) : edits(ftlc);
+        return what == "runs" ? runs(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";
     for (const std::string& f : {ref, now})

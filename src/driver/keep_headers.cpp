@@ -49,9 +49,9 @@ Mode mode = Mode::Off;
 bool trace = false, leave_one = false;
 int unasked = 0;
 const auto started = std::chrono::steady_clock::now();
-// The file that changes from one compile to the next: the source, or for a link of .o files the newest of them.
+// The file that changes from one compile to the next: the source, or for a program of several files the newest of them.
 const char* input = nullptr;
-bool link = false;
+bool link = false, from_sources = false;
 // In a helper for a link: the changing file without its source, and where the options of the first file are now.
 String same_fields;
 usize first_unit = 0;
@@ -215,7 +215,7 @@ String other_fields(Unit u) {
 
 // The source text of the changing file, from what is in it.
 bool source_in(const String& bytes, String& text) {
-    if (!link) return text = bytes, true;
+    if (!link || from_sources) return text = bytes, true;
     Unit u;
     if (StringView o = Backend::object_unit_section(bytes); o.empty() || !deserialize_unit(o, u)) return false;
     if (helper && !same_fields.empty() && other_fields(u) != same_fields) return false;
@@ -719,8 +719,17 @@ bool serves(const Options& opt) {
 #if defined(__APPLE__) || defined(__linux__)
     if (mode == Mode::Off || !opt.libs.empty() || opt.link.debug) return false;
     if (opt.inputs.size() == 1) return !is_object_path(opt.input) && input_lang(opt, opt.input) < Options::Lang::Asm;
-    return link = !opt.compile_only && !opt.deps && link_want.empty() && opt.exports.empty() && !opt.inputs.empty()
-               && std::ranges::all_of(opt.inputs, [](StringView in) { return in.ends_with(".o"); });
+    if (opt.compile_only || opt.assembly || opt.preprocess || opt.syntax_only || opt.deps || !link_want.empty()
+        || !opt.exports.empty() || opt.inputs.empty())
+        return false;
+    // Several sources in one command are read like the object files made of them.
+    from_sources = !is_object_path(opt.inputs[0]);
+    const Options::Lang lang = from_sources ? input_lang(opt, opt.inputs[0], 0) : Options::Lang::Asm;
+    for (usize k = 0; k < opt.inputs.size(); ++k)
+        if (const char* in = opt.inputs[k]; from_sources ? is_object_path(in) || input_lang(opt, in, k) != lang || lang >= Options::Lang::Asm
+                                                         : !StringView(in).ends_with(".o"))
+            return false;
+    return link = true;
 #else
     return static_cast<void>(opt), false;
 #endif
