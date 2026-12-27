@@ -56,6 +56,8 @@ struct HeaderPause {
     } raw_strings, macro_strings, final_strings;
     bool rest_throws = false;
     bool usable = false;
+    // The compile writes an object, which lists what the file uses: nothing in it may come from an older version.
+    bool exact_uses = false;
     Shared<void> state;
 };
 inline HeaderPause* header_pause = nullptr;

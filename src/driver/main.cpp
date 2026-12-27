@@ -2136,12 +2136,16 @@ bool deserialize_unit(StringView in, Unit& u) {
 void link_summary(const Ftl::Program& prog, bool cxx, Unit& u) {
     auto add = [](String& to, StringView n) { to.append(n), to += '\n'; };
     for (const Ftl::Func* f : prog.funcs) {
-        if (f->runtime && !f->user_def && !f->referenced) continue;
+        bool referenced = f->referenced, body = f->body;
+        if (!prog.stale.empty()) [[unlikely]]
+            if (auto it = prog.stale.find(f); it != prog.stale.end())
+                referenced &= !(it->second & prog.stale_reference), body &= !(it->second & prog.stale_body);
+        if (f->runtime && !f->user_def && !referenced) continue;
         if (f->attrs & Ftl::FnAttr::Internal) continue;
-        bool def = f->body && (!f->runtime || f->user_def);
-        bool library_use = !def && f->runtime && f->referenced && (!cxx || f->c_linkage || f->extern_c);
+        bool def = body && (!f->runtime || f->user_def);
+        bool library_use = !def && f->runtime && referenced && (!cxx || f->c_linkage || f->extern_c);
         if (!def && !library_use
-            && (f->body || !(f->referenced || f->is_virtual) || (f->attrs & Ftl::FnAttr::Weak)))
+            && (body || !(referenced || f->is_virtual) || (f->attrs & Ftl::FnAttr::Weak)))
             continue;
         StringView n = Ftl::interner().name(f->name);
         if (f->extern_c)
@@ -3010,6 +3014,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         header_pause->same_choice = [](void* f, StringView rest) { return (*static_cast<decltype(same_choice)*>(f))(rest); };
         header_pause->choice_arg = &same_choice, header_pause->show_arg = &show;
         header_pause->library = nullptr;
+        header_pause->exact_uses = object != nullptr;
     }
     sel.all |= every_header;
     auto [img, img_size] = library_image();
@@ -3214,11 +3219,14 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                     u.headers.push_back(hex + canonical_path(h));
                 }
         link_summary(prog, cxx, u);
+        if (resumed) u.src = KeepHeaders::helper->text;
         String obj = Ftl::Backend::object_file(serialize_unit(u));
+        KeepHeaders::before_output();
         write_whole(object, obj);
         if (cache_session) cache_session->wrote('f', object, std::move(obj));
         if (opt.deps) object_deps();
         diag_summary();
+        KeepHeaders::leave_helper();
         return 0;
     }
     if constexpr (Ftl::target_has_host_names)

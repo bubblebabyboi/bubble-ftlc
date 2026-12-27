@@ -81,7 +81,7 @@ This is only about `ftlc run` and `--diff-opt`. A program you compile with `-o` 
 
 After a compile, a helper process stays in memory with the headers of the file already read. When you change the file
 and compile it again, the helper only has to read your own code. This is on by default on a Mac, for a command that
-turns one source file into a program and takes at least 10 ms.
+compiles one source file, to a program or with `-c`, and takes at least 10 ms.
 
 | Option or variable | Meaning |
 |---|---|
@@ -94,11 +94,11 @@ depending on the headers. A change to a header, to the options or to the
 compiler is noticed, and the file is then compiled in the ordinary way.
 
 **The bytes can differ.** A program compiled from kept headers has the same optimizations and does the same, but its
-functions and data can be in another order. Turn it off when the same source must always give the same file. It is off
-when `CI`, `SOURCE_DATE_EPOCH` or `FTLC_NOCACHE` is set.
+functions and data can be in another order. In a `.o` file, only the lists of names can be in another order. Turn it off
+when the same source must always give the same file. It is off when `CI`, `SOURCE_DATE_EPOCH` or `FTLC_NOCACHE` is set.
 
-These files are always compiled in the ordinary way: with `-c`, or with several source files; with an `#include`, a
-`#pragma`, a coroutine or a contract after the first code.
+These are always compiled in the ordinary way: commands with several source files or with `.o` files, and files with an
+`#include`, a `#pragma`, a coroutine or a contract after the first code.
 
 ## Looking into a compile
 

@@ -8,6 +8,8 @@
 #include <atomic>
 #include <cctype>
 #include <mutex>
+#include <set>
+#include <sstream>
 #include <thread>
 
 static const fs::path programs = "tests/programs", work = "build/small";
@@ -110,12 +112,56 @@ static int same(const std::string& ref, const std::string& now, bool allow_chang
     return broken || (differ && !allow_changes);
 }
 
+// What an object file of ftlc says. It lists the names that the file defines and needs in the order in which the compiler
+// read them, which kept headers change; a link only looks names up. Names of ftlc's own library and numbered ones do not
+// count: no other file can have them.
+static std::string facts(const std::string& object) {
+    std::string r;
+    size_t at = object.find("ftlc-unit 1\n");
+    if (at == std::string::npos) return "not an object file of ftlc";
+    for (at += 12; at < object.size();) {
+        size_t space = object.find(' ', at), line = object.find('\n', at);
+        if (space == std::string::npos || line == std::string::npos || space > line || !std::isdigit(static_cast<unsigned char>(object[space + 1]))) break;
+        std::string name = object.substr(at, space - at), value = object.substr(line + 1, std::stoul(object.substr(space + 1, line - space - 1)));
+        at = line + 1 + value.size() + 1;
+        if (name == "defs" || name == "undefs") {
+            std::set<std::string> names;
+            for (size_t a = 0, b; a < value.size(); a = b + 1) {
+                b = std::min(value.find('\n', a), value.size());
+                std::string n = value.substr(a, b - a), end = n.ends_with(".guard") ? n.substr(0, n.size() - 6) : n;
+                size_t digits = end.find_last_not_of("0123456789");
+                bool numbered = (digits != end.npos && digits + 1 < end.size() && end[digits] == '.') || n.contains("__lambda") || n.contains('@');
+                if (!numbered && !n.starts_with("__") && !n.contains("__ftl_") && !n.contains("::__") && n != "string_view::npos") names.insert(n);
+            }
+            value.clear();
+            for (const std::string& n : names) value += n + "\n";
+        }
+        r += name + ":\n" + value + "\n";
+    }
+    return r;
+}
+
+// The lines of one text that another does not have.
+static std::string extra(const std::string& a, const std::string& b) {
+    std::set<std::string> other;
+    std::istringstream in_b(b), in_a(a);
+    for (std::string line; std::getline(in_b, line);) other.insert(line);
+    std::string r;
+    for (std::string line; std::getline(in_a, line);)
+        if (!other.contains(line)) r += "'" + line + "' ";
+    return r;
+}
+
+using Changes = std::vector<std::pair<std::string, std::string>>;
+
 // Compiles programs again and again with small changes, with a helper that keeps their headers and without one: the same
-// messages, the same status, and programs that do the same.
+// messages, the same status, and programs that do the same, or object files that say the same.
 static int edits(const std::string& ftlc) {
     struct Job {
         std::string name, file;
         Args options;
+        bool object = false;
+        const Changes* changes = nullptr;
     };
     std::vector<Job> jobs;
     for (const char* o : {"-O0", "-O3"}) {
@@ -125,7 +171,48 @@ static int edits(const std::string& ftlc) {
         for (const char* p : {"algorithms.cpp", "containers.cpp", "print_threads.cpp", "hello.c", "charconv.cpp", "ranges.cpp"})
             if (fs::exists(fs::path("src/tools/train") / p)) jobs.push_back({p, fs::path("src/tools/train") / p, {o, "-Wall"}});
     }
-    static const std::vector<std::pair<std::string, std::string>> changes = {
+    jobs.push_back({"json -c", "tests/programs/json/app.cpp", {"-O0", "-c", "-I", fs::absolute("tests/programs/json").string()}, true});
+    jobs.push_back({"tinyxml2 -c", "tests/programs/tinyxml2/tinyxml2.cpp", {"-O3", "-c", "-I", fs::absolute("tests/programs/tinyxml2").string()}, true});
+    jobs.push_back({"lua -c", "tests/programs/lua/lapi.c", {"-O3", "-c", "-I", fs::absolute("tests/programs/lua").string()}, true});
+    // Each version uses other functions of a header, which need functions of other files. An object may only name what its
+    // own version uses: a link takes files out of a library by these names.
+    const fs::path parts = fs::absolute(work / "parts");
+    fs::create_directories(parts);
+    std::ofstream(parts / "parts.h") <<
+        "#include <stdio.h>\n#include <string.h>\n#ifdef __cplusplus\n#include <string>\n#include <vector>\nextern \"C\" {\n#endif\n"
+        "int far_a(int); int far_b(int); int far_c(int);\n"
+        "static inline int near_a(int x) { return far_a(x) + 1; }\nstatic inline int near_b(int x) { return near_a(x) + far_b(x); }\n"
+        "#ifdef __cplusplus\n}\ntemplate <class T> T deep(T x) { auto l = [&](int y) { return far_c(y) + x; }; return T(l(int(x))); }\n"
+        "struct V { virtual int go() { return far_c(1); } virtual ~V() {} };\nstruct W : V { int go() override { return far_b(2); } };\n"
+        "template <class T> struct Box { static int count; T v; int get() { return far_a(int(v)); } };\ntemplate <class T> int Box<T>::count = 3;\n#endif\n";
+    for (const char* f : {"parts.c", "parts.cpp"}) std::ofstream(parts / f) << "#include \"parts.h\"\nint base(int x) { return x; }\n";
+    static const Changes in_c = {
+        {"everything", "int far_c(int x) { return near_b(x); }\nint u(void) { char b[9]; strcpy(b, \"a\"); return printf(\"%d\", far_c(1)); }\n"},
+        {"near_a", "int u(void) { return near_a(1); }\n"},
+        {"near_b", "int u(void) { return near_b(1); }\n"},
+        {"nothing", "int u(void) { return 0; }\n"},
+        {"far_c defined here", "int far_c(int x) { return x; }\nint u(void) { return far_c(1); }\n"},
+        {"far_c moved away", "int u(void) { return 2; }\n"},
+        {"a copy", "struct S { int v[99]; }; int u(struct S* a, struct S* b) { *a = *b; return (int)strlen((char*)a); }\n"},
+        {"nothing again", "int u(void) { return 3; }\n"},
+    }, in_cpp = {
+        {"everything", "int u() { W w; V* v = &w; Box<int> b{1}; std::vector<std::string> s(3); char c[9]; strcpy(c, \"a\");\n"
+                       "  return near_b(1) + int(deep(2.5)) + v->go() + b.get() + Box<long>::count + int(s.size()) + printf(\"%s\", c); }\n"},
+        {"near_b", "int u() { return near_b(1); }\n"},
+        {"deep", "int u() { return deep(2.5) > 1; }\n"},
+        {"nothing", "int u() { return 0; }\n"},
+        {"W", "int u() { W w; V* v = &w; return v->go(); }\n"},
+        {"V", "int u() { V v; return v.go(); }\n"},
+        {"Box", "int u() { Box<int> b{1}; return b.get() + Box<long>::count; }\n"},
+        {"only the size", "int u() { return sizeof(deep(2.5)) + sizeof(near_a(1)); }\n"},
+        {"far_c defined here", "extern \"C\" int far_c(int x) { return x; }\n"},
+        {"far_c moved away", "int u() { return 2; }\n"},
+    };
+    for (const char* o : {"-O0", "-O3"}) {
+        jobs.push_back({"parts.c -c", (parts / "parts.c").string(), {o, "-c", "-I", parts.string()}, true, &in_c});
+        jobs.push_back({"parts.cpp -c", (parts / "parts.cpp").string(), {o, "-c", "-I", parts.string()}, true, &in_cpp});
+    }
+    static const Changes common = {
         {"as it was", ""},
         {"a function", "\nint added(int a) { return a * 3 + 1; }\n"},
         {"a syntax error", "\nint broken( { return 1; }\n"},
@@ -140,11 +227,12 @@ static int edits(const std::string& ftlc) {
     };
     constexpr std::string_view note = "ftlc: kept headers: ";
     std::atomic<size_t> next = 0;
-    int wrong = 0, used = 0, total = 0;
+    int wrong = 0, used = 0, total = 0, others_used = 0, others = 0;
     std::mutex mu;
     auto worker = [&] {
         for (size_t k; (k = next++) < jobs.size();) {
             const Job& j = jobs[k];
+            const Changes& changes = j.changes ? *j.changes : common;
             fs::path dir = fs::absolute(work / "edits" / std::to_string(k));
             fs::remove_all(dir), fs::create_directories(dir);
             std::string file = (dir / fs::path(j.file).filename()).string(), original = contents(j.file);
@@ -160,7 +248,8 @@ static int edits(const std::string& ftlc) {
                     r[with] = run(a, "", "", (dir / "said").string());
                     said[with] = contents(dir / "said");
                     // A new program takes long to start on a Mac: run two of them.
-                    if (r[with].ok() && (n == 1 || n + 1 == changes.size())) {
+                    if (j.object) printed[with] = r[with].ok() ? facts(contents(out)) : "";
+                    else if (r[with].ok() && (n == 1 || n + 1 == changes.size())) {
                         Result p = run({out}, "", (dir / "printed").string());
                         printed[with] = std::to_string(p.status) + contents(dir / "printed");
                     }
@@ -176,10 +265,16 @@ static int edits(const std::string& ftlc) {
                     && printed[0] == printed[1];
                 {
                     std::lock_guard lock(mu);
-                    wrong += !good, total += n > 0, used += n > 0 && by_helper;
+                    wrong += !good;
+                    // Versions that use other functions can need an ordinary compile now and then.
+                    if (!j.changes) total += n > 0, used += n > 0 && by_helper;
+                    else others += n > 0, others_used += n > 0 && by_helper;
                     if (!good)
                         std::println("FAIL {} {} with {}: status {} and {}\n--- without\n{}--- with\n{}", j.name, j.options[0],
                                      changes[n].first, r[0].status, r[1].status, said[0].substr(0, 600), said[1].substr(0, 600));
+                    if (!good && j.object)
+                        for (int with : {0, 1})
+                            std::println("  only in the object file {} kept headers: {}", with ? "with" : "without", extra(printed[with], printed[!with]).substr(0, 600));
                 }
                 if (!by_helper) std::this_thread::sleep_for(std::chrono::milliseconds(700));
             }
@@ -191,8 +286,8 @@ static int edits(const std::string& ftlc) {
         std::vector<std::jthread> pool;
         for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;) pool.emplace_back(worker);
     }
-    std::println("{} changed programs, {} compiled from kept headers, {} wrong", total, used, wrong);
-    return wrong || used * 10 < total * 8;
+    std::println("{} changed programs, {} compiled from kept headers, {} wrong", total + others, used + others_used, wrong);
+    return wrong || used * 10 < total * 8 || others_used * 2 < others;
 }
 
 // Without what is different in every run of some programs: addresses, and the time of day.

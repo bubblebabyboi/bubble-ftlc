@@ -425,7 +425,7 @@ void wait(HeaderPause&) {
 // Whether the options are ones a helper can serve.
 bool serves(const Options& opt) {
 #if defined(__APPLE__) || defined(__linux__)
-    return mode != Mode::Off && opt.inputs.size() == 1 && opt.libs.empty() && !opt.compile_only && !is_object_path(opt.input)
+    return mode != Mode::Off && opt.inputs.size() == 1 && opt.libs.empty() && !is_object_path(opt.input)
         && input_lang(opt, opt.input) < Options::Lang::Asm && !opt.link.debug;
 #else
     return static_cast<void>(opt), false;

@@ -1960,6 +1960,7 @@ struct ConstEval {
         if (!ok) return 0;
         if (!f->body && f->dispatch_of && !(f = devirtualize(f->dispatch_of, vals()))) return fail(), 0;
         if (!f->body && f->constexpr_kind == 1 && !p->defining_.empty()) return fail(), 0;
+        if (p->record_uses_) [[unlikely]] p->uses_.push_back({p->fn_, f, Parser::Use::Run});
         if (!f->body) p->parse_lazy_for_eval(f);
         usize nargs = argstack.size() - base;
         if (!f->body && !f->runtime && f->constexpr_kind >= 2) [[unlikely]] {

@@ -20,7 +20,7 @@ void Parser::install_diag_context() {
     w_reorder_ = warn_on(Warn::Reorder);
     w_uninit_ = warn_on(Warn::Uninitialized);
     w_thread_ = warn_on(Warn::JoinableThread);
-    w_unused_fn_ = warn_on(Warn::UnusedFunction);
+    w_unused_fn_ = note_users_ = warn_on(Warn::UnusedFunction);
     lint_install();
     w_costly_stmt_ = warn_on(Warn::DoubleLookup) || warn_on(Warn::StringConcatLoop) || warn_on(Warn::PointlessMove);
     w_pmove_ = warn_on(Warn::PointlessMove);

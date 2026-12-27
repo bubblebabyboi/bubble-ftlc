@@ -72,6 +72,8 @@ What keeps it correct:
 - The library parts chosen for the new text must be the same as for the old one. This is checked while the new process
   compiles, and it writes nothing before the answer is there.
 - Reading ahead must not add anything that runs when the program starts.
+- An object file lists the names it defines and needs, and a link takes files out of a library by them. So `find_stale()`
+  leaves out what only an older version of the file used. It knows this from a record of which function used which.
 - Whatever else could make a difference calls `give_up()`, and the file is compiled in the ordinary way.
 
 ## Memory

@@ -131,7 +131,7 @@ bool Parser::conversion_fn(const Func* f) {
 
 void Parser::use(Func* f) {
     if (hard_off_gate_) return;
-    if (w_unused_fn_ && !f->runtime) note_user_of(f);
+    if (note_users_ && (!f->runtime || record_uses_)) note_user_of(f);
     f->referenced = true;
     if (f->probe_from && !sfinae_)
         if (auto it = probe_callees_.find(f); it != probe_callees_.end()) {

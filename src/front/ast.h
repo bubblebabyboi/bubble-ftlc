@@ -742,6 +742,9 @@ inline bool const_lref_obj(const Func* f) { return f->const_method && !f->vol_me
 
 struct Program {
     Vec<Func*> funcs;
+    // What only an older version of the file used: Parser::find_stale.
+    static constexpr u8 stale_body = 1, stale_reference = 2;
+    UnorderedMap<const Func*, u8> stale;
     Vec<Var*> globals;
     Vec<Var*> global_aliases;
     Vec<Pair<Func*, Var*>> weak_addrs;

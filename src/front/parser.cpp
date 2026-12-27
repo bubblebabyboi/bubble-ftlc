@@ -243,6 +243,7 @@ Program Parser::run() {
     prog_.vec_grow[0] = hook(HookId::rt_vec_reserve);
     prog_.vec_grow[1] = hook(HookId::rt_vec_grow);
     if (view_on_) prog_.view = build_view();
+    if (record_uses_) [[unlikely]] find_stale();
     prog_.fn_ids = first_func_id + i64(func_by_id_.size()) - 1;
     return std::move(prog_);
 }
@@ -1786,6 +1787,14 @@ void Parser::read_queued() {
     }
 }
 
+// A name that no other file can have: a local variable's, or one that is reserved for the compiler and its library.
+static bool made_up(StringView n) {
+    if (n.starts_with("__") || n.contains("::__") || n.ends_with(".dispatch")) return true;
+    if (n.ends_with(".guard")) n.remove_suffix(6);
+    const usize digits = n.find_last_not_of("0123456789");
+    return digits != StringView::npos && digits + 1 < n.size() && n[digits] == '.';
+}
+
 // How much there is so far that runs when the program starts or ends.
 usize Parser::start_up_work() const {
     usize n = init_fns_.size() + tls_objs_.size() + init_prio_code_.size() + explicit_vtmpls_.size();
@@ -1802,6 +1811,16 @@ void Parser::read_ahead() {
     lib_prefix_ = false;
     read_queued();
     if (!hp.rehearse) return;
+    if (hp.exact_uses) {
+        for (const Func* f : prog_.funcs) {
+            if (f->body) bodies_before_.insert(f);
+            if (f->referenced) referenced_before_.insert(f);
+        }
+        for (const Var* g : prog_.globals)
+            if (g) vars_before_.insert(g);
+        globals_before_ = prog_.globals.size();
+        record_uses_ = note_users_ = true;
+    }
     for (int round = 0; round < 3; ++round) {
         unread_.clear(), undeclared_.clear();
         for (Func* f : prog_.funcs)
@@ -1811,14 +1830,61 @@ void Parser::read_ahead() {
         Vec<u64> used = hp.rehearse(hp);
         if (hp.report_to >= 0) return;
         const usize work = start_up_work();
+        const bool recording = exchange(record_uses_, false);
         for (u64 u : used)
             if (u & 1) need_decl(u32(u >> 1));
-            else if (Func* f = reinterpret_cast<Func*>(usize(u)); !f->body && !f->queued) use(f);
+            else if (Func* f = reinterpret_cast<Func*>(usize(u)); !f->body && !f->queued) {
+                if (f->lazy) asked_.insert(f);
+                use(f);
+            }
+        record_uses_ = recording;
         read_queued();
         // The next version of the file may not use all of this, and then it must not run.
         if (start_up_work() != work) give_up();
         if (used.empty()) break;
     }
+}
+
+// At the end of a compile that continues a paused one, for an object: what only an older version of the file used. This
+// version has none of it, so the object must not name it.
+void Parser::find_stale() {
+    record_uses_ = false;
+    UnorderedSet<const Func*> recorded, alive, referenced, unevaluated;
+    UnorderedMap<const Func*, Vec<const Use*>> uses;
+    Vec<const Func*> work;
+    auto live = [&](const Func* f) {
+        if (alive.insert(f).second) work.push_back(f);
+    };
+    auto used = [&](const Use& u) {
+        if (u.kind != Use::Run) referenced.insert(u.f);
+        if (u.kind != Use::Unevaluated) live(u.f);
+        else unevaluated.insert(u.f);
+    };
+    for (const Use& u : uses_) {
+        recorded.insert(u.f);
+        if (u.by && bodies_ahead_.contains(u.by)) uses[u.by].push_back(&u);
+        else used(u);
+    }
+    // What was needed before anything was on record. And the functions that ftlc makes itself, which have no use on record.
+    for (const Func* f : referenced_before_) live(f);
+    for (const Func* f : bodies_ahead_)
+        if (!recorded.contains(f) && !asked_.contains(f)) live(f);
+    while (!work.empty())
+        if (auto it = uses.find(take_back(work)); it != uses.end())
+            for (const Use* u : it->second) used(*u);
+    bool bodies = false;
+    for (const Func* f : prog_.funcs) {
+        const bool body = bodies_ahead_.contains(f) && !alive.contains(f);
+        // Whether an ordinary compile reads such a body depends on more than is on record.
+        if (body && unevaluated.contains(f)) give_up();
+        const bool reference = f->referenced && !referenced_before_.contains(f) && !referenced.contains(f);
+        if (body || reference) prog_.stale[f] = u8(body ? Program::stale_body : 0) | u8(reference ? Program::stale_reference : 0);
+        bodies |= body;
+    }
+    // Nothing says which version a variable came with.
+    for (auto [g, library] : vars_ahead_)
+        if (StringView n = interner().name(g->name); !made_up(n) && (library ? !n.contains("::") && (bodies || !g->referenced) : bodies))
+            give_up();
 }
 
 void Parser::report_used() {
@@ -1839,6 +1905,13 @@ bool Parser::take_rest() {
     read_ahead();
     if (hp.report_to < 0) hp.wait(hp);
     resumed = true;
+    if (record_uses_) {
+        for (const Func* f : prog_.funcs)
+            if (f->body && !bodies_before_.contains(f)) bodies_ahead_.insert(f);
+        // The library's variables have their places from the start.
+        for (usize k = 0; k < prog_.globals.size(); ++k)
+            if (const Var* g = prog_.globals[k]; g && !vars_before_.contains(g)) vars_ahead_.push_back({g, k < globals_before_});
+    }
     hp.show(hp.show_arg, hp.rest);
     Vec<Token> rest;
     lex_rest(hp, lx_, rest);

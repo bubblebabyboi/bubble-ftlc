@@ -1880,7 +1880,7 @@ class Parser {
     ConvCtx conv_ctx_;
     [[noreturn]] void conversion_error(const Expr* e, const Type* to);
     String frame_desc(const Func* f, String* with);
-    bool w_unreach_ = false, w_perf_ = false, w_sign_ = false, w_unused_fn_ = false;
+    bool w_unreach_ = false, w_perf_ = false, w_sign_ = false, w_unused_fn_ = false, note_users_ = false;
     bool w_tlim_ = false, w_intdiv_ = false, w_reorder_ = false, w_uninit_ = false, w_thread_ = false;
     bool w_costly_stmt_ = false, w_pmove_ = false, w_rconv_ = false;
     void suggest_identifier(StringView name);
@@ -1948,6 +1948,7 @@ class Parser {
     void check_assign_in_condition();
     __attribute__((noinline)) void check_unreachable_after(usize at);
     __attribute__((noinline)) void note_user_of(Func* f);
+    void find_stale();
     void check_template_names();
     Vec<Pair<usize, Type*>> tmpl_at_;
     usize prog_end_ = 0;
@@ -3980,6 +3981,17 @@ class Parser {
     usize start_up_work() const;
     Vec<Func*> unread_;
     Vec<u32> undeclared_;
+    // For HeaderPause::exact_uses: who uses what since the parser began to read ahead, and what there was before.
+    bool record_uses_ = false;
+    struct Use {
+        Func *by, *f;
+        enum Kind : u8 { Call, Run, Unevaluated } kind;  // Run: by the compiler. Unevaluated: as in sizeof(f()).
+    };
+    Vec<Use> uses_;
+    UnorderedSet<const Func*> bodies_before_, referenced_before_, bodies_ahead_, asked_;
+    UnorderedSet<const Var*> vars_before_;
+    Vec<Pair<const Var*, bool>> vars_ahead_;  // and whether it is one of the library's
+    usize globals_before_ = 0;
     void need_decl(u32 sym) const {
         if (sym < decl_pending_.size() && decl_pending_[sym]) const_cast<Parser*>(this)->declare_pending(sym);
     }
