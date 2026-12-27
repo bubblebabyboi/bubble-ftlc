@@ -525,8 +525,45 @@ void before_output() {
 void failed() {
     if (helper && !resumed && helper->reading) give_up();
 }
+// Without --cache: the machine code of the last compile's functions. The process that compiled them leaves it in memory
+// that it shares with the helper, and the next one takes the code of every function that is still the same.
+struct SharedCode {
+    static constexpr usize room = usize{64} << 20;
+    Atomic<u64> size;  // 0 while the bytes change
+    char bytes[8];
+};
+SharedCode* shared_code = nullptr;
+Backend::FuncCodeCache kept_code;
+String kept_pack;
+
+void keep_code() {
+    void* p = mmap(nullptr, SharedCode::room, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return;
+    shared_code = static_cast<SharedCode*>(p);
+    kept_code.salt = "kept headers";
+    kept_code.verify = verifies_code();
+    Backend::func_code_cache = &kept_code;
+    after_compile = [](void*) {
+        const usize n = shared_code->size.load(std::memory_order_acquire);
+        if (!n) return;
+        kept_code.old.clear();
+        kept_pack.assign(shared_code->bytes, n);
+        if (!BuildCache::decode_pack(kept_pack, kept_code.old)) kept_code.old.clear();
+    };
+}
+
+void leave_code() {
+    if (!shared_code || !kept_code.misses.load()) return;
+    const String pack = BuildCache::encode_pack(kept_code.fresh);
+    if (pack.size() > SharedCode::room - offsetof(SharedCode, bytes)) return;
+    shared_code->size.store(0, std::memory_order_seq_cst);
+    std::memcpy(shared_code->bytes, pack.data(), pack.size());
+    shared_code->size.store(pack.size(), std::memory_order_release);
+}
+
 // The end of a process takes time: the answer need not wait for it.
 void done(int status) {
+    if (!status && shared_code) say_verified(kept_code);
     if (std::fflush(nullptr) != 0 || std::ferror(stderr)) status = not_now;
     if (u8 s = u8(status); tell_done >= 0) write_all(tell_done, &s, 1);
 }
