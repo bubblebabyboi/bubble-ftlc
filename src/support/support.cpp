@@ -34,7 +34,9 @@ char* map_aligned_chunks(usize n) {
 }
 void* map_chunk() {
     constexpr usize per_region = 16;
-    static Mutex mu;
+    // Never destroyed: other threads still come here for memory while the process exits.
+    alignas(Mutex) static char at[sizeof(Mutex)];
+    static Mutex& mu = *new (at) Mutex;
     static char* next = nullptr;
     static usize left = 0;
     {
