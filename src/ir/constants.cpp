@@ -1555,28 +1555,48 @@ bool image_before(Addressed& ad, const Inst* x, const Inst* at, const Inst* cons
 }
 }
 
-static void propagate_constant_copies(Module& m, const Vec<Vec<Inst*>>& calls) {
+namespace {
+struct CallAt {
+    Inst* call;
+    usize at;
+};
+}
+
+static void propagate_constant_copies(Module& m, const Vec<Vec<CallAt>>& calls) {
     struct Site {
         Inst* call;
         usize caller, at;
     };
     UnorderedMap<Function*, Vec<Site>> sites;
-    for (usize k = 0; k < calls.size(); ++k) {
-        const Block* b = nullptr;
-        usize at = 0;
-        for (Inst* c : calls[k]) {
-            if (c->block != b) b = c->block, at = 0;
-            while (b->insts[at] != c) ++at;
-            sites[c->callee].push_back({c, k, at});
-        }
-    }
-    Vec<Unique<Addressed>> callers(m.funcs.size());
-    for (Function* g : m.funcs) {
-        auto st = sites.find(g);
-        if (g->blocks.empty() || g->is_runtime || st == sites.end()) continue;
+    for (usize k = 0; k < calls.size(); ++k)
+        for (auto [c, at] : calls[k])
+            if (Function* g = c->callee; !g->is_runtime && !g->blocks.empty()) sites[g].push_back({c, k, at});
+    struct Load {
+        Inst* load;
+        i64 v;
+    };
+    struct Plan {
+        Function* g;
+        const Vec<Site>* sites;
         u64 cand = 0;
+        Vec<usize> looked_at;
+        Vec<Load> loads;
+    };
+    // The tables of the callers, made when first needed; several threads may want the same one.
+    Vec<std::atomic<Addressed*>> callers(m.funcs.size());
+    auto drop = [&](usize k) { delete callers[k].exchange(nullptr, std::memory_order_relaxed); };
+    auto caller = [&](usize k) -> Addressed& {
+        Addressed* have = callers[k].load(std::memory_order_acquire);
+        if (have) return *have;
+        auto made = std::make_unique<Addressed>(*m.funcs[k], [](const Inst* i) { return i->op == Op::Alloca; });
+        if (callers[k].compare_exchange_strong(have, made.get(), std::memory_order_acq_rel)) return *made.release();
+        return *have;
+    };
+    auto find_candidates = [](Plan& p) {
+        const Function* g = p.g;
+        p.cand = 0;
         for (usize k = 0; k < g->params.size() && k < 64; ++k)
-            if (g->params[k] == ptr_ty && std::ranges::all_of(st->second, [&](const Site& cs) {
+            if (g->params[k] == ptr_ty && std::ranges::all_of(*p.sites, [&](const Site& cs) {
                     const Inst* a = k < cs.call->ops.size() ? cs.call->ops[k] : nullptr;
                     if (!a || a->op != Op::Alloca || a->imm <= 0 || a->imm > 64
                         || std::count(cs.call->ops.begin(), cs.call->ops.end(), a) != 1)
@@ -1588,8 +1608,12 @@ static void propagate_constant_copies(Module& m, const Vec<Vec<Inst*>>& calls) {
                             return true;
                     return false;
                 }))
-                cand |= u64{1} << k;
-        if (!cand) continue;
+                p.cand |= u64{1} << k;
+    };
+    auto analyze = [&](Plan& p) {
+        Function* g = p.g;
+        const u64 cand = p.cand;
+        p.looked_at.clear(), p.loads.clear();
         Addressed arg(*g, [&](const Inst* i) { return i->op == Op::Arg && i->imm >= 0 && i->imm < 64 && (cand >> i->imm & 1); });
         u64 bad = 0;
         Unique<Addressed> locals;
@@ -1618,19 +1642,16 @@ static void propagate_constant_copies(Module& m, const Vec<Vec<Inst*>>& calls) {
                       && off + i64(access_bytes(u->mem)) <= 64))
                     bad |= u64{1} << r->imm;
             }
-        IRBuilder ib(*g);
-        UnorderedMap<const Inst*, Inst*> repl;
         for (auto& [r, us] : arg.uses) {
             usize k = usize(r->imm);
             if (bad >> k & 1) continue;
             ConstImage all;
             for (usize q = 0; q < 64; ++q) all.known[q] = 1;
             bool ok = true, first = true;
-            for (auto [c, ck, at] : st->second) {
-                Unique<Addressed>& ad = callers[ck];
-                if (!ad) ad = std::make_unique<Addressed>(*m.funcs[ck], [](const Inst* i) { return i->op == Op::Alloca; });
+            for (auto [c, ck, at] : *p.sites) {
+                p.looked_at.push_back(ck);
                 ConstImage img;
-                if (!image_before(*ad, c->ops[k], c, c, img, 0)) {
+                if (!image_before(caller(ck), c->ops[k], c, c, img, 0)) {
                     ok = false;
                     break;
                 }
@@ -1653,16 +1674,61 @@ static void propagate_constant_copies(Module& m, const Vec<Vec<Inst*>>& calls) {
                 for (usize q = 0; q < w; ++q) known &= all.known[off + q] != 0, v |= u64{all.v[off + q]} << (8 * q);
                 if (!known) continue;
                 if (ld->mem_signed && w < 8) v = u64(i64(v << (64 - 8 * w)) >> (64 - 8 * w));
-                repl[ld] = ib.entry_const(ld->ty, ld->ty == Ty::I32 ? i64(i32(v)) : i64(v));
+                p.loads.push_back({ld, ld->ty == Ty::I32 ? i64(i32(v)) : i64(v)});
             }
         }
-        if (repl.empty()) continue;
-        for (Inst* i : insts_of(*g))
+    };
+    Vec<Plan> plans;
+    for (Function* g : m.funcs)
+        if (auto st = sites.find(g); st != sites.end()) {
+            Plan p{g, &st->second};
+            find_candidates(p);
+            plans.push_back(std::move(p));
+        }
+    Vec<u32> order;
+    u64 work = 0;
+    {
+        Vec<u32> with;
+        for (usize k = 0; k < plans.size(); ++k)
+            if (plans[k].cand) with.push_back(u32(k));
+        order = largest_first(with.size(), [&](usize k) {
+            u64 w = 0;
+            for (const Block* b : plans[with[k]].g->blocks) w += b->insts.size();
+            return w + 16 * plans[with[k]].sites->size();
+        }, work);
+        for (u32& k : order) k = with[k];
+    }
+    parallel_for(order, work * work_ns, [&](u32 k) { analyze(plans[k]); });
+    // Changes go in one function at a time, in order. What was found out about a function is
+    // worked out again when one of its callers has changed since.
+    UnorderedMap<const Function*, usize> index;
+    Vec<u8> changed, used(m.funcs.size(), 0);
+    for (Plan& p : plans) {
+        if (!changed.empty() && any_of(*p.sites, [&](const Site& s) { return changed[s.caller]; })) {
+            for (const Site& s : *p.sites)
+                if (changed[s.caller] && !used[s.caller]) drop(s.caller);
+            find_candidates(p);
+            p.looked_at.clear(), p.loads.clear();
+            if (p.cand) analyze(p);
+        }
+        if (!p.cand) continue;
+        for (usize k : p.looked_at) used[k] = 1;
+        if (p.loads.empty()) continue;
+        IRBuilder ib(*p.g);
+        UnorderedMap<const Inst*, Inst*> repl;
+        for (auto [ld, v] : p.loads) repl[ld] = ib.entry_const(ld->ty, v);
+        for (Inst* i : insts_of(*p.g))
             map_operands(i, [&](Inst* o) {
                 auto r = repl.find(o);
                 return r != repl.end() ? r->second : o;
             });
+        if (changed.empty()) {
+            changed.assign(m.funcs.size(), 0);
+            for (usize k = 0; k < m.funcs.size(); ++k) index[m.funcs[k]] = k;
+        }
+        changed[index[p.g]] = 1;
     }
+    for (usize k = 0; k < callers.size(); ++k) drop(k);
 }
 
 void propagate_constant_arguments(Module& m) {
@@ -1672,12 +1738,13 @@ void propagate_constant_arguments(Module& m) {
         for (const auto& [f, fixes] : *m.asm_fixes)
             for (const AsmFix& x : fixes)
                 if (x.fn) from_asm.insert(x.fn);
-    Vec<Vec<Inst*>> calls(m.funcs.size());
+    Vec<Vec<CallAt>> calls(m.funcs.size());
     for_each_function(m, m.funcs, [&](Function& f, usize k) {
-        for (Inst* i : insts_of(f))
-            if (i->op == Op::Call && i->callee && !i->callee->is_runtime && i->callee != m.main
-                && !i->callee->params.empty() && !from_asm.contains(i->callee))
-                calls[k].push_back(i);
+        for (const Block* b : f.blocks)
+            for (usize at = 0; at < b->insts.size(); ++at)
+                if (Inst* i = b->insts[at]; i->op == Op::Call && i->callee && !i->callee->is_runtime
+                    && i->callee != m.main && !i->callee->params.empty() && !from_asm.contains(i->callee))
+                    calls[k].push_back({i, at});
     });
     struct Param {
         u8 s = 0;
@@ -1685,7 +1752,7 @@ void propagate_constant_arguments(Module& m) {
     };
     UnorderedMap<Function*, Vec<Param>> seen;
     for (usize k = 0; k < m.funcs.size(); ++k)
-        for (Inst* c : calls[k]) {
+        for (auto [c, at] : calls[k]) {
             Function* g = c->callee;
             Vec<Param>& ps = seen[g];
             if (ps.empty()) ps.resize(g->params.size());
