@@ -4,6 +4,7 @@
 #pragma once
 
 #include "arch/x64/att_asm.h"
+#include "front/header_pause.h"
 #include "front/hooks.h"
 #include "front/conversion_sequence.h"
 #include "front/parser.h"
@@ -524,6 +525,10 @@ class Parser {
     Program run();
 
    private:
+    void leave_room_for_rest();
+    bool take_rest();
+    usize rest_at_ = 0;
+    bool headers_throw_ = false, std_renamed_ = false;
     LexResult& lx_;
     Vec<Token>& toks_;
     usize user_start_;
@@ -3969,6 +3974,12 @@ class Parser {
     bool big_zero_fill_ = false;
     bool pending(u32 sym) const { return sym < decl_pending_.size() && decl_pending_[sym]; }
     bool member_loads_pending(u32 sym) const { return sym < decl_pending_.size() && (decl_pending_[sym] & 9) == 1; }
+    void read_ahead();
+    void read_queued();
+    [[noreturn]] void report_used();
+    usize start_up_work() const;
+    Vec<Func*> unread_;
+    Vec<u32> undeclared_;
     void need_decl(u32 sym) const {
         if (sym < decl_pending_.size() && decl_pending_[sym]) const_cast<Parser*>(this)->declare_pending(sym);
     }

@@ -2,9 +2,31 @@
 
 Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs without giving up any optimization:
 **the programs it writes are identical, byte for byte, to upstream's.** Together the changes take about 12% off a
-compile; see [Benchmarks](benchmarks.md).
+compile; see [Benchmarks](benchmarks.md). Kept headers, below, are the one exception: they can change the order of
+functions and data.
 
 ## What we changed
+
+### Headers kept between compiles
+
+Most of a small C++ compile is reading headers, and they rarely change. So a helper process stays behind that has read
+them, and the next compile of the file starts from there. [Kept headers](command-line.md#kept-headers) says when it is
+used, and [Internals](internals.md#kept-headers) how it works.
+
+Time to compile again after a small edit, on an Apple M4 (median of 15):
+
+| Program | Options | Ordinary | Headers kept |
+|---|---|---|---|
+| nlohmann/json | `-O0` | 38.4 ms | **14.9 ms** |
+| nlohmann/json | `-O3` | 53.2 ms | **29.6 ms** |
+| nlohmann/json | `-O3 --cache` | 48.8 ms | **24.5 ms** |
+| {fmt}, header-only | `-O0` | 28.9 ms | **11.7 ms** |
+| {fmt}, header-only | `-O3` | 43.0 ms | **25.9 ms** |
+| standard containers | `-O0` | 10.7 ms | **7.8 ms** |
+| standard containers | `-O3` | 17.3 ms | **14.4 ms** |
+
+The first compile of a file takes as long as before. The helper then works for about as long as one compile, in the
+background.
 
 ### Built with Clang and a profile
 

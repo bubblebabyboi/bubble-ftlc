@@ -6,9 +6,10 @@
 namespace Ftl {
 
 Program Parser::run() {
+    if (header_pause) [[unlikely]] leave_room_for_rest();
     if (has_exc_) init_exceptions();
     install_diag_context();
-    while (peek().kind != Tok::Eof) {
+    while (peek().kind != Tok::Eof || (header_pause && take_rest())) {
         if (tu_main_lines_) {
             if (peek().kind == Tok::Ident && peek().sym == sym_tu_end_) {
                 next();
@@ -215,6 +216,7 @@ Program Parser::run() {
         list = std::move(order);
     }
     drain_lazy();
+    if (header_pause && header_pause->report_to >= 0) [[unlikely]] report_used();
     finish_gates();
     if (!fp_cast_sites_.empty()) [[unlikely]]
         warn_fp_casts();
@@ -1761,6 +1763,108 @@ void Parser::set_lang(bool cxx) {
             if (Type*& slot = tags_[key]; !slot) slot = t;
         }
     }
+}
+
+// A paused compile: keep places in the token stream for the rest of the main file, before the library tokens that
+// parsing appends.
+void Parser::leave_room_for_rest() {
+    HeaderPause& hp = *header_pause;
+    rest_at_ = toks_.size() - 1;
+    const Token eof = toks_[rest_at_];
+    toks_.reserve(toks_.capacity() + hp.token_room);
+    toks_.insert(toks_.end(), hp.token_room, eof);
+    headers_throw_ = has_exc_;
+    if (cxx()) has_exc_ |= hp.rest_throws;
+    hp.usable &= !has_coro_ && !contract_words_ && !tu_main_lines_ && !unit_langs_ && !view_on_;
+}
+
+void Parser::read_queued() {
+    while (!lazy_queue_.empty()) {
+        Func* f = lazy_queue_.back();
+        lazy_queue_.pop_back();
+        if (!f->body) parse_lazy(f);
+    }
+}
+
+// How much there is so far that runs when the program starts or ends.
+usize Parser::start_up_work() const {
+    usize n = init_fns_.size() + tls_objs_.size() + init_prio_code_.size() + explicit_vtmpls_.size();
+    if (global_init_) n += global_init_->body->list().size();
+    for (const DeferredStaticInit& d : deferred_static_inits_) n += d.g && d.g->referenced;
+    for (const ConstexprDyn& d : constexpr_dyn_) n += !d.instance || d.g->referenced;
+    return n;
+}
+
+// Read what the end of the file needs anyway. Then a copy of the process compiles the main file as it is now, and tells
+// which functions of the headers and the library it used: the next version of the file needs most of them again.
+void Parser::read_ahead() {
+    HeaderPause& hp = *header_pause;
+    lib_prefix_ = false;
+    read_queued();
+    if (!hp.rehearse) return;
+    for (int round = 0; round < 3; ++round) {
+        unread_.clear(), undeclared_.clear();
+        for (Func* f : prog_.funcs)
+            if (!f->body && !f->link) unread_.push_back(f);
+        for (u32 s = 0; s < decl_pending_.size(); ++s)
+            if (decl_pending_[s]) undeclared_.push_back(s);
+        Vec<u64> used = hp.rehearse(hp);
+        if (hp.report_to >= 0) return;
+        const usize work = start_up_work();
+        for (u64 u : used)
+            if (u & 1) need_decl(u32(u >> 1));
+            else if (Func* f = reinterpret_cast<Func*>(usize(u)); !f->body && !f->queued) use(f);
+        read_queued();
+        // The next version of the file may not use all of this, and then it must not run.
+        if (start_up_work() != work) give_up();
+        if (used.empty()) break;
+    }
+}
+
+void Parser::report_used() {
+    Vec<u64> used;
+    for (u32 s : undeclared_)
+        if (!decl_pending_[s]) used.push_back(u64(s) << 1 | 1);
+    for (Func* f : unread_)
+        if (f->body) used.push_back(u64(reinterpret_cast<usize>(f)));
+    header_pause->report(*header_pause, used);
+    _exit(0);
+}
+
+// At the end of the headers: wait, and put the rest of the main file in its place.
+bool Parser::take_rest() {
+    if (resumed) return false;
+    HeaderPause& hp = *header_pause;
+    if (pos_ != rest_at_ || !hp.usable || std_renamed_) give_up();
+    read_ahead();
+    if (hp.report_to < 0) hp.wait(hp);
+    resumed = true;
+    hp.show(hp.show_arg, hp.rest);
+    Vec<Token> rest;
+    lex_rest(hp, lx_, rest);
+    const usize attrs = lx_.attrs.size(), hosts = lx_.host_attrs.size();
+    lx_.tokens.swap(rest);
+    strip_attributes(lx_, 0, cxx());
+    lx_.tokens.swap(rest);
+    if (rest.size() > hp.token_room || lx_.plugin_attr_lists) give_up();
+    for (usize k = attrs; k < lx_.attrs.size(); ++k) {
+        if (lx_.attrs[k].fn & FnAttr::Weak) give_up();
+        lx_.attrs[k].at += u32(rest_at_);
+    }
+    for (usize k = hosts; k < lx_.host_attrs.size(); ++k) lx_.host_attrs[k].at += u32(rest_at_);
+    bool throws = headers_throw_;
+    if (cxx())
+        for (const Token& t : rest) {
+            if (t.kind != Tok::Ident) continue;
+            throws |= t.sym == S_throw || t.sym == S_try || exc_library_word(t.sym);
+            if (t.sym == sym_co_await_ || t.sym == sym_co_yield_ || t.sym == sym_co_return_
+                || t.sym - S_contract_assert <= S_pre - S_contract_assert)
+                give_up();
+        }
+    if (throws != has_exc_) give_up();
+    std::copy(rest.begin(), rest.end(), toks_.begin() + rest_at_);
+    prog_end_ = rest_at_ + rest.size();
+    return peek().kind != Tok::Eof;
 }
 
 Program parse(LexResult& lx, usize user_start, bool cxx) {

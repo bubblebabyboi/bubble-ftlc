@@ -2599,6 +2599,21 @@ void place_library_tokens(void* load, const Token* unit, usize n, LexResult& lx)
     f.user_start = lx.tokens.size() - 1;
 }
 
+// Whether everything these tokens could need from the library is loaded.
+bool library_covers(void* load, const Token* t, usize n, usize strings_from, LexResult& lx) {
+    if (!load) return false;
+    LibraryLoad& f = *static_cast<LibraryLoad*>(load);
+    Filter flt{f, lx};
+    const usize before = f.nloaded, strings = exchange(f.strings_seen, strings_from);
+    if (!lx.unit_syms.empty()) lx.unit_syms.clear();
+    mark_in_place(f, false);
+    flt.mark(t, n);
+    flt.load_to_fixpoint();
+    mark_in_place(f, true);
+    f.strings_seen = strings;
+    return f.nloaded == before;
+}
+
 usize reload_library_for_pasted_names(LibraryLoad& load, LexResult& lx) {
     LibraryLoad& f = load;
     if (!lx.pasted_name && lx.pasted_syms.empty()) return f.user_start;

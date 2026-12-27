@@ -271,6 +271,7 @@ struct Options {
     bool dep_phony = false;
     u8 strict_ansi = 0;
     bool emit_ir = false;
+    int keep_headers = -1;
     bool time_phases = false;
     bool time_json = false;
     bool strict_std = false;
@@ -1143,7 +1144,9 @@ Options parse_args(int argc, char** argv) {
             std::exit(0);
         } else if (a.starts_with("--emit-vscode=")) {
             Ftl::Vscode::emit(a.substr(14));
-        } else if (a == "--plugin-trace") Ftl::lex_options.plugin_trace = true, o.plugin_trace = true;
+        } else if (a == "--keep-headers" || a == "--keep-headers=on") o.keep_headers = 1;
+        else if (a == "--keep-headers=off") o.keep_headers = 0;
+        else if (a == "--plugin-trace") Ftl::lex_options.plugin_trace = true, o.plugin_trace = true;
         else if (a.starts_with("--plugin-out=")) o.plugin_out = a.substr(13);
         else if (a == "--cache" || a == "--cache=on" || a == "--cache=off") continue;
         else if (a.starts_with("--color") || a.starts_with("--colour")) {
@@ -2809,6 +2812,8 @@ void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& unde
                    args[0].c_str() + link_want_flag.size(), std::strerror(errno));
 }
 
+#include "driver/keep_headers.cpp"
+
 int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Vec<Unit>* front_units = object && units && units->size() == 1 ? nullptr : units;
     using namespace Ftl;
@@ -2923,6 +2928,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         parse_setup.foreign_lines = &foreign_main_lines;
     } else {
         src = units ? (*units)[0].src : read_source(opt.input);
+        if (header_pause) src = KeepHeaders::paused_text(src);
         Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
         if (warn_requested(Warn::Include)) main_text = src, hygiene = true;
         code_flags(opt);
@@ -2984,6 +2990,26 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
 
     LexResult lx;
     PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
+    auto same_choice = [&](StringView rest) {
+        String text = KeepHeaders::with_rest(src, rest);
+        TextScan scan;
+        if (spliced_known) scan = scan_text(text);
+        PreludeSelection now = prelude_selection(text, spliced_known ? &scan : nullptr, cxx);
+        return now.headers == sel.headers && (now.all || every_header) == sel.all && now.scan.unsure == sel.scan.unsure
+            && now.scan.scoped == sel.scan.scoped && now.scan.ticked == sel.scan.ticked;
+    };
+    auto show = [&](StringView rest) {
+        static String shown;
+        shown = KeepHeaders::whole_text(src, rest);
+        diag_replace_source(shown.data(), shown.size());
+    };
+    if (header_pause) {
+        if (hygiene) give_up();
+        header_pause->show = [](void* f, StringView rest) { (*static_cast<decltype(show)*>(f))(rest); };
+        header_pause->same_choice = [](void* f, StringView rest) { return (*static_cast<decltype(same_choice)*>(f))(rest); };
+        header_pause->choice_arg = &same_choice, header_pause->show_arg = &show;
+        header_pause->library = nullptr;
+    }
     sel.all |= every_header;
     auto [img, img_size] = library_image();
     const char* lib_from = Ftl::debug_env().libimage ? "image (FTLC_LIBIMAGE)" : "image (embedded)";
@@ -3003,6 +3029,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         set_diag_file("<ftlc prelude>");
         lex_prelude(sel, cxx, lx);
     }
+    if (header_pause && from_image) header_pause->library = &load;
     lex_options.cxx = cxx;
     MixedLibrary mixed_lib{&load, {}};
     if (mixed) mixed_lib.runtime = StringView(runtime_source);
@@ -3355,6 +3382,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         return 0;
     }
     if (cache_session) cache_session->inputs_done();
+    KeepHeaders::before_output();
     String exe_bytes;
     if (cache_session) Ftl::output_copy = &exe_bytes;
     exe.write(opt.output.c_str());
@@ -3441,8 +3469,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         std::fprintf(stderr, "  %s%-18s %9.1f us%s\n", B, "total", total, R);
     }
     diag_summary();
+    KeepHeaders::leave_helper();
     if (skip_teardown && !cache_session && !std::getenv("FTLC_PROFILE")) {
         std::fflush(nullptr);
+        if (resumed) KeepHeaders::done(0);
         _exit(0);
     }
     return 0;
@@ -3486,7 +3516,7 @@ StringView uncached_variable() {
     static constexpr StringView same_output[] = {"FTLC_CACHE=", "FTLC_CACHE_DIR=", "FTLC_CACHE_SIZE=",
         "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_MIN_PARALLEL_WORK=",
         "FTLC_VERIFY_IR=", "FTLC_RUN_CACHE_MAX=", "FTLC_DIFF_TIMEOUT=", "FTLC_REQUIRE_LEVEL=",
-        "FTLC_LINK_AGAIN="};
+        "FTLC_LINK_AGAIN=", "FTLC_KEEP_HEADERS="};
     for (char** e = environ; *e; ++e) {
         StringView v(*e);
         if (v.starts_with("FTLC_") && none_of(same_output, [&](StringView a) { return v.starts_with(a); }))
@@ -3614,29 +3644,56 @@ int main_on_large_stack(int argc, char** argv) {
         opt.dep_target = make_quote(source_stem(opt.input) + ".o");
     BuildCache::Config cache_cfg = BuildCache::config(cache_flag);
     Hash128 key, pack_key;
-    if (cache_cfg.enabled && cache_key(opt, argc, argv, cache_cfg, key, pack_key)) {
+    const char* helper_color = std::getenv(KeepHeaders::helper_variable);
+    const bool helper = helper_color;
+    if (helper) {
+        // The color is part of the cache's key.
+        diag_set_color(*helper_color == '1' ? ColorMode::Always : ColorMode::Never);
+        unsetenv(KeepHeaders::helper_variable);
+    }
+    bool keyed = false, keep = false;
+    KeepHeaders::choose_mode(opt);
+    if (KeepHeaders::serves(opt)) {
+        BuildCache::Config cfg = BuildCache::config(cache_flag, true);
+        cfg.enabled = true;
+        keyed = cache_key(opt, argc, argv, cfg, key, pack_key);
+        keep = keyed && KeepHeaders::find_place(opt, cfg, key);
+    }
+    if (helper && !keep) return 1;
+    if (cache_cfg.enabled && (keyed || cache_key(opt, argc, argv, cache_cfg, key, pack_key))) {
         static CacheSession session;
         session.key = key;
         BuildCache::Result hit;
-        if (BuildCache::lookup(cache_cfg, session.key, hit)) {
+        if (!helper && BuildCache::lookup(cache_cfg, session.key, hit)) {
             BuildCache::count_outcome(cache_cfg, 0);
             return replay(hit);
         }
+        if (keep && !helper)
+            if (int status = KeepHeaders::compiled(); status >= 0) return status;
         cache_session = &session;
         String pack_path = BuildCache::entry_path(cache_cfg, 'p', pack_key);
-        if (Ftl::read_regular_file(pack_path, session.pack)
-            && !BuildCache::decode_pack(session.pack, session.funcs.old)) {
+        auto load_pack = [&] {
             session.funcs.old.clear();
-            unlink(pack_path.c_str());
-        } else if (!session.pack.empty()) {
-            BuildCache::touch(pack_path);
-        }
+            if (Ftl::read_regular_file(pack_path, session.pack)
+                && !BuildCache::decode_pack(session.pack, session.funcs.old)) {
+                session.funcs.old.clear();
+                unlink(pack_path.c_str());
+            } else if (!session.pack.empty()) {
+                BuildCache::touch(pack_path);
+            }
+        };
+        load_pack();
         session.funcs.salt = BuildCache::build_id(cache_cfg);
         const char* verify = std::getenv("FTLC_CACHE_VERIFY");
         session.funcs.verify = verify && *verify && std::strcmp(verify, "0") != 0;
         Backend::func_code_cache = &session.funcs;
         Track::recorder = &session.rec;
         diag_capture(&session.result.err);
+        if (helper) {
+            KeepHeaders::become_helper();
+            KeepHeaders::after_compile = [](void* f) { (*static_cast<decltype(load_pack)*>(f))(); };
+            KeepHeaders::after_compile_arg = &load_pack;
+        }
         int status = compile_main(opt);
         diag_capture(nullptr);
         Track::recorder = nullptr;
@@ -3656,6 +3713,9 @@ int main_on_large_stack(int argc, char** argv) {
         }
         return status;
     }
+    if (helper) KeepHeaders::become_helper();
+    else if (keep)
+        if (int status = KeepHeaders::compiled(); status >= 0) return status;
     return compile_main(opt);
 }
 

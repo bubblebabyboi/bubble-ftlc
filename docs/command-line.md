@@ -61,6 +61,29 @@ one, `-Werror` makes them errors. See [Errors, warnings and fixes](diagnostics.m
 
 Set `FTLC_NOCACHE=1` when you measure compile times, or you will be timing the cache.
 
+## Kept headers
+
+After a compile, a helper process stays in memory with the headers of the file already read. When you change the file
+and compile it again, the helper only has to read your own code. This is on by default on a Mac, for a command that
+turns one source file into a program and takes at least 10 ms.
+
+| Option or variable | Meaning |
+|---|---|
+| `--keep-headers`, `FTLC_KEEP_HEADERS=1` | keep the headers of every such file, however short the compile |
+| `--keep-headers=off`, `FTLC_KEEP_HEADERS=0` | never |
+| `FTLC_KEEP_HEADERS=trace` | also say after each compile whether a helper did it |
+
+A helper ends after 10 minutes without work, and there are at most 4. One takes 20 to 150 MB of memory,
+depending on the headers. A change to a header, to the options or to the
+compiler is noticed, and the file is then compiled in the ordinary way.
+
+**The bytes can differ.** A program compiled from kept headers has the same optimizations and does the same, but its
+functions and data can be in another order. Turn it off when the same source must always give the same file. It is off
+when `CI`, `SOURCE_DATE_EPOCH` or `FTLC_NOCACHE` is set.
+
+These files are always compiled in the ordinary way: with `-c`, or with several source files; with an `#include`, a
+`#pragma`, a coroutine or a contract after the first code.
+
 ## Looking into a compile
 
 ```sh

@@ -490,6 +490,8 @@ static int cgroup_cpus() {
 }
 
 void set_jobs(int n) { job_request = std::clamp(n, 1, 256); }
+void use_one_job() { job_count = 1; }
+void use_all_jobs() { job_count = 0; }
 static int address_space_jobs() {
     rlimit rl{};
     if (getrlimit(RLIMIT_AS, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY) return 256;
@@ -628,6 +630,12 @@ void* large_stack_entry(void* p) {
     LargeStackCall* c = static_cast<LargeStackCall*>(p);
     set_stack_floor(c->bytes);
     c->result = c->fn(c->arg);
+    if (resumed) {
+        // This is the only thread that came along when the process forked.
+        if (at_resumed_end) at_resumed_end(c->result);
+        std::fflush(nullptr);
+        _exit(c->result);
+    }
     return nullptr;
 }
 }
