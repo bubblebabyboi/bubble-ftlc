@@ -46,6 +46,10 @@ jobs:
           # For a change that is meant to alter what the compiler writes: put this label on the pull request.
           CHANGES: ${{ contains(github.event.pull_request.labels.*.name, 'changes-output') && 'changes' || '' }}
         run: ../ftlc-a64-macos run -O2 tests/small.cpp same ../out/base/stage2/ftlc ../out/new/stage2/ftlc $CHANGES
+      - name: Changed programs, with their headers kept
+        if: success() || failure()
+        working-directory: new
+        run: ../ftlc-a64-macos run -O2 tests/small.cpp edits ../out/new/stage2/ftlc
       - name: Not slower
         if: success() || failure()
         working-directory: new

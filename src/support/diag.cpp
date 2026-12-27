@@ -332,6 +332,12 @@ const LineMapEntry* line_map_find(const Vec<LineMapEntry>* map, u32 line) {
     return it == map->begin() ? nullptr : &*(it - 1);
 }
 
+void diag_replace_source(const char* text, usize len) {
+    DiagState& d = diag_state();
+    d.src = text;
+    d.src_len = len;
+    d.line_starts.clear();
+}
 void diag_set_source(const char* text, usize len) {
     DiagState& d = diag_state();
     d.src = text;
@@ -653,6 +659,7 @@ void diag_summary() {
 void diag_finish() {
     diag_summary();
     diag_fix_finish();
+    if (at_failed_end) at_failed_end();
     std::exit(diag_state().errors ? 1 : 0);
 }
 

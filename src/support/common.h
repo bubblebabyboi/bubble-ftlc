@@ -221,6 +221,11 @@ extern thread_local uptr stack_floor;
 }
 void set_stack_floor(usize stack_size_left);
 int run_with_large_stack(usize bytes, int (*fn)(void*), void* arg);
+// Set in a process that goes on after a pause: src/front/header_pause.h.
+inline bool resumed = false;
+inline void (*at_resumed_end)(int status) = nullptr;
+// Before a compile with errors ends.
+inline void (*at_failed_end)() = nullptr;
 void alternate_signal_stack();
 struct UndoLog {
     struct Entry {

@@ -1,0 +1,586 @@
+// MIT License, see LICENSE
+// Copyright (c) 2026 Rysana, Inc.
+
+// --keep-headers: after a compile, a helper process compiles the same file up to its last #include and waits there. The
+// next compile of the file with the same options sends it the rest of the file. The helper forks, and the new process
+// goes on from there: src/front/header_pause.h.
+//
+// The helper is only a shortcut. If anything is not as it was, the compile is done in the ordinary way, and a new helper
+// is started after it.
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <spawn.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__APPLE__) && !defined(__FTLC__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <sys/mman.h>
+#endif
+
+namespace KeepHeaders {
+using namespace Ftl;
+
+constexpr int idle_seconds = 600, look_seconds = 15, max_helpers = 4;
+// Without --keep-headers: a compile this short is not worth a helper.
+constexpr double least_ms = 10;
+constexpr usize max_memory = usize{512} << 20;
+constexpr const char* helper_variable = "FTLC_HEADER_HELPER";
+constexpr usize max_text = usize{64} << 20;
+
+String socket_path;
+enum class Mode { Off, Auto, On };
+Mode mode = Mode::Off;
+bool trace = false, leave_one = false;
+const auto started = std::chrono::steady_clock::now();
+const char* input = nullptr;
+
+struct Helper : HeaderPause {
+    Track::Recorder own;
+    String headers, text;
+    int listener = -1;
+    ino_t socket_id = 0;
+};
+Helper* helper = nullptr;
+
+// Where a helper that cannot serve this command line says so.
+String refusal() { return socket_path + ".no"; }
+}
+
+namespace Ftl {
+void give_up() {
+    if (KeepHeaders::helper && !resumed) close(open(KeepHeaders::refusal().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600));
+    _exit(97);
+}
+}
+
+namespace KeepHeaders {
+bool ident(char c) { return is_ident_char(c); }
+
+// The length of the part of a main file that ends with its last #include, or 0 when more than directives, comments and
+// blank lines come before that, or when the rest has something that this file leaves to an ordinary compile.
+usize header_part(StringView s) {
+    usize at = 0, end = 0;
+    int depth = 0;
+    bool pending = false;
+    const usize n = s.size();
+    auto past_comment = [&](usize k) {
+        usize e = s.find("*/", k + 2);
+        return e == StringView::npos ? n : e + 2;
+    };
+    while (at < n) {
+        char c = s[at];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            ++at;
+            continue;
+        }
+        if (c == '/' && at + 1 < n && s[at + 1] == '*') {
+            at = past_comment(at);
+            continue;
+        }
+        if (c == '/' && at + 1 < n && s[at + 1] == '/') {
+            usize e = s.find('\n', at);
+            if (e == StringView::npos || s[e - 1] == '\\') break;
+            at = e + 1;
+            continue;
+        }
+        if (c != '#') break;
+        usize k = at + 1;
+        while (k < n && (s[k] == ' ' || s[k] == '\t')) ++k;
+        usize w = k;
+        while (k < n && ident(s[k])) ++k;
+        StringView word = s.substr(w, k - w);
+        for (; k < n && s[k] != '\n'; ++k) {
+            if (s[k] == '\\' && k + 1 < n && s[k + 1] == '\n') ++k;
+            else if (s[k] == '/' && k + 1 < n && s[k + 1] == '*') k = past_comment(k) - 1;
+        }
+        if (k >= n) break;
+        at = k + 1;
+        if (word.starts_with("if")) ++depth;
+        else if (word == "endif") --depth;
+        else if (word.starts_with("include")) pending = true;
+        if (depth < 0) return 0;
+        if (pending && !depth) pending = false, end = at;
+    }
+    // Nothing to edit but the #includes: a file that puts a whole program together.
+    if (!end || at >= n) return 0;
+    StringView rest = s.substr(end);
+    for (StringView w : {"include", "__import", "__load", "__collect", "co_await", "co_yield", "co_return", "contract_assert",
+                         "pragma", "_Pragma", "#embed", "# embed", "__ftl_rest_", "__COUNTER__"})
+        if (rest.find(w) != StringView::npos) return 0;
+    return end;
+}
+
+// What the helper compiles: see src/front/header_pause.h.
+String paused_text(const String& s) {
+    const usize at = header_part(s);
+    if (!at) give_up();
+    StringView rest = StringView(s).substr(at);
+    helper->headers = s.substr(0, at);
+    helper->text = s;
+    helper->token_room = 16384 + rest.size() / 2;
+    const usize room = 4096 + 4 * usize(std::ranges::count(rest, '\n')) + rest.size() / 16;
+    String out = helper->headers + "#if 0\n__ftl_rest_begin\n";
+    out += rest;
+    out += "\n__ftl_rest_pad\n";
+    for (usize k = 0; k < room; ++k) out += "\"\"\n";
+    return out + "__ftl_rest_end\n#endif\n";
+}
+
+String with_rest(StringView paused, StringView rest) {
+    constexpr StringView begin = "\n__ftl_rest_begin\n", pad = "\n__ftl_rest_pad\n";
+    usize a = paused.find(begin), b = paused.find(pad);
+    if (a == StringView::npos || b == StringView::npos) give_up();
+    String out(paused.substr(0, a + begin.size()));
+    out += rest;
+    out += paused.substr(b);
+    return out;
+}
+
+// The text that messages quote. The headers may come after the rest, and stay on their lines.
+String whole_text(StringView paused, StringView rest) {
+    constexpr StringView last = "\n__ftl_rest_end\n#endif\n";
+    const usize a = paused.find("#if 0\n__ftl_rest_begin\n"), b = paused.find(last, a);
+    if (a == StringView::npos || b == StringView::npos) give_up();
+    const usize end = b + last.size();
+    const auto lines = std::ranges::count(paused.substr(a, end - a), '\n'), used = std::ranges::count(rest, '\n');
+    if (used >= lines) give_up();
+    String out;
+    out.reserve(paused.size() + rest.size());
+    out += paused.substr(0, a);
+    out += rest;
+    out.append(usize(lines - used), '\n');
+    out += paused.substr(end);
+    return out;
+}
+
+bool write_all(int fd, const void* p, usize n) {
+    for (const char* q = static_cast<const char*>(p); n;) {
+        ssize_t k = ::write(fd, q, n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return false;
+        q += k, n -= usize(k);
+    }
+    return true;
+}
+bool read_all(int fd, void* p, usize n) {
+    for (char* q = static_cast<char*>(p); n;) {
+        ssize_t k = ::read(fd, q, n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return false;
+        q += k, n -= usize(k);
+    }
+    return true;
+}
+
+struct Request {
+    u64 size, dir_device, dir_file;
+    u32 mask, version;
+};
+constexpr u32 request_version = 2;
+struct Answer {
+    u32 done = 0, status = 0;
+    u64 said = 0;
+};
+
+// The current directory: another one may have its name by now.
+void name_directory(Request& q) {
+    struct stat st{};
+    if (stat(".", &st) == 0) q.dir_device = u64(st.st_dev), q.dir_file = u64(st.st_ino);
+}
+
+sockaddr_un address(const String& path) {
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    if (path.size() < sizeof a.sun_path) std::memcpy(a.sun_path, path.c_str(), path.size() + 1);
+    return a;
+}
+
+// Every file the headers came from, and every name that was looked for, is as it was.
+bool inputs_hold(const Track::Recorder& r) {
+    for (const Track::Entry& e : r.entries) {
+        if (e.path == input) continue;
+        usize at = e.kind == Track::Read ? e.value.find('@') : String::npos;
+        if (at != String::npos && StringView(Track::stat_sig(e.path.c_str(), false)) == StringView(e.value).substr(at + 1))
+            continue;
+        if (StringView(BuildCache::observe(e)) != StringView(e.value).substr(0, at)) return false;
+    }
+    return true;
+}
+
+usize memory_used() {
+    rusage r{};
+    getrusage(RUSAGE_SELF, &r);
+#if defined(__APPLE__)
+    return usize(r.ru_maxrss);
+#else
+    return usize(r.ru_maxrss) * 1024;
+#endif
+}
+
+off_t said() {
+    struct stat st;
+    std::fflush(nullptr);
+    return fstat(2, &st) == 0 ? st.st_size : -1;
+}
+void forget_said() {
+    if (said() > 0 && ftruncate(2, 0) != 0) _exit(97);
+    lseek(2, 0, SEEK_SET);
+}
+
+Vec<u64> rehearse(HeaderPause& hp) {
+    Vec<u64> used;
+    if (Track::recorder->uncacheable || said() != 0) give_up();
+    int p[2];
+    if (pipe(p) != 0) give_up();
+    pid_t pid = fork();
+    if (pid < 0) give_up();
+    if (!pid) {
+        close(p[0]);
+        hp.report_to = p[1];
+        hp.rest = StringView(helper->text).substr(helper->headers.size());
+        return used;
+    }
+    close(p[1]);
+    for (u64 u; read_all(p[0], &u, sizeof u);) used.push_back(u);
+    close(p[0]);
+    int status = -1;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 97) give_up();
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) used.clear();
+    forget_said();
+    return used;
+}
+void report(HeaderPause& hp, const Vec<u64>& used) { write_all(hp.report_to, used.data(), used.size() * sizeof(u64)); }
+
+[[noreturn]] void leave() {
+    struct stat st;
+    if (lstat(socket_path.c_str(), &st) == 0 && st.st_ino == helper->socket_id) unlink(socket_path.c_str());
+    _exit(0);
+}
+
+// The process that will do the next compile. It is made ahead of time, because a new process has to map all of its
+// memory again, page by page: it does that while nobody waits for it.
+struct Worker {
+    pid_t pid = 0;
+    int to = -1, from = -1;
+};
+int go_ahead = -1, tell_done = -1;
+// Takes in what the last compile left in the cache.
+void (*after_compile)(void*) = nullptr;
+void* after_compile_arg = nullptr;
+
+// A new process waits here until the one that started it knows that the outcome is good.
+void before_output() {
+    if (char ok = 0; go_ahead >= 0 && (!read_all(go_ahead, &ok, 1) || ok != 1)) _exit(97);
+    go_ahead = -1;
+}
+
+// The end of a process takes time: the answer need not wait for it.
+void done(int status) {
+    std::fflush(nullptr);
+    if (u8 s = u8(status); tell_done >= 0) write_all(tell_done, &s, 1);
+}
+
+#if defined(__APPLE__) && !defined(__FTLC__)
+void warm_memory() {
+    static char present[4096];
+    mach_vm_address_t at = 0;
+    for (;;) {
+        mach_vm_size_t size = 0;
+        vm_region_extended_info_data_t info;
+        mach_msg_type_number_t count = VM_REGION_EXTENDED_INFO_COUNT;
+        mach_port_t object = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_EXTENDED_INFO, reinterpret_cast<vm_region_info_t>(&info),
+                           &count, &object) != KERN_SUCCESS)
+            return;
+        const usize page = usize(getpagesize());
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE)
+            && info.pages_resident + info.pages_swapped_out > 0 && info.share_mode != SM_EMPTY)
+            for (usize o = 0; o < size; o += page * sizeof present) {
+                usize n = min<usize>(size - o, page * sizeof present);
+                if (mincore(reinterpret_cast<void*>(at + o), n, present) != 0) break;
+                for (usize k = 0; k * page < n; ++k)
+                    if (present[k] & (MINCORE_INCORE | MINCORE_COPIED))
+                        __atomic_fetch_add(reinterpret_cast<char*>(at + o + k * page), char(0), __ATOMIC_RELAXED);
+            }
+        at += size;
+    }
+}
+#else
+void warm_memory() {}
+#endif
+
+// False in the new process, when there is a rest to compile.
+bool make_worker(Worker& w) {
+    Helper& h = *helper;
+    int p[2], back[2];
+    if (pipe(p) != 0 || pipe(back) != 0) leave();
+    w.pid = fork();
+    if (w.pid < 0) leave();
+    if (w.pid) {
+        close(p[0]), close(back[1]);
+        w.to = p[1], w.from = back[0];
+        return true;
+    }
+    close(p[1]), close(back[0]), close(h.listener);
+    go_ahead = p[0], tell_done = back[1];
+    warm_memory();
+    Request q{};
+    if (!read_all(p[0], &q, sizeof q)) _exit(0);
+    h.text.resize(q.size);
+    if (!read_all(p[0], h.text.data(), q.size)) _exit(0);
+    umask(mode_t(q.mask));
+    use_all_jobs();
+    h.rest = StringView(h.text).substr(h.headers.size());
+    for (Track::Entry& e : Track::recorder->entries)
+        if (e.kind == Track::Read && e.path == input) {
+            String sig = Track::stat_sig(input, true);
+            e.value = hash128(h.text).hex() + (sig.empty() ? "" : "@" + sig);
+        }
+    return false;
+}
+
+void wait(HeaderPause&) {
+    Helper& h = *helper;
+    Track::Recorder& rec = *Track::recorder;
+    if (rec.uncacheable || said() != 0 || memory_used() > max_memory) give_up();
+    String made = socket_path + "." + std::to_string(getpid());
+    sockaddr_un a = address(made);
+    struct stat st;
+    h.listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (h.listener < 0 || bind(h.listener, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) give_up();
+    if (listen(h.listener, 8) != 0 || lstat(made.c_str(), &st) != 0 || rename(made.c_str(), socket_path.c_str()) != 0) {
+        unlink(made.c_str());
+        give_up();
+    }
+    h.socket_id = st.st_ino;
+    Worker next;
+    Vec<pid_t> gone;
+    if (!make_worker(next)) return;
+    for (int idle = 0;;) {
+        pollfd p{h.listener, POLLIN, 0};
+        int ready = poll(&p, 1, look_seconds * 1000);
+        if (ready < 0 && errno != EINTR) leave();
+        if (ready <= 0) {
+            // Another helper may have taken the place of this one.
+            if ((idle += look_seconds) >= idle_seconds || lstat(socket_path.c_str(), &st) != 0 || st.st_ino != h.socket_id) leave();
+            continue;
+        }
+        idle = 0;
+        // make_room() goes by the time of the last use.
+        utimensat(AT_FDCWD, socket_path.c_str(), nullptr, 0);
+        int c = accept(h.listener, nullptr, nullptr);
+        if (c < 0) continue;
+        fcntl(c, F_SETFD, FD_CLOEXEC);
+        timeval limit{10, 0};
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+        Request q{}, here{};
+        Answer answer;
+        String words;
+        name_directory(here);
+        if (read_all(c, &q, sizeof q) && q.version == request_version && q.size <= max_text
+            && q.dir_device == here.dir_device && q.dir_file == here.dir_file) {
+            h.text.resize(q.size);
+            if (read_all(c, h.text.data(), q.size) && h.text.starts_with(h.headers)
+                && header_part(h.text) == h.headers.size() && inputs_hold(rec)
+                && write_all(next.to, &q, sizeof q) && write_all(next.to, h.text.data(), q.size)) {
+                const bool same = h.same_choice(h.choice_arg, StringView(h.text).substr(h.headers.size()));
+                const char go = same;
+                write_all(next.to, &go, 1);
+                int status = -1;
+                u8 end = 0;
+                if (read_all(next.from, &end, 1)) gone.push_back(next.pid);
+                else {
+                    while (waitpid(next.pid, &status, 0) < 0 && errno == EINTR) {}
+                    end = WIFEXITED(status) ? u8(WEXITSTATUS(status)) : 97;
+                }
+                words.resize(usize(max<off_t>(said(), 0)));
+                if (same && end <= 1 && pread(2, words.data(), words.size(), 0) == ssize_t(words.size()))
+                    answer = {1, end, words.size()};
+                forget_said();
+                close(next.to), close(next.from), next = {};
+            }
+        }
+        if (write_all(c, &answer, sizeof answer) && answer.done) write_all(c, words.data(), words.size());
+        close(c);
+        if (!answer.done) leave();
+        if (after_compile && !gone.empty()) {
+            // The process still writes to the cache after it has answered.
+            while (waitpid(gone.back(), nullptr, 0) < 0 && errno == EINTR) {}
+            gone.pop_back();
+            after_compile(after_compile_arg);
+        }
+        erase_if(gone, [](pid_t p) { return waitpid(p, nullptr, WNOHANG) != 0; });
+        if (!next.pid && !make_worker(next)) return;
+    }
+}
+
+// Whether the options are ones a helper can serve.
+bool serves(const Options& opt) {
+#if defined(__APPLE__) || defined(__linux__)
+    return mode != Mode::Off && opt.inputs.size() == 1 && opt.libs.empty() && !opt.compile_only && !is_object_path(opt.input)
+        && input_lang(opt, opt.input) < Options::Lang::Asm && !opt.link.debug;
+#else
+    return static_cast<void>(opt), false;
+#endif
+}
+
+void choose_mode(const Options& opt) {
+    auto set = [](const char* name) {
+        const char* v = std::getenv(name);
+        return v && *v && std::strcmp(v, "0") != 0;
+    };
+#if defined(__APPLE__)
+    // Not where nobody edits and compiles again, nor where the same source has to give the same bytes every time.
+    if (!set("FTLC_NOCACHE") && !set("FTLC_CACHE_VERIFY") && !set("CI") && !std::getenv("SOURCE_DATE_EPOCH")) mode = Mode::Auto;
+#endif
+    if (const char* k = std::getenv("FTLC_KEEP_HEADERS"); k && *k) {
+        mode = set("FTLC_KEEP_HEADERS") && std::strcmp(k, "off") != 0 ? Mode::On : Mode::Off;
+        trace = std::strcmp(k, "trace") == 0;
+    }
+    if (opt.keep_headers >= 0) mode = opt.keep_headers ? Mode::On : Mode::Off;
+}
+
+// Sets the place where a helper listens; false if there is none.
+bool find_place(const Options& opt, const BuildCache::Config& cfg, const Hash128& key) {
+    if (cfg.dir.empty()) return false;
+    Hasher h;
+    h.field("ftlc kept headers 2").field(key.hex());
+    for (char** e = environ; *e; ++e)
+        if (StringView v = *e; v.starts_with("FTLC_") && !v.starts_with(helper_variable)) h.field(v);
+    String dir = cfg.dir + "/headers";
+    // A socket cannot have a long name.
+    socket_path = dir + "/" + h.finish().hex().substr(0, 16);
+    input = opt.input;
+    if (socket_path.size() + 9 >= sizeof(sockaddr_un{}.sun_path)) return false;
+    struct stat st;
+    if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
+    // Whoever can write here can answer for a helper.
+    return lstat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 077);
+}
+
+// In a helper: compile on one thread, so that the process can fork, and keep what the compile says apart.
+void become_helper() {
+    helper = new Helper;
+    header_pause = helper;
+    helper->wait = wait;
+    helper->rehearse = rehearse;
+    helper->report = report;
+    at_resumed_end = done;
+    String name = temp_root() + "/ftlc-helper-XXXXXX";
+    int fd = mkstemp(name.data());
+    if (fd < 0) give_up();
+    unlink(name.c_str());
+    dup2(fd, 2), close(fd);
+    signal(SIGPIPE, SIG_IGN);
+    use_one_job();
+    if (!Track::recorder) Track::recorder = &helper->own;
+}
+
+void leave_helper();
+
+// Have a waiting helper compile the file: the status of the compile, or -1 if there is none that can.
+int compiled() {
+    String text;
+    leave_one = read_regular_file(input, text) && header_part(text);
+    if (!leave_one) return -1;
+    at_failed_end = leave_helper;
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0) return -1;
+    auto old_pipe = signal(SIGPIPE, SIG_IGN);
+    sockaddr_un a = address(socket_path);
+    Answer answer;
+    String words;
+    if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0) {
+        mode_t mask = umask(0);
+        umask(mask);
+        Request q{text.size(), 0, 0, u32(mask), request_version};
+        name_directory(q);
+        if (!write_all(s, &q, sizeof q) || !write_all(s, text.data(), text.size()) || !read_all(s, &answer, sizeof answer))
+            answer.done = 0;
+        if (answer.done) {
+            words.resize(answer.said);
+            if (!read_all(s, words.data(), words.size())) answer.done = 0;
+        }
+    }
+    close(s);
+    signal(SIGPIPE, old_pipe);
+    leave_one = !answer.done;
+    if (trace) std::fprintf(stderr, "ftlc: kept headers: %s\n", answer.done ? "used" : "none");
+    if (!answer.done) return -1;
+    std::fwrite(words.data(), 1, words.size(), stderr);
+    return int(answer.status);
+}
+
+// Ends the helper that listens there.
+void dismiss(const String& path) {
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un a = address(path);
+    Request nothing{};
+    if (s >= 0 && fcntl(s, F_SETFL, O_NONBLOCK) == 0 && connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0)
+        write_all(s, &nothing, sizeof nothing);
+    if (s >= 0) close(s);
+    unlink(path.c_str());
+}
+
+// Keep the number of helpers down.
+void make_room() {
+    String dir = socket_path.substr(0, socket_path.rfind('/'));
+    DIR* d = opendir(dir.c_str());
+    if (!d) return;
+    Vec<Pair<i64, String>> places;
+    const i64 now = i64(time(nullptr));
+    while (dirent* e = readdir(d)) {
+        String path = dir + "/" + e->d_name;
+        struct stat st;
+        if (e->d_name[0] == '.' || lstat(path.c_str(), &st) != 0) continue;
+        if (S_ISSOCK(st.st_mode)) places.push_back({i64(st.st_mtime), path});
+        else if (now - i64(st.st_mtime) > 86400) unlink(path.c_str());
+    }
+    closedir(d);
+    if (places.size() < usize(max_helpers)) return;
+    std::ranges::sort(places);
+    for (usize k = 0; k + max_helpers <= places.size(); ++k) dismiss(places[k].second);
+}
+
+// After a compile, also one with errors: start a helper for the next one.
+void leave_helper() {
+    if (!leave_one || resumed || helper) return;
+    leave_one = false;
+    struct stat st;
+    if (mode == Mode::Auto
+        && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() < least_ms)
+        return;
+    if (lstat(refusal().c_str(), &st) == 0 && i64(time(nullptr)) - i64(st.st_mtime) < idle_seconds) return;
+    make_room();
+    String mark = String(helper_variable) + (diag_color() ? "=1" : "=0");
+    Vec<char*> env;
+    for (char** e = environ; *e; ++e) env.push_back(*e);
+    env.push_back(mark.data()), env.push_back(nullptr);
+    Vec<char*> args(main_argv, main_argv + main_argc);
+    args.push_back(nullptr);
+    posix_spawn_file_actions_t f;
+    posix_spawnattr_t at;
+    posix_spawn_file_actions_init(&f), posix_spawnattr_init(&at);
+    posix_spawn_file_actions_addopen(&f, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&f, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&f, 2, "/dev/null", O_WRONLY, 0);
+    // Without the files that are open here: whoever waits for the end of a pipe must not wait for the helper.
+#if defined(__APPLE__)
+    constexpr short only_these_files = 0x4000;  // POSIX_SPAWN_CLOEXEC_DEFAULT
+#else
+    constexpr short only_these_files = 0;
+#endif
+    posix_spawnattr_setflags(&at, short(POSIX_SPAWN_SETSID | only_these_files));
+    pid_t pid;
+    posix_spawn(&pid, self_exe(), &f, &at, args.data(), env.data());
+}
+
+}

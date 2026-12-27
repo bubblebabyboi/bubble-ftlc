@@ -41,6 +41,13 @@ ftlc run -O2 tests/small.cpp speed $before $after
 95% range is above 1.03. A number at the end sets how many rounds it does (15). Compare compilers that were built the
 same way.
 
+```sh
+ftlc run -O2 tests/small.cpp edits $after
+```
+
+`edits` tests [kept headers](command-line.md#kept-headers). It changes programs in ten ways and compiles each version
+with a helper and without: messages and status must be the same, and the programs must print the same.
+
 The small programs cannot show everything. Large functions, and groups of thousands of functions that call each other,
 only turn up in programs like SQLite. Before a pull request that changes how work is split over threads, also compare
 the output on the programs in [Benchmarks](benchmarks.md).
@@ -48,7 +55,7 @@ the output on the programs in [Benchmarks](benchmarks.md).
 ## Pull requests
 
 Changes reach `master` through a pull request. The [`tests`](../.github/workflows/tests.yml) workflow builds the
-compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two. Merge when it
+compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two, and `edits` on the new one. Merge when it
 passes. It runs once more on `master` after the merge.
 
 A change that is meant to alter the output, such as an update from upstream, needs the label `changes-output`. The

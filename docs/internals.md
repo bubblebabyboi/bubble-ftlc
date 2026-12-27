@@ -42,6 +42,25 @@ code is what the compiler would have generated, and it is used. If not, the func
 `FTLC_RTMEMO_VERIFY=1` generates the code anyway and stops if it differs from the stored code. Use it after changing
 the optimizer or the code generator.
 
+## Kept headers
+
+A helper (`src/driver/keep_headers.cpp`) compiles a file with everything after its last `#include` skipped, and stops
+when the parser gets there. It then reads ahead: first the function bodies the headers need, which are otherwise read
+at the end of the file. After that a copy of the process compiles the file as it is now and reports which functions of
+the headers and the library it used, and the helper reads those too.
+
+Then it calls `fork()`. The new process has all of that in memory, and waits for the next version of the file. When it
+comes, the process lexes the new text, puts it in the place of the skipped part and compiles on as usual, while the
+helper makes the next copy. `src/front/header_pause.h` describes the part inside the compiler.
+
+What keeps it correct:
+
+- Before each use, the helper checks every file the headers came from, and every place where a header was looked for.
+- The library parts chosen for the new text must be the same as for the old one. This is checked while the new process
+  compiles, and it writes nothing before the answer is there.
+- Reading ahead must not add anything that runs when the program starts.
+- Whatever else could make a difference calls `give_up()`, and the file is compiled in the ordinary way.
+
 ## Memory
 
 The compiler takes memory in 2 MB chunks and rarely gives any back before it exits. On macOS the first touch of each
@@ -51,5 +70,6 @@ The compiler takes memory in 2 MB chunks and rarely gives any back before it exi
 ## The rule for changes
 
 A change that makes the compiler faster must not change what it writes. Every one in this fork was checked by
-comparing whole programs byte for byte. When you compare two compilers, give the outputs the same file name in two
+comparing whole programs byte for byte. The one exception is [kept headers](#kept-headers), where functions and data can
+be in another order. When you compare two compilers, give the outputs the same file name in two
 directories: macOS puts the name in the program's signature.

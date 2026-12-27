@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #pragma once
+#include "front/header_pause.h"
 #include "front/preprocess.cpp"
 
 namespace Ftl {
@@ -105,6 +106,9 @@ static bool plain_int_literal(StringView sp, Token& t) {
     t.suffix = suffix;
     return true;
 }
+
+// A pragma the last finish_tokens() left in force.
+static bool pragma_open = false;
 
 static void finish_tokens(Vec<Token>& toks, LexResult& out, usize base, bool check_bad) {
     static const u32 sym_pragma = interner().intern("_Pragma");
@@ -361,6 +365,7 @@ static void finish_tokens(Vec<Token>& toks, LexResult& out, usize base, bool che
     }
     toks.resize(w);
     toks.insert(toks.end(), res.begin(), res.end());
+    pragma_open = pack || !pack_stack.empty() || !target_now.empty() || !target_stack.empty();
 }
 
 static Vec<const char*> chunk_starts(const char* b, const char* e, usize size, Vec<const char*>& lines) {
@@ -724,6 +729,92 @@ static bool splice_text(StringView src, String& out) {
     return true;
 }
 
+namespace {
+struct PausedLex {
+    Vec<Token> raw;
+    Vec<TokenBytes> store;
+    Unique<Preprocessor> pp;
+    LexOptions options;
+    // The tokens before the rest, when the end of the compile looks at those of the whole file.
+    Shared<Vec<Token>> whole;
+};
+
+// Where the skipped rest is among the tokens of a paused compile.
+void find_rest(HeaderPause& hp, TokenSpan in) {
+    const u32 begin = interner().intern("__ftl_rest_begin"), pad = interner().intern("__ftl_rest_pad"),
+              end = interner().intern("__ftl_rest_end");
+    usize k = 0;
+    const usize n = in.size();
+    auto is = [&](u32 sym) { return in[k].kind == Tok::Ident && in[k].sym == sym; };
+    while (k < n && !is(begin)) ++k;
+    if (k == n) return;
+    hp.line = in[k].line - 1;
+    hp.tokens_before = k - 3;
+    for (++k; k < n && !is(pad); ++k)
+        if (in[k].kind == Tok::Ident)
+            hp.rest_throws |= in[k].sym == S_throw || in[k].sym == S_try || exc_library_word(in[k].sym);
+    if (++k >= n) return;
+    hp.raw_strings = {in[k].str, 0};
+    for (; k < n && in[k].kind == Tok::StrLit; ++k)
+        if (in[k].str != hp.raw_strings.at + hp.raw_strings.n++) return;
+    if (k == n || !is(end)) return;
+    hp.last_line = in[k].line - 1;
+    hp.usable = true;
+}
+
+HeaderPause::Slots leave_strings(LexResult& lx) {
+    HeaderPause::Slots s{lx.strings.size(), header_pause_strings};
+    lx.strings.resize(s.at + s.n);
+    return s;
+}
+
+// Move the strings from `from` on into the slots, for the tokens too.
+void fill_slots(LexResult& lx, HeaderPause::Slots s, usize from, Vec<Token>& toks) {
+    const usize n = lx.strings.size() - from;
+    if (n > s.n) give_up();
+    for (usize k = 0; k < n; ++k) lx.strings[s.at + k] = std::move(lx.strings[from + k]);
+    lx.strings.resize(from);
+    const u32 by = u32(from - s.at);
+    for (Token& t : toks) {
+        if ((t.kind == Tok::StrLit || t.kind == Tok::PPNumber || t.kind == Tok::EmbedLit) && t.str >= from) t.str -= by;
+        if (t.spelling > from) t.spelling -= by;
+    }
+}
+}
+
+void lex_rest(HeaderPause& hp, LexResult& lx, Vec<Token>& out) {
+    auto& p = *std::static_pointer_cast<PausedLex>(hp.state);
+    LexOptions now = exchange(lex_options, p.options);
+    const usize from = lx.strings.size(), includes = lx.includes.size(), uses = lx.plugin_uses.size(),
+                targets = lx.pragma_targets.size();
+    Vec<Token>& raw = p.raw;
+    raw.clear();
+    p.store.clear();
+    raw.reserve(hp.rest.size() / 4 + 16);
+    RawLexer rl(hp.rest, lx, raw);
+    rl.line = hp.line;
+    rl.run();
+    if (rl.needs_splice || lx.includes.size() != includes || lx.plugin_uses.size() != uses || rl.line > hp.last_line
+        || !library_covers(hp.library, raw.data(), raw.size(), from, lx))
+        give_up();
+    fill_slots(lx, hp.raw_strings, from, raw);
+    if (p.whole) {
+        p.whole->insert(p.whole->end(), raw.begin(), raw.end());
+        lx.user_raw = p.whole->data(), lx.user_raw_n = p.whole->size(), lx.user_raw_owner = p.whole;
+    }
+    Preprocessor& pp = *p.pp;
+    pp.in = TokenSpan(raw), pp.i = 0, pp.dst = &out;
+    out.reserve(raw.size() + raw.size() / 8 + 16);
+    pp.run();
+    if (!library_covers(hp.library, out.data(), out.size(), from, lx)) give_up();
+    fill_slots(lx, hp.macro_strings, from, out);
+    finish_tokens(out, lx, 0, true);
+    if (!library_covers(hp.library, out.data(), out.size(), from, lx)) give_up();
+    fill_slots(lx, hp.final_strings, from, out);
+    if (lx.pragma_targets.size() != targets) give_up();
+    lex_options = std::move(now);
+}
+
 void lex(StringView src, LexResult& out, bool lazy_bodies,
          void (*before_output)(void*, const Token*, usize, LexResult&), void* hook_arg) {
     bool keep_raw = src.data() == diag_source_all().data()
@@ -823,9 +914,13 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
             pf->tok_begin.push_back(u32(k - t + 1));
         }
     }
+    Unique<Preprocessor> kept;
+    HeaderPause* pause = before_output && !lazy_bodies ? header_pause : nullptr;
+    if (pause) find_rest(*pause, in);
     if (has_directives) {
         auto lexed_strings = u32(out.strings.size());
-        Preprocessor pp(in, out.tokens, out);
+        kept = std::make_unique<Preprocessor>(in, out.tokens, out);
+        Preprocessor& pp = *kept;
         if (lex_options.unit_langs && !lazy_bodies) pp.start_units(lex_options.unit_langs);
         pp.strict_directives = !lazy_bodies;
         if (lex_options.files && !lazy_bodies) pp.start_program_files(lex_options.files);
@@ -855,7 +950,18 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     if (out.providers && lex_options.cxx && (interner().find("__import") >= 0 || interner().find("__import_type") >= 0))
         out.providers(out.providers_arg, out, base);
     if (out.preprocessed && out.preprocessed(out.preprocessed_arg, out, base)) return;
+    if (pause) pause->macro_strings = leave_strings(out);
     finish_tokens(out.tokens, out, base, true);
+    if (pause) {
+        pause->final_strings = leave_strings(out);
+        pause->usable &= kept && !pragma_open && out.pragma_targets.empty() && out.plugin_uses.empty()
+                      && out.plugins_used.empty() && out.collect_uses.empty() && out.spliced.empty();
+        auto p = std::make_shared<PausedLex>();
+        if (keep_raw && pause->usable) p->whole = std::make_shared<Vec<Token>>(in.p, in.p + pause->tokens_before);
+        p->raw = std::move(raw), p->store = std::move(store), p->pp = std::move(kept), p->options = lex_options;
+        pause->state = std::move(p);
+        return;
+    }
     if (keep_raw) {
         out.user_raw = in.p, out.user_raw_n = in.size();
         if (store.empty()) out.user_raw_owner = std::make_shared<Vec<Token>>(std::move(raw));

@@ -216,6 +216,7 @@ bool Parser::std_alias(u32 alias, bool block) {
     if (!in_runtime()) std_prefix_state_ = 1;
     int d = 0;
     bool scoped = block || cur_ns_ != 0;
+    std_renamed_ |= !scoped && !in_runtime();
     for (usize i = pos_; i + 1 < toks_.size(); ++i) {
         Token& t = toks_[i];
         if (t.kind == Tok::Eof || (t.kind == Tok::Ident && t.sym == sym_tu_end_)) break;

@@ -14,6 +14,9 @@ namespace Ftl {
 
 void set_jobs(int n);
 int jobs();
+// One thread for now; and as many as asked for again.
+void use_one_job();
+void use_all_jobs();
 constexpr u64 work_ns = 40;
 constexpr usize small_loop_jobs = 8;
 constexpr u64 parallel_quantum = u64{4000000};

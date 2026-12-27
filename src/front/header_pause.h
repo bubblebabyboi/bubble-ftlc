@@ -1,0 +1,69 @@
+// MIT License, see LICENSE
+// Copyright (c) 2026 Rysana, Inc.
+
+// Stop a compile after the main file's #includes, and go on later with any text for the rest of the file:
+// src/driver/keep_headers.cpp.
+//
+// The paused compile reads the main file with its rest skipped:
+//
+//     #include "big.h"
+//     #if 0
+//     __ftl_rest_begin
+//     (the rest of the file as it was)
+//     __ftl_rest_pad
+//     ""                     many times: room for the lines and strings of another rest
+//     __ftl_rest_end
+//     #endif
+//
+// So whatever the compiler decides from the words of the whole file, it decides as for the whole file. The rest given
+// later takes the line numbers, the strings and the places in the token stream that it has in a compile without a pause.
+// Whatever could make a difference ends in give_up(): the caller then compiles in the ordinary way.
+//
+// Before it waits, the compiler reads the bodies of the functions that the headers use, which it otherwise does at the
+// end of the file, and of those that the main file uses as it is now. So the functions and the data of the program can
+// come in another order than in an ordinary compile.
+
+#pragma once
+
+#include "front/lexer.h"
+
+namespace Ftl {
+
+struct HeaderPause {
+    // Waits until there is a rest to compile. It returns in a new process, once for each rest.
+    void (*wait)(HeaderPause&) = nullptr;
+    // Starts a copy of the process that compiles the rest the file has now, and returns what it reports. In the copy,
+    // it returns with `report_to` set.
+    Vec<u64> (*rehearse)(HeaderPause&) = nullptr;
+    int report_to = -1;
+    void (*report)(HeaderPause&, const Vec<u64>&) = nullptr;
+    // Whether the library parts chosen from the words of the whole file are the same with this rest. This takes a while:
+    // the process that waits finds out while the new one compiles.
+    bool (*same_choice)(void* arg, StringView rest) = nullptr;
+    // Messages quote this rest from now on.
+    void (*show)(void* arg, StringView rest) = nullptr;
+    void *choice_arg = nullptr, *show_arg = nullptr;
+    void* library = nullptr;
+    StringView rest;
+    // Room for the tokens of a rest.
+    usize token_room = 0;
+
+    // What lex() leaves.
+    u32 line = 0, last_line = 0;
+    usize tokens_before = 0;
+    struct Slots {
+        usize at = 0, n = 0;
+    } raw_strings, macro_strings, final_strings;
+    bool rest_throws = false;
+    bool usable = false;
+    Shared<void> state;
+};
+inline HeaderPause* header_pause = nullptr;
+inline constexpr usize header_pause_strings = usize{1} << 14;
+
+[[noreturn]] void give_up();
+
+void lex_rest(HeaderPause& hp, LexResult& lx, Vec<Token>& out);
+bool library_covers(void* load, const Token* t, usize n, usize strings_from, LexResult& lx);
+
+}

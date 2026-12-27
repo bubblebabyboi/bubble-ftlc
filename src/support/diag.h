@@ -15,6 +15,8 @@ enum class ColorMode : u8 { Auto, Always, Never };
 void diag_set_color(ColorMode m);
 [[nodiscard]] bool diag_color();
 void diag_set_source(const char* text, usize len);
+// The same text with other lines in the place of some: src/driver/keep_headers.cpp.
+void diag_replace_source(const char* text, usize len);
 void diag_set_error_limit(int n);
 [[nodiscard]] bool diag_source_has(const char* text);
 bool diag_source_line(u32 line, StringView* out);
