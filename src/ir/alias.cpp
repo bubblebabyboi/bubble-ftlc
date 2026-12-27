@@ -376,23 +376,38 @@ bool is_atomic_access(AsmOp k) {
 }
 }
 
+// Each function is walked once. A parameter is captured there, or it is passed on, and then it is captured if one of the
+// functions that get it captures it.
 void compute_no_capture(Module& m) {
-    for (Function* f : m.funcs) f->no_capture.assign(f->params.size(), f->naked_asm ? 0 : 1);
+    struct Param {
+        u32 fn, at;
+    };
+    struct Passed {
+        u32 param;
+        Param to;
+    };
     struct Walk {
         Vec<u32> seen;
         u32 stamp = 0;
         Vec<Inst*> work;
+        UseLists users;
+        Vec<Passed> passed;
     };
-    Vec<UseLists> users_of(m.funcs.size());
-    auto captures = [](Function* f, const UseLists& users, Inst* arg, Walk& w) {
-        if (w.seen.size() < usize(f->next_id)) w.seen.resize(usize(f->next_id), 0);
+    const usize n = m.funcs.size();
+    number_functions(m);
+    Vec<u32> first_slot(n + 1, 0);
+    for (usize k = 0; k < n; ++k) {
+        Function& f = *m.funcs[k];
+        f.no_capture.assign(f.params.size(), f.naked_asm ? 0 : 1);
+        first_slot[k + 1] = first_slot[k] + u32(f.params.size());
+    }
+    auto captures = [&m](Inst* arg, Walk& w) {
         ++w.stamp;
         w.work.assign(1, arg);
         w.seen[arg->id] = w.stamp;
         while (!w.work.empty()) {
             Inst* v = take_back(w.work);
-            for (u32 n = users.start[v->id]; n < users.start[v->id + 1]; ++n) {
-                Inst* u = users.list[n];
+            for (Inst* u : w.users.of(v)) {
                 if (is_int_compare(u->op)) continue;
                 switch (u->op) {
                     case Op::Load:
@@ -405,12 +420,17 @@ void compute_no_capture(Module& m) {
                         for (usize k = 0; k < u->ops.size(); ++k)
                             if (u->ops[k] == v && k != 1) return true;
                         continue;
-                    case Op::Call:
-                        for (usize k = 0; k < u->ops.size(); ++k)
-                            if (u->ops[k] == v
-                                && !(u->callee && k < u->callee->no_capture.size() && u->callee->no_capture[k]))
-                                return true;
+                    case Op::Call: {
+                        const Function* g = u->callee;
+                        if (!g) return true;
+                        u32 fn = function_position(m, g);
+                        for (usize k = 0; k < u->ops.size(); ++k) {
+                            if (u->ops[k] != v) continue;
+                            if (k >= g->no_capture.size() || (fn == ~0u && !g->no_capture[k])) return true;
+                            if (fn != ~0u) w.passed.push_back({u32(arg->imm), {fn, u32(k)}});
+                        }
                         continue;
+                    }
                     case Op::Add:
                     case Op::Sub:
                     case Op::Phi:
@@ -427,49 +447,45 @@ void compute_no_capture(Module& m) {
         }
         return false;
     };
-    Vec<Vec<u32>> captured(m.funcs.size());
-    Vec<u8> recheck(m.funcs.size(), 1), changed_fn(m.funcs.size(), 0);
-    UnorderedMap<const Function*, u32> pos;
-    for (usize k = 0; k < m.funcs.size(); ++k) pos.emplace(m.funcs[k], u32(k));
-    Vec<Vec<u32>> callees(m.funcs.size()), callers(m.funcs.size());
+    Vec<Vec<u32>> captured(n);
+    Vec<Vec<Passed>> passed(n);
     u64 work = 0;
-    Vec<u32> order = largest_first(
-        m.funcs.size(), [&](usize k) { return function_size(*m.funcs[k]); }, work, true
-    );
-    for (bool first = true;; first = false) {
-        parallel_for(order, work * work_ns, [&](u32 k) {
-            Function& f = *m.funcs[k];
-            captured[k].clear();
-            if (first)
-                for (Inst* i : insts_of(f))
-                    if (i->op == Op::Call && i->callee)
-                        if (auto it = pos.find(i->callee); it != pos.end()) callees[k].push_back(it->second);
-            if (f.blocks.empty() || !recheck[k]) return;
-            Walk w;
-            for (Inst* i : f.blocks[0]->insts) {
-                if (i->op != Op::Arg || i->ty != Ty::I64) continue;
-                usize p = usize(i->imm);
-                if (p >= f.no_capture.size() || !f.no_capture[p]) continue;
-                if (users_of[k].empty()) users_of[k].build(f);
-                if (captures(&f, users_of[k], i, w)) captured[k].push_back(u32(p));
-            }
-        });
-        if (first)
-            for (usize k = 0; k < m.funcs.size(); ++k)
-                for (u32 g : callees[k]) callers[g].push_back(u32(k));
-        bool changed = false;
-        std::fill(changed_fn.begin(), changed_fn.end(), u8{0});
-        for (usize k = 0; k < m.funcs.size(); ++k)
-            for (u32 p : captured[k]) {
-                m.funcs[k]->no_capture[p] = 0;
-                changed_fn[k] = 1;
-                changed = true;
-            }
-        if (!changed) break;
-        std::fill(recheck.begin(), recheck.end(), u8{0});
-        for (usize k = 0; k < m.funcs.size(); ++k)
-            if (changed_fn[k])
-                for (u32 c : callers[k]) recheck[c] = 1;
+    Vec<u32> order = largest_first(n, [&](usize k) { return function_size(*m.funcs[k]); }, work, true);
+    parallel_for(order, work * work_ns, [&](u32 k) {
+        Function& f = *m.funcs[k];
+        if (f.blocks.empty()) return;
+        Walk w;
+        for (Inst* i : f.blocks[0]->insts) {
+            if (i->op != Op::Arg || i->ty != Ty::I64) continue;
+            usize p = usize(i->imm);
+            if (p >= f.no_capture.size() || !f.no_capture[p]) continue;
+            if (w.users.empty()) w.users.build(f), w.seen.assign(usize(f.next_id), 0);
+            usize had = w.passed.size();
+            if (captures(i, w)) captured[k].push_back(u32(p)), w.passed.resize(had);
+        }
+        passed[k] = std::move(w.passed);
+    });
+    // For each parameter the parameters that are passed to it: passers[start[slot]] to passers[start[slot + 1]].
+    auto slot = [&](Param p) { return first_slot[p.fn] + p.at; };
+    Vec<u32> start(first_slot[n] + 1, 0);
+    for (const Vec<Passed>& ps : passed)
+        for (const Passed& p : ps) ++start[slot(p.to)];
+    u32 total = 0;
+    for (u32& s : start) s = total += s;
+    Vec<Param> passers(total), work_list;
+    for (usize k = 0; k < n; ++k)
+        for (const Passed& p : passed[k]) passers[--start[slot(p.to)]] = {u32(k), p.param};
+    auto capture = [&](Param p) {
+        if (exchange(m.funcs[p.fn]->no_capture[p.at], u8{0})) work_list.push_back(p);
+    };
+    for (usize k = 0; k < n; ++k) {
+        for (u32 p : captured[k]) capture({u32(k), p});
+        if (m.funcs[k]->naked_asm)
+            for (u32 p = 0; p < m.funcs[k]->params.size(); ++p) work_list.push_back({u32(k), p});
+    }
+    while (!work_list.empty()) {
+        u32 s = slot(take_back(work_list));
+        for (u32 q = start[s]; q < start[s + 1]; ++q) capture(passers[q]);
     }
     compute_write_summaries(m);
 }

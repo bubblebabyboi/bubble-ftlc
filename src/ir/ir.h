@@ -468,6 +468,7 @@ struct Function {
     bool raises_isa = false;
     bool byte_loop = false;
     u32 inline_id = ~0u;
+    u32 list_pos = 0;
     bool o0_vector = false;
     bool calls_setjmp = false;
     bool never_entered = false;
@@ -805,6 +806,14 @@ struct Module {
     Vec<DebugType> debug_types;
     Vec<Pair<i32, i32>> debug_globals;
 };
+
+inline void number_functions(Module& m) {
+    for (usize k = 0; k < m.funcs.size(); ++k) m.funcs[k]->list_pos = u32(k);
+}
+// Its place in m.funcs, or ~0 when it is not there or has moved since number_functions().
+[[nodiscard]] inline u32 function_position(const Module& m, const Function* f) {
+    return f->list_pos < m.funcs.size() && m.funcs[f->list_pos] == f ? f->list_pos : ~0u;
+}
 
 i32 pool_constant(Module& m, const u8* bytes, u32 size);
 i32 pool_constant(const Module& m, Function& f, const u8* bytes, u32 size);
