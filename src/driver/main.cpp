@@ -3100,15 +3100,18 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     } line_marks_guard(&lx.line_marks);
     if (mixed && from_image) lex(src, lx, false, place_mixed_library, &mixed_lib);
     else lex(src, lx, false, from_image ? place_library_tokens : nullptr, &load);
+    usize pushed = 0;
+    auto note_files = [&] {
+        for (; (opt.deps || object) && pushed < plan.pushed.size(); ++pushed) {
+            const u32 f = plan.pushed[pushed];
+            deps.push_back(plan.paths[f]);
+            if (opt.user_deps && plan.system[f]) system_deps.insert(plan.paths[f]);
+        }
+    };
     if (lex_options.files) {
         lex_options.files = nullptr;
-        if (opt.deps || object) {
-            for (u32 f : plan.pushed) {
-                deps.push_back(plan.paths[f]);
-                if (opt.user_deps && plan.system[f]) system_deps.insert(plan.paths[f]);
-            }
-            deps.insert(deps.end(), embed_deps.begin(), embed_deps.end());
-        }
+        note_files();
+        if (opt.deps || object) deps.insert(deps.end(), embed_deps.begin(), embed_deps.end());
         diag_set_line_order(&plan.order);
     }
     auto write_deps = [&](String rule, Vec<String> includes, StringView named) {
@@ -3200,6 +3203,8 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         include_report(h_files, h_edges, user_map, cxx);
     }
     front_end_cache_group(false);
+    // The rest of a file whose headers were kept can include more.
+    if (resumed) note_files();
     auto t2 = stamp();
     Ftl::LoopStats l2 = loops();
     auto object_deps = [&] {

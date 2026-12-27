@@ -236,8 +236,41 @@ static int edits(const std::string& ftlc) {
         {"one twice", "#define BY 16\n" + late + table + "int more[] = {\n#include \"table.h\"\n};\n" + cases + show},
         {"one twice again", "#define BY 17\n" + late + table + "int more[] = {\n#include \"table.h\"\n0};\n" + cases + show},
     };
+    std::ofstream(parts / "quiet.h") << "#define QUIET _Pragma(\"GCC diagnostic push\") _Pragma(\"GCC diagnostic ignored \\\"-Wunused-variable\\\"\")\n"
+                                        "#define LOUD _Pragma(\"GCC diagnostic pop\")\n";
+    // Pragmas go by the place of a token among all others: here the header has as many as come before a pragma below.
+    std::string many;
+    for (int k = 0; k < 1000; ++k) many += "enum { E" + std::to_string(k) + " = " + std::to_string(k) + " };\n";
+    std::ofstream(parts / "quiet2.h") << many << "QUIET\nstatic inline int in_header(void) { int hidden = 1; return 2; }\nLOUD\n";
+    for (const char* f : {"pragmas.c", "pragmas.cpp"}) std::ofstream(parts / f) << "#include <stdio.h>\n#include \"quiet.h\"\n#include \"quiet2.h\"\n";
+    const std::string unused = "(void) { int x = 1; return 2; }\n", ignore = "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n",
+                      sizes = "struct P { char c; int i; };\n#pragma pack(pop)\nstruct Q { char c; int i; };\nint main(void) { return printf(\"%d %d %d\\n\", (int)sizeof(struct P), (int)sizeof(struct Q), in_header()) < 0; }\n";
+    std::string long_text;
+    for (int k = 0; k < 1000; ++k) long_text += "enum { L" + std::to_string(k) + " = " + std::to_string(k) + " };\n";
+    static const Changes in_pragmas = {
+        {"a pack", "#pragma pack(push, 1)\n" + sizes},
+        {"another pack", "#pragma  pack (push, 2)\nint f" + unused + sizes},
+        {"a warning left out", "#pragma pack(push, 1)\n#pragma GCC diagnostic push\n" + ignore + "int f" + unused + "#pragma GCC diagnostic pop\nint g" + unused + sizes},
+        {"from a macro of a header", "#pragma pack(push, 1)\nint e" + unused + "QUIET\nint f" + unused + "LOUD\nint g" + unused + sizes},
+        {"left out to the end", "#pragma pack(push, 1)\nint e" + unused + ignore + "int f" + unused + "int g" + unused + sizes},
+        {"an error instead", "#pragma pack(push, 1)\n#pragma GCC diagnostic error \"-Wunused-variable\"\nint f" + unused + sizes},
+        {"in other files", "#pragma pack(push, 4)\n#pragma GCC visibility push(default)\nint f" + unused + "#pragma GCC visibility pop\n#pragma warning (disable : 4001)\n" + sizes},
+        {"a loop", "#pragma pack(push, 1)\nint f(int* a, int n) { int s = 0;\n#pragma GCC unroll 4\n  for (int i = 0; i < n; i++) s += a[i]; return s; }\n" + sizes},
+        {"a message", "#pragma pack(push, 1)\n#pragma message(\"said\")\n" + sizes},
+        {"in a comment", "#pragma pack(push, 1)\n/* #pragma message(\"said\") */ // a pragma\n" + sizes},
+        {"in the middle of a line", "#pragma pack(push, 1)\n/* one\n*/ #pragma GCC diagnostic ignored \"-Wunused-variable\"\nint f" + unused + sizes},
+        {"on two lines", "#pragma pack(push, 1)\n#pragma GCC diagnostic \\\n ignored \"-Wunused-variable\"\nint f" + unused + sizes},
+        {"after many lines", "#pragma pack(push, 1)\n" + long_text + "int e" + unused + ignore + "int f" + unused + sizes},
+        {"after many lines again", "#pragma pack(push, 1)\n" + long_text + "int e" + unused + "int h" + unused + ignore + "int f" + unused + sizes},
+        {"none", "int f" + unused + "struct P { char c; };\nstruct Q { int i; };\nint main(void) { return printf(\"%d\\n\", (int)sizeof(struct P)) < 0; }\n"},
+    };
     for (const char* o : {"-O0", "-O3"})
-        for (const char* f : {"late.c", "late.cpp"}) jobs.push_back({f, (parts / f).string(), {o, "-Wall", "-I", parts.string()}, false, &in_late});
+        for (const char* f : {"pragmas.c", "pragmas.cpp"}) jobs.push_back({f, (parts / f).string(), {o, "-Wall", "-I", parts.string()}, false, &in_pragmas});
+    for (const char* o : {"-O0", "-O3"})
+        for (const char* f : {"late.c", "late.cpp"}) {
+            jobs.push_back({f, (parts / f).string(), {o, "-Wall", "-I", parts.string()}, false, &in_late});
+            jobs.push_back({f + std::string(" -c"), (parts / f).string(), {o, "-c", "-MD", "-I", parts.string()}, true, &in_late});
+        }
     std::ofstream(parts / "parts.h") <<
         "#include <stdio.h>\n#include <string.h>\n#ifdef __cplusplus\n#include <string>\n#include <vector>\nextern \"C\" {\n#endif\n"
         "int far_a(int); int far_b(int); int far_c(int);\n"
@@ -298,6 +331,7 @@ static int edits(const std::string& ftlc) {
     };
     constexpr std::string_view note = "ftlc: kept headers: ";
     std::atomic<size_t> next = 0;
+    std::map<std::string, std::pair<int, int>> by_name;
     int wrong = 0, used = 0, total = 0, others_used = 0, others = 0, on_save = 0, after_header = 0, header_changes = 0;
     std::mutex mu;
     auto worker = [&] {
@@ -346,6 +380,7 @@ static int edits(const std::string& ftlc) {
                 {
                     std::lock_guard lock(mu);
                     wrong += !good, on_save += saved;
+                    by_name[j.name].first += n > 0 && by_helper, by_name[j.name].second += n > 0;
                     // Versions that use other functions can need an ordinary compile now and then.
                     if (j.header) header_changes += n > 0, after_header += n > 0 && by_helper;
                     else if (!j.changes) total += n > 0, used += n > 0 && by_helper;
@@ -367,6 +402,8 @@ static int edits(const std::string& ftlc) {
         std::vector<std::jthread> pool;
         for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;) pool.emplace_back(worker);
     }
+    for (const auto& [name, n] : by_name) std::print("{} {}/{}, ", name, n.first, n.second);
+    std::println("by a helper");
     std::println("{} changed programs, {} compiled from kept headers, {} of them since they were saved, {} wrong", total + others,
                  used + others_used, on_save, wrong);
     std::println("{} changes to a header, {} of them read before the compile", header_changes, after_header);

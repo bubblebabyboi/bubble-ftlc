@@ -83,7 +83,8 @@ bool names_directive(StringView s, usize at) {
     if (at && ident(s[at - 1])) return true;
     usize k = at;
     while (k && (s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
-    if (!k || s[k - 1] == '#' || s[k - 1] == ':' || s[k - 1] == '/' || s[k - 1] == '=' || s[k - 1] == '\\') return true;
+    if (!k || s[k - 1] == '#' || s[k - 1] == ':' || s[k - 1] == '=' || s[k - 1] == '\\') return true;
+    if (s[k - 1] == '/') return k > 1 && s[k - 2] == '*';
     if (s[k - 1] != '\n' && s[k - 1] != '\r') return false;
     while (k && (s[k - 1] == '\n' || s[k - 1] == '\r')) --k;
     return k && s[k - 1] == '\\';
@@ -95,25 +96,56 @@ bool has_directive(StringView s, StringView name) {
     return false;
 }
 
+enum class Line : u8 { Other, Directive, Unclear };
+
+// Whether the word at this place names the directive of its line: # comes first, and no line or comment goes on before it.
+Line directive_line(StringView s, usize at) {
+    auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    if (!names_directive(s, at)) return Line::Other;
+    if (at && ident(s[at - 1])) return Line::Unclear;
+    while (at && blank(s[at - 1])) --at;
+    if (!at || s[at - 1] != '#') return Line::Unclear;
+    for (--at; at && blank(s[at - 1]); --at) {}
+    if (!at) return Line::Directive;
+    if (s[at - 1] == '/') return Line::Unclear;
+    if (s[at - 1] != '\n') return Line::Other;
+    if (at > 1 && s[at - 2] == '\r') --at;
+    return at > 1 && s[at - 2] == '\\' ? Line::Unclear : Line::Directive;
+}
+
 // The #includes in the rest of a file, in order. False when one of them is not a plain line with a name.
 bool find_late_includes(StringView s, String& found) {
     constexpr StringView word = "include";
-    auto blank = [](char c) { return c == ' ' || c == '\t'; };
     for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
-        if (!names_directive(s, at)) continue;
-        usize k = at, q = at + word.size();
-        if (at && ident(s[at - 1])) return false;
-        while (k && blank(s[k - 1])) --k;
-        if (!k || s[k - 1] != '#') return false;
-        for (--k; k && blank(s[k - 1]); --k) {}
-        // In the middle of a line, such as "#include" in a comment, unless a comment ends or a line goes on.
-        if (k && s[k - 1] != '\n' && s[k - 1] != '/') continue;
-        if (k && (s[k - 1] == '/' || (k > 1 && s[k - 2] == '\\') || (k > 2 && s[k - 2] == '\r' && s[k - 3] == '\\'))) return false;
-        while (q < s.size() && blank(s[q])) ++q;
-        if (q == s.size() || (s[q] != '"' && s[q] != '<')) return false;
+        const Line l = directive_line(s, at);
+        if (l == Line::Unclear) return false;
+        if (l == Line::Other) continue;
+        const usize q = s.find_first_not_of(" \t", at + word.size());
+        if (q == StringView::npos || (s[q] != '"' && s[q] != '<')) return false;
         const usize e = s.find(s[q] == '<' ? '>' : '"', q + 1);
         if (e == StringView::npos || s.find('\n', q) < e) return false;
         found += s.substr(q, e + 1 - q), found += '\n';
+    }
+    return true;
+}
+
+// Whether the rest of a file has only pragmas that do nothing but to the tokens after them.
+bool plain_pragmas(StringView s) {
+    constexpr StringView word = "pragma";
+    for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
+        const Line l = directive_line(s, at);
+        if (l == Line::Unclear) return false;
+        if (l == Line::Other) continue;
+        const StringView line = s.substr(at + word.size(), s.find('\n', at) - at - word.size());
+        if (line.contains('\\') || line.contains("/*")) return false;
+        String text;
+        for (char c : line)
+            if (c != ' ' && c != '\t') text += c;
+            else if (!text.empty() && text.back() != ' ') text += ' ';
+        if (std::ranges::none_of(std::initializer_list<StringView>{"GCC diagnostic ", "clang diagnostic ", "GCC visibility ", "GCC unroll ",
+                                                                  "pack(", "pack (", "warning(", "warning (", "region", "endregion", "mark"},
+                                 [&](StringView known) { return text.starts_with(known); }))
+            return false;
     }
     return true;
 }
@@ -167,7 +199,7 @@ usize header_part(StringView s, String* late = nullptr) {
     if (!end || at >= n) return 0;
     StringView rest = s.substr(end);
     String found;
-    if (!find_late_includes(rest, found) || has_directive(rest, "pragma") || has_directive(rest, "embed")) return 0;
+    if (!find_late_includes(rest, found) || !plain_pragmas(rest) || has_directive(rest, "embed")) return 0;
     for (StringView w : {"__import", "__load", "__collect", "co_await", "co_yield", "co_return", "contract_assert",
                          "_Pragma", "__ftl_rest_", "__COUNTER__"})
         if (rest.find(w) != StringView::npos) return 0;

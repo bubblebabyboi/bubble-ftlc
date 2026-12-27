@@ -828,6 +828,8 @@ void lex_rest(HeaderPause& hp, LexResult& lx, Vec<Token>& out) {
     Vec<Token>& raw = p.rest;
     raw.reserve(hp.rest.size() / 4 + 16);
     hp.in_rest = true;
+    // The tokens are counted from the start of the rest: all files before it were read before that.
+    if (lex_options.files) std::ranges::fill(lex_options.files->out_at, 0u);
     RawLexer rl(hp.rest, lx, raw);
     rl.line = hp.line;
     rl.run();
