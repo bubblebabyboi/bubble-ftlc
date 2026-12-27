@@ -2,6 +2,7 @@
 //   ftlc run -O2 tests/small.cpp same REF NEW [changes]    both write the same bytes, and the programs NEW makes work
 //   ftlc run -O2 tests/small.cpp speed REF NEW [rounds]    how long NEW takes next to REF; fails when it is clearly slower
 //   ftlc run -O2 tests/small.cpp edits NEW                 with --keep-headers, a changed program compiles as without it
+//   ftlc run -O2 tests/small.cpp meanings NEW              the same where the file changes what its headers do
 //   ftlc run -O2 tests/small.cpp links NEW                 the same for a link of several .o files, one of them changed
 //   ftlc run -O2 tests/small.cpp sources NEW               the same for several source files in one command
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
@@ -336,7 +337,7 @@ static int edits(const std::string& ftlc) {
     constexpr std::string_view note = "ftlc: kept headers: ";
     std::atomic<size_t> next = 0;
     std::map<std::string, std::pair<int, int>> by_name;
-    int wrong = 0, used = 0, total = 0, others_used = 0, others = 0, on_save = 0, after_header = 0, header_changes = 0;
+    int wrong = 0, used = 0, total = 0, others_used = 0, others = 0, on_save = 0, errors = 0, after_header = 0, header_changes = 0;
     std::mutex mu;
     auto worker = [&] {
         for (size_t k; (k = next++) < jobs.size();) {
@@ -371,11 +372,13 @@ static int edits(const std::string& ftlc) {
                         printed[with] = std::to_string(p.status) + '\n' + sorted_lines(contents(dir / "printed"));
                     }
                 }
-                bool by_helper = false, saved = false;
+                bool by_helper = false, saved = false, told = false;
                 if (size_t at = said[1].find(note); at != std::string::npos) {
                     size_t end = said[1].find('\n', at);
                     const std::string how = said[1].substr(at + note.size(), end - at - note.size());
                     by_helper = how.starts_with("used"), saved = how != "used" && by_helper;
+                    // With an error the ordinary compile has the last word, and the helper stays.
+                    told = how.starts_with("not used");
                     said[1].erase(at, end + 1 - at);
                 }
                 // Without a helper, an open comment is reported at the header that comes after it.
@@ -383,7 +386,8 @@ static int edits(const std::string& ftlc) {
                     && printed[0] == printed[1];
                 {
                     std::lock_guard lock(mu);
-                    wrong += !good, on_save += saved;
+                    wrong += !good, on_save += saved, errors += told && !good ? 0 : told;
+                    by_helper |= told;
                     by_name[j.name].first += n > 0 && by_helper, by_name[j.name].second += n > 0;
                     // Versions that use other functions can need an ordinary compile now and then.
                     if (j.header) header_changes += n > 0, after_header += n > 0 && by_helper;
@@ -430,27 +434,168 @@ static int edits(const std::string& ftlc) {
         helpers("after the first compile", 0, true);
         helpers("built again without a change", 0, false);
         helpers("edited", 1, true);
+        // One helper in two seconds: after a change to many files only the first one that is compiled gets one.
+        std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+        {
+            std::vector<std::jthread> pool;
+            for (int k = 0; k < 6; ++k)
+                pool.emplace_back([&, k] {
+                    const std::string one = (dir / ("many" + std::to_string(k) + ".cpp")).string();
+                    std::ofstream(one + ".o") << "old";
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    std::ofstream(one) << app;
+                    run({"/usr/bin/env", "-u", "CI", "-u", "FTLC_NOCACHE", "-u", "SOURCE_DATE_EPOCH", "FTLC_CACHE_DIR=" + cache, ftlc, "-O0", "-w", "-c", one, "-o", one + ".o", "-I",
+                         fs::absolute("tests/programs/json").string()});
+                });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        size_t many = 0;
+        for (const auto& e : fs::directory_iterator(dir / "c" / "headers")) many += e.is_socket();
+        if (many != 2) ++wrong, std::println("FAIL helpers after six changed files: {} instead of 2", many);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
         bool built = true;
         for (int k = 0; k < 4; ++k)
             built &= run({"/usr/bin/env", "-u", "CI", "-u", "FTLC_NOCACHE", "-u", "SOURCE_DATE_EPOCH", "FTLC_CACHE_DIR=" + cache, ftlc, "-O0", "-w", file, "-I",
                  fs::absolute("tests/programs/json").string(), "-DAPP_NUMBER=" + std::to_string(k), "-o", (dir / ("app" + std::to_string(k))).string()}).ok();
         size_t n = 0;
         // Some more time after the first one is there, for others that should not come.
-        for (int wait = 0, more = 0; wait < 100 && more < 10; ++wait, more += n > 1) {
+        for (int wait = 0, more = 0; wait < 100 && more < 10; ++wait, more += n > 2) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50)), n = 0;
             for (const auto& e : fs::directory_iterator(dir / "c" / "headers")) n += e.is_socket();
         }
-        // One is from before. On a busy machine these take longer than two seconds, and a second one gets a helper.
-        if (!built || n < 2 || n > 3) ++wrong, std::println("FAIL helpers after four programs: {} instead of 2{}", n, built ? "" : ", and one does not compile");
+        // Two are from before. On a busy machine these take longer than two seconds, and a second one gets a helper.
+        if (!built || n < 3 || n > 4) ++wrong, std::println("FAIL helpers after four programs: {} instead of 3{}", n, built ? "" : ", and one does not compile");
         fs::remove_all(dir / "c");
     }
 #endif
     for (const auto& [name, n] : by_name) std::print("{} {}/{}, ", name, n.first, n.second);
     std::println("by a helper");
-    std::println("{} changed programs, {} compiled from kept headers, {} of them since they were saved, {} wrong", total + others,
-                 used + others_used, on_save, wrong);
+    std::println("{} changed programs, {} compiled from kept headers, {} of them since they were saved, and {} more with an error; {} wrong", total + others,
+                 used + others_used - errors, on_save, errors, wrong);
     std::println("{} changes to a header, {} of them read before the compile", header_changes, after_header);
     return wrong || used * 10 < total * 8 || others_used * 2 < others;
+}
+
+// Programs where the main file changes what the functions of a header do: an ordinary compile reads those at the end of the
+// file, and a helper reads some of them before it has the file.
+static int meanings(const std::string& ftlc) {
+    struct Case {
+        std::string name, header, main;
+        const char* file = "m.cpp";
+    };
+    const std::string io = "#include <stdio.h>\n#include \"h.h\"\n";
+    const std::string p = "struct P { int x; };\n", list = p + "template <class T> struct List { T v; void show() { print(v); } };\nstruct Scene { List<P> items; };\n";
+    const std::string show = "int main() { Scene s{{{3}}}; s.items.show(); }\n";
+    const std::string trait = "#include <stdio.h>\n" + p + "template <class T> struct Name { static const char* get() { return \"any\"; } };\ntemplate <class T> constexpr int number = 1;\n"
+                              "template <class T> struct List { T v; void show() { printf(\"%s %d\\n\", Name<T>::get(), number<T>); } };\nstruct Scene { List<P> items; List<P*> more; };\n";
+    const std::string owner = "#include <memory>\nstruct W { struct Impl; std::unique_ptr<Impl> p; W(); ~W(); };\n";
+    const std::vector<Case> cases = {
+        {"operator new", "inline int* make() { return new int(5); }\ninline void drop(int* p) { delete p; }\n",
+         "#include <stdlib.h>\n" + io + "static int live;\n@void* operator new(size_t n) { ++live; return malloc(n); }\n@void operator delete(void* p) noexcept { --live; free(p); }\n"
+         "@void operator delete(void* p, size_t) noexcept { --live; free(p); }\nint main() { int* p = make(); int a = live; drop(p); printf(\"%d %d\\n\", a, live); }\n"},
+        {"operator new for a vector", "#include <vector>\ninline int sum() { std::vector<int> v(9, 2); int s = 0; for (int x : v) s += x; return s; }\n",
+         "#include <stdlib.h>\n" + io + "static int calls;\n@void* operator new(size_t n) { ++calls; return malloc(n); }\n@void operator delete(void* p) noexcept { free(p); }\nint main() { int s = sum(); printf(\"%d %d\\n\", s, calls); }\n"},
+        {"a hidden class", owner, io + "struct W::Impl { ~Impl() { puts(\"destroyed\"); } };\nW::W() : p(new Impl) {}\nW::~W() {}\nint main() { W w; }\n"},
+        {"a hidden class with a plain pointer", "struct N;\nstruct Q { N* n; ~Q(); };\ntemplate <class T> void drop(T* t) { delete t; }\nstruct R { Q* q; N* n; void end() { drop(n); } };\n",
+         io + "struct N { ~N() { puts(\"destroyed\"); } };\nQ::~Q() {}\nint main() { R r{nullptr, new N}; r.end(); }\n"},
+        {"a base class that comes later", "struct Base { int b = 1; };\nstruct Shape;\ntemplate <class T> int kind(T*) { return __is_base_of(Base, T); }\ntemplate <class T> int whole(T* t) { return requires { sizeof(*t); }; }\n"
+                                          "inline int ask(Shape* s) { return whole(s); }\n",
+         io + "struct Shape : Base {};\nint main() { Shape s; printf(\"%d %d\\n\", kind(&s), ask(&s)); }\n"},
+        {"an overload", "#include <stdio.h>\ninline void print(...) { puts(\"any\"); }\n" + list, io + "@void print(P p) { printf(\"P %d\\n\", p.x); }\n" + show},
+        {"an overload in a namespace", "#include <stdio.h>\nnamespace n { struct P { int x; }; inline void print(...) { puts(\"any\"); } }\ntemplate <class T> struct List { T v; void show() { print(v); } };\nstruct Scene { List<n::P> items; };\n",
+         io + "@namespace n { void print(P p) { printf(\"P %d\\n\", p.x); } }\n" + show},
+        {"an overload by a using-declaration", "#include <stdio.h>\nnamespace n { struct P { int x; }; inline void print(...) { puts(\"any\"); } }\nnamespace o { inline void print(n::P p) { printf(\"o %d\\n\", p.x); } }\n"
+                                               "template <class T> struct List { T v; void show() { print(v); } };\nstruct Scene { List<n::P> items; };\n",
+         io + "@namespace n { using o::print; }\n" + show},
+        {"an overload that is a template", "#include <stdio.h>\ninline void print(...) { puts(\"any\"); }\n" + list, io + "@template <class T> void print(T p) { printf(\"T %d\\n\", p.x); }\n" + show},
+        {"an operator", "#include <map>\nstruct P { int x; operator int() const { return x; } };\nstruct S { std::map<P, int> m; };\n",
+         io + "@bool operator<(P a, P b) { return a.x > b.x; }\nint main() { S s; s.m[P{1}] = 1; s.m[P{2}] = 2; for (auto& [k, v] : s.m) printf(\"%d \", k.x); puts(\"\"); }\n"},
+        {"an operator of an enum", "enum E { A, B, C };\ntemplate <class T> struct Next { T v; int go() { return int(v + v); } };\ninline int two(E e) { return Next<E>{e}.go(); }\ninline int plus(int x) { return int(A + B) + x; }\n",
+         io + "@E operator+(E, E) { return A; }\nint main() { printf(\"%d %d\\n\", two(B), Next<E>{C}.go()); }\n"},
+        {"a constraint", "#include <stdio.h>\n" + p + "template <class T> concept Shown = requires(T t) { print(t); };\ntemplate <class T> struct List { T v; void show() { if constexpr (Shown<T>) print(v); else puts(\"not shown\"); } };\nstruct Scene { List<P> items; };\n",
+         io + "@void print(P p) { printf(\"P %d\\n\", p.x); }\n" + show},
+        {"a specialization", trait, io + "@template <> struct Name<P> { static const char* get() { return \"P\"; } };\n" + show},
+        {"a partial specialization", trait, io + "@template <class T> struct Name<T*> { static const char* get() { return \"pointer\"; } };\nint main() { Scene s{}; s.more.show(); s.items.show(); }\n"},
+        {"a variable template", trait, io + "@template <> constexpr int number<P> = 7;\n" + show},
+        {"a partial variable template", trait, io + "@template <class T> constexpr int number<T*> = 8;\nint main() { Scene s{}; s.more.show(); }\n"},
+        {"a hash", "#include <unordered_map>\nstruct P { int x; bool operator==(const P&) const = default; };\nstruct S;\ntemplate <class K> struct Table { std::unordered_map<int, K> m; };\nusing Mine = Table<P>;\n",
+         io + "template <> struct std::hash<P> { size_t operator()(P p) const { puts(\"hash\"); return size_t(p.x); } };\nint main() { std::unordered_map<P, int> m; m[P{3}] = 4; Mine t; t.m[1] = {5}; printf(\"%d %d\\n\", m[P{3}], t.m[1].x); }\n"},
+        {"a member that is specialized", p + "template <class T> struct B { T t; void show(); };\ntemplate <class T> void B<T>::show() { t.x = 9; }\nstruct S { B<P> b; };\n",
+         io + "@template <> void B<P>::show() { t.x = 1; }\nint main() { S s; s.b.show(); printf(\"%d\\n\", s.b.t.x); }\n"},
+        {"an instantiation by name", "template <class T> struct B { T t{}; int go() { return sizeof(T); } };\ntemplate <class T> int size(T) { return sizeof(T); }\n",
+         io + "template struct B<short>;\ntemplate int size<char>(char);\nextern template struct B<int>;\ntemplate struct B<int>;\nint main() { printf(\"%d %d\\n\", B<int>().go(), size('a')); }\n"},
+        {"a deduction guide", "template <class T> struct Box { T v; Box(T x) : v(x) {} };\ntemplate <class T> int size(T x) { return sizeof(Box(x).v); }\ninline int one() { return size('a'); }\n",
+         io + "@Box(char) -> Box<long>;\nint main() { printf(\"%d\\n\", one()); }\n"},
+        {"a default argument", "int f(int a, int b);\ninline int f(long) { return 1; }\ntemplate <class T> int call(T x) { return f(x); }\ninline int one() { return call(1L); }\n", io + "@int f(int a, int b = 4);\nint f(int a, int b) { return a + b; }\nint main() { printf(\"%d %d\\n\", one(), f(2, 3)); }\n"},
+        {"a function of the library", "#include <string.h>\n#include <stdlib.h>\ninline int length(const char* s) { char* c = strdup(s); int n = int(strlen(c)); free(c); return n; }\n",
+         io + "@extern \"C\" size_t strlen(const char* s) { size_t n = 0; while (s[n]) ++n; return n + 100; }\nint main() { printf(\"%d\\n\", length(\"abc\")); }\n"},
+        {"a file that includes itself", "",
+         "#include <stdio.h>\n#ifndef IN\n#define IN 1\n#include \"m.c\"\n#undef IN\n#define IN 2\n#endif\n#if IN == 1\nstatic int inner(void) { return 1; }\n#else\nint main(void) { printf(\"%d\\n\", inner()); }\n#endif\n", "m.c"},
+        {"a header that includes the main file", "#ifndef H\n#define H\n#define PART\n#include \"m.c\"\n#undef PART\n#endif\n",
+         "#include <stdio.h>\n#include \"h.h\"\n#ifdef PART\nstatic int part(void) { return 2; }\n#else\nint main(void) { printf(\"%d\\n\", part()); }\n#endif\n", "m.c"},
+        {"nothing", "#include <vector>\n" + p + "template <class T> int size(const std::vector<T>& v) { return int(v.size()); }\ninline int two() { return size(std::vector<P>(2)); }\n",
+         io + "void print(P) {}\nstruct Q { P p; };\ntemplate <class T> int size(T) { return 0; }\nint main() { printf(\"%d\\n\", two()); }\n"},
+    };
+    std::atomic<size_t> next = 0;
+    int wrong = 0, used = 0, total = 0;
+    std::mutex mu;
+    auto worker = [&] {
+        for (size_t k; (k = next++) < cases.size() * 2;) {
+            const Case& c = cases[k / 2];
+            const char* level = k % 2 ? "-O3" : "-O0";
+            // A line with @ is not in the first two versions, or not in the third: a helper has read ahead without it, or with it.
+            const bool grows = (k / 2 + k) % 2;
+            std::string without, whole = c.main;
+            for (size_t at = 0, end; at < c.main.size(); at = end) {
+                end = std::min(c.main.find('\n', at), c.main.size() - 1) + 1;
+                if (c.main[at] != '@') without += c.main.substr(at, end - at);
+            }
+            std::erase(whole, '@');
+            const fs::path dir = fs::absolute(work / "meanings" / std::to_string(k));
+            fs::remove_all(dir), fs::create_directories(dir);
+            const std::string cache = "FTLC_CACHE_DIR=" + (work / "meanings" / std::to_string(k) / "c").string(), file = (dir / c.file).string();
+            std::ofstream(dir / "h.h") << c.header;
+            std::string hows;
+            for (int n = 0; n < 5; ++n) {
+                std::ofstream(file) << ((grows ? n < 2 : n == 2) ? without : whole) << "int added" << n << ";\n";
+                // Every second change is asked for when it is saved and compiled.
+                if (n % 2) std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                std::string text[2];
+                for (int with : {1, 0}) {
+                    const std::string out = (dir / "program").string(), errors = (dir / "said").string();
+                    fs::remove(out);
+                    const Result r = run({"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc, level, "-w", file, "-o", out}, "", "", errors);
+                    std::string said = contents(errors);
+                    if (size_t at = said.find("ftlc: kept headers: "); at != std::string::npos) {
+                        const size_t end = said.find('\n', at);
+                        if (n) hows += " [" + said.substr(at + 20, end - at - 20) + "]";
+                        std::lock_guard lock(mu);
+                        if (n) ++total, used += said.compare(at + 20, 4, "used") == 0;
+                        said.erase(at, end + 1 - at);
+                    }
+                    text[with] = std::to_string(r.status) + "\n" + said;
+                    if (r.ok()) {
+                        const Result p = run({out}, "", (dir / "printed").string());
+                        text[with] += std::to_string(p.status) + "\n" + contents(dir / "printed");
+                    } else {
+                        text[with] += "does not compile\n";
+                    }
+                }
+                std::lock_guard lock(mu);
+                if (text[0] != text[1] || text[0].ends_with("does not compile\n"))
+                    ++wrong, std::println("FAIL {} {} version {}{}\n--- without\n{}--- with\n{}", c.name, level, n, hows, text[0].substr(0, 600), text[1].substr(0, 600));
+                if (n < 4) std::this_thread::sleep_for(std::chrono::milliseconds(n % 2 ? 400 : 250));
+            }
+            if (std::getenv("SHOW")) std::println("{} {}:{}", c.name, level, hows);
+            fs::remove_all(dir / "c");
+        }
+    };
+    {
+        std::vector<std::jthread> pool;
+        for (unsigned t = std::max(2u, std::thread::hardware_concurrency()); t--;) pool.emplace_back(worker);
+    }
+    std::println("{} programs that change what a header does, {} of {} builds after an edit by a helper, {} wrong", cases.size(), used, total, wrong);
+    return wrong != 0;
 }
 
 // Programs of several files, where one object file changes and the rest is linked again: with a helper that has read the
@@ -848,9 +993,9 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
-    const bool alone = what == "edits" || what == "links" || what == "sources" || what == "runs";
+    const bool alone = what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs";
     if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small links NEW | small sources NEW | small runs NEW");
+        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW");
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
@@ -858,7 +1003,7 @@ int main(int argc, char** argv) {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
-        return what == "runs" ? runs(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
+        return what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";
     for (const std::string& f : {ref, now})

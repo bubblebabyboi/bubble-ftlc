@@ -114,7 +114,7 @@ void give_up() {
     if (helper && !resumed) {
         refuse(helper->reading);
         // The next one reads nothing ahead.
-        if (helper->reading) start_helper();
+        if (helper->reading) KeepHeaders::start_helper();
     }
     _exit(cannot_serve);
 }

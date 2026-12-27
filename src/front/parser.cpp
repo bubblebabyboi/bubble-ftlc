@@ -1987,7 +1987,10 @@ bool Parser::take_rest() {
                 && rest[k - 1].kind == Tok::Gt && after == Tok::Ident && after2 == Tok::Lt)
                 give_up();
             if (t.kind != Tok::Ident) continue;
-            if (ahead_ && t.sym == S_operator && after == Tok::Ident && (rest[k + 1].sym == S_new || rest[k + 1].sym == S_delete)) give_up();
+            // The first `new` looks through the whole file for these.
+            if ((ahead_ || alloc_scan_done_) && t.sym == S_operator && after == Tok::Ident
+                && (rest[k + 1].sym == S_new || rest[k + 1].sym == S_delete))
+                give_up();
             throws |= t.sym == S_throw || t.sym == S_try || exc_library_word(t.sym);
             if (t.sym == sym_co_await_ || t.sym == sym_co_yield_ || t.sym == sym_co_return_
                 || t.sym - S_contract_assert <= S_pre - S_contract_assert)
