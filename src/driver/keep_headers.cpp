@@ -300,6 +300,8 @@ struct Worker {
     int to = -1, from = -1;
 };
 int go_ahead = -1, tell_done = -1;
+// What a new process says when all that is left is to write the output.
+constexpr u8 ready_to_write = 255;
 // Takes in what the last compile left in the cache.
 void (*after_compile)(void*) = nullptr;
 void* after_compile_arg = nullptr;
@@ -311,6 +313,7 @@ struct Go {
 // A new process waits here until the one that started it knows that the outcome is good.
 void before_output() {
     if (go_ahead < 0) return;
+    write_all(tell_done, &ready_to_write, 1);
     if (Go go{}; read_all(go_ahead, &go, sizeof go) && go.ok) umask(mode_t(go.mask));
     else _exit(97);
     go_ahead = -1;
@@ -455,7 +458,7 @@ void wait(HeaderPause&) {
     // `next` waits for a text; `ahead` compiles `saved`, which nobody has asked for yet.
     Worker next, ahead;
     String saved;
-    bool saved_same = false, changed = false;
+    bool saved_same = false, saved_done = false, changed = false;
     Vec<pid_t> gone;
     using Clock = std::chrono::steady_clock;
     auto last = Clock::now();
@@ -478,10 +481,12 @@ void wait(HeaderPause&) {
             return true;
         forget_saved();
         if (text.size() > max_text || (!first && text == h.text) || !fits(text)) return true;
+        if (!next.pid && !make_worker(next, ahead)) return false;
         if (!send(next, text)) leave();
         ahead = next, next = {}, saved = std::move(text), ++unasked;
-        saved_same = same_choice(saved);
-        return make_worker(next, ahead);
+        saved_same = same_choice(saved), saved_done = false;
+        // The next copy is made when this one is done: making it takes time that a command may be waiting for.
+        return true;
     };
     auto other_headers = [&] {
         String text;
@@ -493,8 +498,8 @@ void wait(HeaderPause&) {
     // A helper that follows another one has a text that nobody has compiled yet.
     if (watch.queue >= 0 && !compile_saved(unasked > 0)) return;
     for (;;) {
-        pollfd p[2] = {{h.listener, POLLIN, 0}, {watch.queue, POLLIN, 0}};
-        int ready = poll(p, watch.queue >= 0 ? 2 : 1, changed ? quiet_ms : look_seconds * 1000);
+        pollfd p[] = {{h.listener, POLLIN, 0}, {watch.queue, POLLIN, 0}, {ahead.pid && !saved_done ? ahead.from : -1, POLLIN, 0}};
+        int ready = poll(p, 3, changed ? quiet_ms : look_seconds * 1000);
         if (ready < 0 && errno != EINTR) leave();
         if (!ready && changed) {
             changed = false;
@@ -510,6 +515,12 @@ void wait(HeaderPause&) {
                 || st.st_ino != h.socket_id) {
                 stop(ahead);
                 leave();
+            }
+            if (ready > 0 && p[2].revents) {
+                // Ready to write, or at its end after an error.
+                saved_done = true;
+                if (!next.pid && !make_worker(next, ahead)) return;
+                continue;
             }
             if (ready > 0 && p[1].revents) {
                 watch.take();
@@ -537,13 +548,19 @@ void wait(HeaderPause&) {
             if (read_all(c, h.text.data(), q.size) && fits(h.text) && inputs_hold(rec)) {
                 const bool begun = ahead.pid && saved == h.text;
                 if (!begun) forget_saved();
+                if (!begun && !next.pid && !make_worker(next, ahead)) {
+                    close(c);
+                    return;
+                }
                 Worker& w = begun ? ahead : next;
                 if (begun || send(w, h.text)) {
                     const Go go{begun ? saved_same : same_choice(h.text), q.mask};
                     write_all(w.to, &go, sizeof go);
                     int status = -1;
                     u8 end = 0;
-                    if (read_all(w.from, &end, 1)) gone.push_back(w.pid);
+                    bool answered;
+                    while ((answered = read_all(w.from, &end, 1)) && end == ready_to_write) {}
+                    if (answered) gone.push_back(w.pid);
                     else {
                         while (waitpid(w.pid, &status, 0) < 0 && errno == EINTR) {}
                         end = WIFEXITED(status) ? u8(WEXITSTATUS(status)) : 97;

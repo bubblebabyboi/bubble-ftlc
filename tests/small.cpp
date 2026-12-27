@@ -288,7 +288,13 @@ static int edits(const std::string& ftlc) {
                     if (j.object) printed[with] = r[with].ok() ? facts(contents(out)) : "";
                     else if (r[with].ok() && (n == 1 || n + 1 == changes.size() || j.header)) {
                         Result p = run({out}, "", (dir / "printed").string());
-                        printed[with] = std::to_string(p.status) + contents(dir / "printed");
+                        // The threads of a program can come in any order.
+                        std::string text = contents(dir / "printed");
+                        std::vector<std::string> lines;
+                        for (size_t a = 0, b; a < text.size(); a = b + 1) b = std::min(text.find('\n', a), text.size()), lines.push_back(text.substr(a, b - a));
+                        std::ranges::sort(lines);
+                        printed[with] = std::to_string(p.status);
+                        for (const std::string& l : lines) printed[with] += '\n' + l;
                     }
                 }
                 bool by_helper = false, saved = false;
@@ -310,7 +316,7 @@ static int edits(const std::string& ftlc) {
                     else others += n > 0, others_used += n > 0 && by_helper;
                     if (!good)
                         std::println("FAIL {} {} with {}: status {} and {}\n--- without\n{}--- with\n{}", j.name, j.options[0],
-                                     changes[n].first, r[0].status, r[1].status, said[0].substr(0, 600), said[1].substr(0, 600));
+                                     changes[n].first, r[0].status, r[1].status, (said[0] + printed[0]).substr(0, 600), (said[1] + printed[1]).substr(0, 600));
                     if (!good && j.object)
                         for (int with : {0, 1})
                             std::println("  only in the object file {} kept headers: {}", with ? "with" : "without", extra(printed[with], printed[!with]).substr(0, 600));

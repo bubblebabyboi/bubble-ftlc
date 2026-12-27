@@ -696,6 +696,7 @@ void append_shown_name(String& out, StringView name) {
 }
 
 String* output_copy = nullptr;
+void (*before_writing)() = nullptr;
 bool read_regular_file(const String& path, String& out, int open_flags, bool any_kind) {
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | open_flags);
     if (fd < 0) return false;
@@ -773,6 +774,7 @@ static int open_file_number(StringView path) {
     return -1;
 }
 void write_output_file(const char* path, InitList<StringView> parts, bool executable) {
+    if (before_writing) before_writing();
     if (output_copy)
         for (StringView p : parts) output_copy->append(p);
     auto put_all = [&](int fd) {

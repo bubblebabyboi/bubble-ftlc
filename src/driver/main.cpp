@@ -3391,9 +3391,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         return 0;
     }
     if (cache_session) cache_session->inputs_done();
-    KeepHeaders::before_output();
     String exe_bytes;
     if (cache_session) Ftl::output_copy = &exe_bytes;
+    Ftl::before_writing = KeepHeaders::before_output;
     exe.write(opt.output.c_str());
     Ftl::output_copy = nullptr;
     if (cache_session) cache_session->wrote('x', opt.output, std::move(exe_bytes));
