@@ -90,6 +90,12 @@ one: start-up code, tables in sections, a name that only another file declares, 
 weak or inline function. See `Parser::check_order()` and `first_one_counts()`. In C++ too much goes by the order, so there
 the changed file has to be the last one already.
 
+After it has answered, the process leaves the machine code of the program's functions in memory that it shares with the
+helper. The next one takes the code of each function whose hash is still the same, as `--cache` does with a file. The
+hash is that of the [runtime memo](#the-runtime-memo) with more in it, because the code of any function can be stored.
+With `FTLC_KEEP_HEADERS=trace FTLC_CACHE_VERIFY=1` the compiler generates that code anyway, stops if it differs, and
+says how many functions it compared.
+
 What keeps it correct:
 
 - Before each use, the helper checks every file the headers came from, and every place where a header was looked for.

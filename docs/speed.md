@@ -4,7 +4,7 @@ Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs
 **the programs it writes are identical, byte for byte, to upstream's.** Kept headers, below, are the one exception: they
 can change the order of functions and data.
 
-Together the changes take about 13% off a full compile. After an edit, a program with large headers compiles 2 to 3
+Together the changes take about 25% off a full compile. After an edit, a program with large headers compiles 2 to 3
 times as fast as with upstream's compiler, and `ftlc run` is 5 to 7 times as fast. With longer pauses between the edits
 the gain can be smaller. [Benchmarks](benchmarks.md) has these numbers. The ones below are for one change at a time,
 measured when it was made.
@@ -134,6 +134,23 @@ One pass looks for arguments that point at the same constant data in every call.
 when ftlc compiled itself. Each function is now looked at on any thread, and the changes are still made one after
 another in the same order. Large programs compile in about 1% less time at `-O3`.
 
+### Functions inlined without waiting for a whole level
+
+A function is inlined into its callers after it is finished itself. The compiler went through the program level by level, and
+at the end of each level all threads waited for the slowest one. Now a group of functions begins as soon as the ones it calls
+are done, and the group with the longest path of callers goes first. The members of a large cycle of calls, 2,457 functions
+in SQLite, are looked at on all threads, and the functions are gone through fewer times before and after.
+
+At `-O3` on an M4: {fmt} compiles in 5% less time, nlohmann/json and the standard containers in 4%, Lua in 3%, and zstd and
+SQLite in about 1%.
+
+### Repeated headers in C programs
+
+When one command compiles several C files, each reads its headers again. The tokens are now copied a few pages at a time, so
+that they are still in the cache when their lines are moved. And a header that is reached by two paths, such as
+`compress/../common/mem.h` and `common/mem.h`, is read from disk once. zstd compiles in 6% less time at
+`-O0`. Lua and zlib, with few such headers, did not change.
+
 ### Less work on every thread
 
 - Dead code is found in one walk backwards over a function. Before, it took a walk and a list of everything alive.
@@ -153,8 +170,6 @@ Together: 2 to 4% less time at `-O3` and 1 to 3% less at `-O0` on an M4, for up 
 - A second, context-sensitive profile. It gains 0.5% without `-flto` and nothing with it.
 - Other orders of the functions. Even a random one costs only 0.9%, and no order at all 0.5%.
 - Splitting cold code from hot functions, more code without branches, no jump tables, no vectorizing, other alignments.
-- When functions that call each other are inlined, waiting for fewer of them. Half of the waits could go, but the ones
-  that remain take as long.
 
 ## What is left
 

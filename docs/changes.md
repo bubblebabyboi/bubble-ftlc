@@ -6,7 +6,7 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except 
 [kept headers](command-line.md#kept-headers) can change the order of functions and data.
 
 - A changed file compiles again with its headers already read, on by default on a Mac. This also works with `-c`, and for
-  programs of several files, where the other files are kept too.
+  programs of several files, where the other files are kept too. Functions that did not change keep their machine code.
 - **Fixed: a build after an edit could give a wrong program**, without a message. It happened when the file itself changed
   what a header does: a class that the header only declares, held by a `std::unique_ptr`, was never destroyed; the
   program's own `operator new`, and its overloads, operators and specializations, were not used by functions of the header.
@@ -19,11 +19,15 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except 
 - Memory is touched ahead of the main thread on macOS.
 - The text before the lexer is searched once, 16 bytes at a time, and ftlc itself starts faster.
 - Clang builds ftlc with `-flto` and settings that were measured one by one.
+- Functions are inlined as soon as the ones they call are done, and C programs of several files read a header once even if
+  different paths lead to it.
 - Less work on every thread: memory, dead code, captured pointers and the writing of the program.
 - The ready-made code is looked up on several threads.
 - Source files are read in place, and constant arguments are found on several threads.
 - Fixed two bugs that only our build with Clang had: a rare crash while the compiler exits, and `ftlc run` failing with
   "cannot write" when several runs of a program start at once just after it changed.
+- Fixed: about one helper in 15 ended with an internal error while it started, so the next compile was an ordinary one. The
+  programs were right, only later.
 - Quick tests on real programs, set up for every pull request.
 - New documentation.
 

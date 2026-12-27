@@ -746,6 +746,8 @@ struct IncludePlan : Ftl::ProgramFiles {
     Vec<String> paths;
     Vec<int> found_in;
     Vec<u8> system;
+    // Files with an #include_next: what that finds depends on where the file itself was found.
+    Vec<u8> goes_on;
     usize system_from = ~usize{0};
     struct Computed {
         u32 file;
@@ -825,6 +827,7 @@ struct IncludePlan : Ftl::ProgramFiles {
         missing.emplace_back(name);
         return -2 - i32(missing.size());
     }
+    bool keeps_names() const { return !units.empty() && !share; }
     static i32 late_in(void* self, u32 f, StringView name, bool angle, bool next) {
         auto* p = static_cast<IncludePlan*>(self);
         int dir_at = -1;
@@ -834,7 +837,9 @@ struct IncludePlan : Ftl::ProgramFiles {
         if (fresh) {
             u32 twin = p->id_file[p->id[file]], n = u32(p->first_line.size() - 1), lines;
             StringView body;
-            if (twin != file && twin != 0 && p->units.empty() && p->found_in[twin] == dir_at
+            const bool same_place = p->found_in[twin] == dir_at
+                || (!p->units.empty() && twin < p->goes_on.size() && !p->goes_on[twin]);
+            if (twin != file && twin != 0 && same_place && (p->units.empty() || p->keeps_names()) && p->search_of[twin] == p->search_of[file]
                 && p->files->canonical(p->dir(file) + ".") == p->files->canonical(p->dir(twin) + ".")) {
                 lines = twin < n ? p->first_line[twin + 1] - p->first_line[twin] - p->eol_added[twin]
                                  : (twin - n + 1 < p->late_files.size() ? p->late_files[twin - n + 1].second : p->next_line)
@@ -1197,6 +1202,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                 if (kw < rest.size() && is_ident_char(rest[kw])) continue;
                 while (q < rest.size() && blank(rest[q])) ++q;
                 if (q >= rest.size()) continue;
+                if (next) goes_on.resize(paths.size()), goes_on[f] = 1;
                 if (rest[q] != '"' && rest[q] != '<') {
                     Computed& c = computed.emplace_back(Computed{f, next, {}});
                     for (usize w = q; w < rest.size(); ++w) {
@@ -1233,6 +1239,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                     target = i32(file);
                 }
                 includes.push_back({at_line, target});
+                if (keeps_names()) include_names.emplace_back(name);
                 if (Ftl::header_pause && f + 1 == head_lines.size()) [[unlikely]]
                     Ftl::header_pause->files.push_back({Ftl::HeaderPause::name_of_file(name, angle, next), target});
             }
@@ -1244,10 +1251,14 @@ struct IncludePlan : Ftl::ProgramFiles {
             first_line.push_back(next_line);
             map.push_back({.file = "<command line>", .first = next_line, .orig_line = 1});
             add(builtins, {});
-            for (usize b = begin.back(); text[b] != '\n'; b = text.find('\n', b) + 1) includes.push_back({next_line++, Builtin});
+            for (usize b = begin.back(); text[b] != '\n'; b = text.find('\n', b) + 1) {
+                includes.push_back({next_line++, Builtin});
+                if (keeps_names()) include_names.emplace_back();
+            }
             next_line += 2;
         }
         first_line.push_back(next_line);
+        goes_on.resize(paths.size());
         for (usize f = 1; f < first_line.size(); ++f)
             end_lines.push_back(first_line[f] - 2), end_lines.push_back(first_line[f] - 1);
         return ok;

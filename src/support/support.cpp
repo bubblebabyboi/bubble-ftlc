@@ -63,7 +63,9 @@ struct ChunkPrefetch {
     bool started = false;
 };
 ChunkPrefetch& chunk_prefetch() {
-    static ChunkPrefetch* c = new ChunkPrefetch;
+    // Not with `new`: that may ask for a chunk, and come back here.
+    alignas(ChunkPrefetch) static char at[sizeof(ChunkPrefetch)];
+    static ChunkPrefetch* c = new (at) ChunkPrefetch;
     return *c;
 }
 int job_request = 0, job_count = 0;
@@ -480,10 +482,16 @@ bool TaskQueue::take() {
     if (t.state.compare_exchange_strong(queued, 1, std::memory_order_acquire)) run(t);
     return true;
 }
+void TaskQueue::wake() {
+    if (!spinning_.load(std::memory_order_seq_cst) && sleeping_.load(std::memory_order_seq_cst)) {
+        Guard lock(mu_);
+        queued_.notify_one();
+    }
+}
 void TaskQueue::help() {
     bool spun = false;
     for (;;) {
-        if (take()) {
+        if ((ready.load(std::memory_order_acquire) && run_ready()) || take()) {
             spun = false;
             continue;
         }
@@ -492,7 +500,7 @@ void TaskQueue::help() {
             spun = true;
             for (int k = 0;
                  k < 4000 && next_.load(std::memory_order_acquire) >= published_.load(std::memory_order_acquire)
-                 && pending_.load(std::memory_order_acquire) != 0;
+                 && !ready.load(std::memory_order_relaxed) && pending_.load(std::memory_order_acquire) != 0;
                  ++k)
                 __builtin_ia32_pause();
             spinning_.fetch_sub(1, std::memory_order_acq_rel);
@@ -503,7 +511,7 @@ void TaskQueue::help() {
         sleeping_.fetch_add(1, std::memory_order_seq_cst);
         queued_.wait(lock, [&] {
             return next_.load(std::memory_order_seq_cst) < published_.load(std::memory_order_seq_cst)
-                || pending_.load(std::memory_order_seq_cst) == 0;
+                || ready.load(std::memory_order_seq_cst) || pending_.load(std::memory_order_seq_cst) == 0;
         });
         sleeping_.fetch_sub(1, std::memory_order_relaxed);
     }

@@ -3660,8 +3660,18 @@ struct Preprocessor {
                 if (twin != f && text.empty()) {
                     TokenSpan t = file_span(twin);
                     u32 from = first_line_of(twin) + (twin < moved_by.size() ? moved_by[twin] : 0);
-                    v.assign(t.p, t.p + t.n);
-                    for (Token& x : v) x.line = x.line - from + line;
+                    v.reserve(t.n);
+                    for (const Token& same : std::span(t.p, t.n)) {
+                        Token& x = v.emplace_back(same);
+                        x.line = x.line - from + line;
+                        if (program_files->units.empty() || x.kind != Tok::EmbedLit || x.ival == ProgramFiles::Unseen) continue;
+                        // The file that this #include names may have another path from here.
+                        x.ival = ProgramFiles::Unseen;
+                        Token name = x;
+                        name.kind = Tok::StrLit, name.suffix = 0, name.str = u32(lx.strings.size());
+                        lx.strings.push_back('\x01' + program_files->name_at(same.line - from + program_files->first_line[twin]));
+                        v.push_back(name);
+                    }
                 } else {
                     RawLexer rl(text.data(), text.data() + text.size(), lx, v);
                     rl.line = line;
@@ -3693,12 +3703,15 @@ struct Preprocessor {
         const bool in_place = f < n && !moved_by[f] && base != first && lx.plugins_used.empty();
         const u32 by = base - first - (f < n ? moved_by[f] : 0);
         if (in_place) moved_by[f] = by;
-        else own.assign(s.p, s.p + s.n);
+        else own.clear(), own.reserve(s.n);
         Token* const to = in_place ? const_cast<Token*>(s.p) : own.data();
         static const u32 sym_support = interner().intern("__ftl_support");
         bool support = false;
-        for (Token* at_token = to; at_token != to + s.n; ++at_token) {
-            Token& t = *at_token;
+        for (usize k = 0; k < s.n; ++k) {
+            // Copied a few pages at a time, so that the copies are still in the cache when their lines are moved.
+            constexpr usize piece = 512;
+            if (!in_place && k % piece == 0) own.insert(own.end(), s.p + k, s.p + min(s.n, k + piece));
+            Token& t = to[k];
             t.line += by;
             if (t.kind == Tok::Ident && t.sym == sym_support) support = !support;
             if (t.kind == Tok::StrLit) {

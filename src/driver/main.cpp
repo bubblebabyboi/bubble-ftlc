@@ -2778,6 +2778,14 @@ const Ftl::Plugin::Program& typed_view(const Ftl::Program& prog) {
 namespace Ftl::Backend {
 FuncCodeCache* func_code_cache = nullptr;
 }
+bool verifies_code() {
+    const char* v = std::getenv("FTLC_CACHE_VERIFY");
+    return v && *v && std::strcmp(v, "0") != 0;
+}
+void say_verified(const Ftl::Backend::FuncCodeCache& c) {
+    if (c.verify)
+        std::fprintf(stderr, "function code cache: %zu reused (verified), %zu generated\n", c.hits.load(), c.misses.load());
+}
 
 struct CacheSession {
     Ftl::Backend::FuncCodeCache funcs;
@@ -3519,7 +3527,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     KeepHeaders::leave_helper();
     if (skip_teardown && !cache_session && !std::getenv("FTLC_PROFILE")) {
         std::fflush(nullptr);
-        if (resumed) KeepHeaders::done(0);
+        if (resumed) KeepHeaders::done(0), KeepHeaders::leave_code();
         _exit(0);
     }
     return 0;
@@ -3733,8 +3741,7 @@ int main_on_large_stack(int argc, char** argv) {
         };
         load_pack();
         session.funcs.salt = BuildCache::build_id(cache_cfg);
-        const char* verify = std::getenv("FTLC_CACHE_VERIFY");
-        session.funcs.verify = verify && *verify && std::strcmp(verify, "0") != 0;
+        session.funcs.verify = verifies_code();
         Backend::func_code_cache = &session.funcs;
         Track::recorder = &session.rec;
         diag_capture(&session.result.err);
@@ -3750,9 +3757,7 @@ int main_on_large_stack(int argc, char** argv) {
         if (status == 0 && !session.funcs.fresh.empty()) {
             if (session.funcs.misses.load() || session.funcs.old.empty())
                 BuildCache::put_atomic(pack_path, BuildCache::encode_pack(session.funcs.fresh));
-            if (session.funcs.verify)
-                std::fprintf(stderr, "function code cache: %zu reused (verified), %zu generated\n",
-                             session.funcs.hits.load(), session.funcs.misses.load());
+            say_verified(session.funcs);
         }
         if (status == 0 && session.storable && !session.rec.uncacheable) {
             BuildCache::store(cache_cfg, session.key, std::move(session.rec.entries), session.result);
@@ -3762,8 +3767,10 @@ int main_on_large_stack(int argc, char** argv) {
         }
         return status;
     }
-    if (helper) KeepHeaders::become_helper();
-    else if (keep)
+    if (helper) {
+        KeepHeaders::become_helper();
+        if (opt.opt_level > 0) KeepHeaders::keep_code();
+    } else if (keep)
         if (int status = KeepHeaders::compiled(); status >= 0) return status;
     return compile_main(opt);
 }
