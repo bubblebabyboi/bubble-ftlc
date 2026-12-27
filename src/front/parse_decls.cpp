@@ -1888,6 +1888,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         if (EnumDef& d = enums_[enum_ty]; (scoped || fixed) && enum_ty->is_enum)
             d.scoped |= scoped, d.user_scoped |= scoped && !in_runtime(), d.fixed = true;
         if (tkey && enum_ty->is_enum) tu_enums_.push_back({tkey, enum_ty, is(Tok::LBrace) ? enum_at : SIZE_MAX});
+        if (header_pause && !resumed && enum_ty->is_enum && !is(Tok::LBrace)) [[unlikely]] enums_[enum_ty].before_rest = true;
     } else if (cxx()) {
         if (!owner && depth() == 0 && class_body_depth_ == 0 && is(Tok::LBrace) && peek(1).kind == Tok::Ident) {
             anon_key = interner().intern(ns_prefix(cur_ns_) + "#" + String(interner().name(peek(1).sym)));
@@ -1928,6 +1929,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         usize owner_from = owner ? owner->enumerators.size() : 0;
         Vec<i64> c_enum_values;
         EnumDef& def = enums_[enum_ty];
+        if (resumed && ahead_user_ && def.before_rest && cxx() && !in_runtime()) [[unlikely]] give_up();
         if (cxx() && !owner && depth() == 0 && class_body_depth_ == 0 && enum_ty->is_enum && def.at.first == SIZE_MAX)
             def.at = {enum_at, tu_count_};
         def.defined = true;
@@ -6183,6 +6185,7 @@ void Parser::top_level() {
                 if (sym == name) g = v;
             if (!g)
                 fatal(dloc, "'{}' is not a static data member of '{}'", interner().name(name), Types::display(cls));
+            Settles watch(this, g);
             if (cxx()) {
                 Type *dt = ty, *mt = g->ty;
                 if (Types::unqual(dt)->kind == TypeKind::Array && Types::unqual(mt)->kind == TypeKind::Array)
@@ -6875,6 +6878,7 @@ Func* Parser::global_init_func() {
 }
 
 void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
+    Settles watch(this, g);
     bool was_ref = g->referenced;
     usize n_objs = static_objs_.size();
     Override defer(constinit_lazy_, lazy);
@@ -7351,8 +7355,10 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
         prev = nullptr;
     Var* g;
     bool fresh = false;
+    Optional<Settles> watch;
     if (prev && prev->kind == EntryKind::Var && prev->depth == 0 && prev->ns == cur_ns_) {
         g = static_cast<Var*>(prev->p);
+        watch.emplace(this, g);
         if (!cxx() && !in_runtime() && !same_type(Types::unqual(g->ty->elem()), Types::unqual(ty->elem()))) first_one_counts(SIZE_MAX);
         unit_shared(g, loc);
         if (cxx() && tu_main_lines_ && ds.is_extern && !in_runtime() && !in_tu_main(loc)

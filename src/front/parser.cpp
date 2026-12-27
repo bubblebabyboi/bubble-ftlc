@@ -1810,8 +1810,15 @@ void Parser::asks_ahead(const Func* f) {
     const u32 from = f->cls && f->cls->is_struct() ? f->cls->sd->ns : f->ns;
     for (usize k = f->lazy->pos; toks_[k].kind != Tok::Eof; ++k) {
         if (toks_[k].kind == Tok::LBrace) ++d;
-        else if (toks_[k].kind == Tok::RBrace && --d <= 0) break;
-        else if (!d && toks_[k].kind == Tok::Semi) break;
+        else if (toks_[k].kind == Tok::RBrace && --d <= 0) {
+            // Not the end of A() : a{0}, b{1} {} or of try {} catch (int) {}.
+            const Token& t = toks_[k + 1];
+            if (t.kind != Tok::Comma && t.kind != Tok::LBrace && t.kind != Tok::Ellipsis && !(t.kind == Tok::Ident && t.sym == S_catch)) break;
+        } else if (!d && toks_[k].kind == Tok::Semi) break;
+        // A type or a variable, which a namespace nearer to this one can get as well.
+        if (toks_[k].kind == Tok::Ident && k && toks_[k - 1].kind != Tok::Dot && toks_[k - 1].kind != Tok::Arrow
+            && toks_[k - 1].kind != Tok::ColonColon)
+            asks_nearer(toks_[k].sym, from);
         if (toks_[k].kind != Tok::Ident || (toks_[k + 1].kind != Tok::LParen && toks_[k + 1].kind != Tok::Lt)) continue;
         usize first = k;
         while (toks_[first - 1].kind == Tok::ColonColon && toks_[first - 2].kind == Tok::Ident) first -= 2;
@@ -1997,6 +2004,10 @@ bool Parser::take_rest() {
     hp.show(hp.show_arg, hp.rest);
     Vec<Token> rest;
     lex_rest(hp, lx_, rest);
+    static const u32 gnu_attribute = interner().intern("__attribute__"), gnu_attribute_too = interner().intern("__attribute");
+    for (usize k = 0; k < rest.size() && !rest_attributes_; ++k)
+        rest_attributes_ = (rest[k].kind == Tok::LBrack && k + 1 < rest.size() && rest[k + 1].kind == Tok::LBrack)
+            || (rest[k].kind == Tok::Ident && (rest[k].sym == gnu_attribute || rest[k].sym == gnu_attribute_too));
     const usize attrs = lx_.attrs.size(), hosts = lx_.host_attrs.size();
     lx_.tokens.swap(rest);
     strip_attributes(lx_, 0, cxx());

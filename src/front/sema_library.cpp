@@ -389,6 +389,7 @@ Expr* Parser::user_string_operator(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
     for (Expr* o : {l, r})
         complete_lazy(o->ty->kind == TypeKind::Ref ? o->ty->base : o->ty);
     u32 sym = interner().intern(op_name(op));
+    if (reading_ahead_) [[unlikely]] ask_operator(sym, {l, r});
     bool std_op = op == ExprKind::Add || (op >= ExprKind::Eq && op <= ExprKind::Ge);
     bool tmpl_ok = !std_op && op != ExprKind::Shl && op != ExprKind::Shr;
     if (sym >= string_funcs_.size() || !string_funcs_[sym]) {

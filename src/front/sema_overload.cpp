@@ -475,8 +475,21 @@ static bool replaces_library(const Type* lib, const Type* own) {
     return lib->base->kind == TypeKind::Void || own->base->kind == TypeKind::Void || kind(lib->base) == kind(own->base);
 }
 
+// Whether the rest of the file declares a function of the headers once more and nothing else: what calls it is right as it is.
+bool Parser::declared_the_same(u32 name, Type* ty, const ParamCv& cv) const {
+    if (rest_attributes_ || name >= table_.size() || ty->base == auto_ret_ || ty->base == auto_ref_ret_ || ty->base == decltype_auto_ret_)
+        return false;
+    for (const Entry& e : table_[name])
+        if (e.kind == EntryKind::Func && !e.depth && e.ns == cur_ns_ && !e.rt)
+            for (const Func* f = static_cast<const Func*>(e.p); f; f = f->next_overload)
+                if (f->ns == cur_ns_ && !f->runtime && !f->hidden_in && f->constexpr_kind < 2 && !f->cls && same_signature(f->ty, ty)
+                    && same_type(f->ty->base, ty->base) && (f->param_cv.size() != cv.size() || f->param_cv == cv))
+                    return true;
+    return false;
+}
+
 Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params) {
-    note_overload_decl(name);
+    note_overload_decl(name, resumed && ahead_ && cxx() && !in_runtime() && declared_the_same(name, ty, param_cv(ty, params)));
     if (!in_runtime() && ty && ty->kind == TypeKind::Func) {
         static const u32 iter_move = interner().intern("iter_move");
         if (name == iter_move) lib_redirects_ |= 2;
@@ -3482,18 +3495,42 @@ bool Parser::names_user_type(Type* t, int depth) const {
 
 // While the parser reads ahead: the rest of the file may declare more functions that these arguments find.
 void Parser::ask_name(u32 sym, const Vec<Expr*>& args) {
+    // A type of a C header is in the global namespace, where the program can declare functions for it.
+    for (const Expr* a : args) {
+        const Type* t = Types::unqual(a->ty);
+        while (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref || t->kind == TypeKind::Array) t = Types::unqual(t->base);
+        if (t->is_struct() && t->sd && !t->is_owning() && !t->sd->str_view && !t->sd->tmpl && !ns_effective(t->sd->ns)) asks_in(sym, 0);
+    }
     if (std::ranges::none_of(args, [&](const Expr* a) { return names_user_type(a->ty); })) return;
     const AdlSet& as = adl_set(args);
     for (u32 n : as.nss)
         if (n || as.global_user || in_runtime()) asks_in(sym, n);
     if (!in_runtime()) asks_from(sym, cur_ns_);
 }
+// An operator that the program declares can be for types of the library alone.
+void Parser::ask_operator(u32 sym, const Vec<Expr*>& operands) {
+    if (!in_runtime()) asks_from(sym, cur_ns_);
+    ask_name(sym, operands);
+}
 // From a namespace outwards, to the nearest one that has the name.
 void Parser::asks_from(u32 sym, u32 ns) {
     for (;; ns = nss_[ns].parent) {
-        asks_in(sym, ns);
+        // The namespace, those that a directive in it names, and so on.
+        Vec<u32> all{ns};
+        for (usize k = 0; k < all.size(); ++k) {
+            asks_in(sym, all[k]);
+            for (u32 u : nss_[all[k]].usings)
+                if (!contains(all, u)) all.push_back(u);
+        }
         if (!ns || lookup_in(ns, sym, false)) break;
     }
+}
+// Those inside of the nearest one that has the name: one of them can get it too.
+void Parser::asks_nearer(u32 sym, u32 ns) {
+    u32 has = ns;
+    while (has && !lookup_in(has, sym, false)) has = nss_[has].parent;
+    if (lookup_in(has, sym, false))
+        for (; ns != has; ns = nss_[ns].parent) asks_in(sym, ns);
 }
 // The rest of the file makes the names of one namespace visible in another one.
 void Parser::directive_ahead(u32 in, u32 target) {
@@ -3667,6 +3704,9 @@ Expr* Parser::call_overload_set_impl(const Entry* e0, Vec<Expr*>& args, Vec<TArg
     u32 name = 0;
     bool user_tmpl = false;
     bool adl = adl_ && (nss_.size() > 1 || !friend_tmpls_.empty() || !lazy_insts_.empty());
+    if (reading_ahead_ && adl_ && cxx()) [[unlikely]]
+        ask_name(e->kind == EntryKind::Func && static_cast<Func*>(e->p)->method ? static_cast<Func*>(e->p)->method
+                     : e->kind == EntryKind::Template && static_cast<TemplateDef*>(e->p)->name ? static_cast<TemplateDef*>(e->p)->name : adl_sym_, args);
     bool adl_lib_soft = false;
     auto adl_name = [&] {
         u32 n = e->kind == EntryKind::Func ? static_cast<Func*>(e->p)->method : static_cast<TemplateDef*>(e->p)->name;
@@ -4291,7 +4331,7 @@ Expr* Parser::user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc,
         if (o->ty->is_struct() && o->ty->sd->lazy) [[unlikely]]
             complete_lazy(o->ty);
     // Before a memo can answer, which may be from before.
-    if (reading_ahead_) [[unlikely]] ask_name(sym, operands);
+    if (reading_ahead_) [[unlikely]] ask_operator(sym, operands);
     NoUserOp nk;
     u64 nkey = cxx() ? no_user_op_key(sym, operands, nk, exact) : 0;
     if (!nkey) return user_operator_found(sym, std::move(operands), loc, exact);

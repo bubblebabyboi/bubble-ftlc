@@ -693,8 +693,8 @@ bool make_worker(Worker& w, const Worker& other) {
 void wait(HeaderPause&) {
     Helper& h = *helper;
     Track::Recorder& rec = *Track::recorder;
-    // A message that comes from reading ahead is none in an ordinary compile.
-    if (said() != 0) give_up();
+    // A message that comes from reading ahead is none in an ordinary compile. Errors are held back until the end.
+    if (said() != 0 || diag_errors()) give_up();
     h.reading = false;
     if (rec.uncacheable || memory_used() > max_memory) give_up();
     // Another part of the program reads the changing file too, as a header.

@@ -10,6 +10,8 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except 
 - **Fixed: a build after an edit could give a wrong program**, without a message. It happened when the file itself changed
   what a header does: a class that the header only declares, held by a `std::unique_ptr`, was never destroyed; the
   program's own `operator new`, and its overloads, operators and specializations, were not used by functions of the header.
+  The same for a class template, an enum or a constant that the header only declares, and for functions that only a
+  `concept`, a `requires` or a default argument looks for.
   Builds of bubble-ftlc from before this change have the fault. Full compiles never had it.
 - The compile already starts when the file is saved.
 - `ftlc run` starts programs from memory on a Mac, when ftlc was built with Clang, without the wait of 100 ms or more

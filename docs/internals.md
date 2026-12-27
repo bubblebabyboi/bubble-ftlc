@@ -64,8 +64,10 @@ the headers and the library it used, and the helper reads those too.
 
 **What reading ahead must not change.** At the end of the file such a body can find more than before it: another overload
 or operator, a specialization, the destructor of a class that the headers only declare, the program's own `operator new`.
-So the parser notes what the bodies look for by the types of their arguments, and in which namespaces (`asked_names_`), and
-which classes were not complete (`StructDef::before_rest`). When the rest declares any of that, it calls `give_up()`. The
+So the parser notes every name that is looked up, where it could be found and by the types of which arguments
+(`asked_names_`), and which classes, enums, constants and array sizes were not known (`before_rest`, `adds_to()`,
+`Settles`). When the rest declares any of that, it calls `give_up()`, but not for a function that the header has already
+declared the same way. The
 driver leaves a mark for this file, and the next helper pauses after the headers without reading anything ahead: then
 nothing has been looked up too early. `tests/small.cpp meanings` has a program for each of these rules.
 

@@ -888,6 +888,7 @@ bool Parser::member_var_template_def(TemplateDef* td) {
 }
 
 void Parser::define_forward_template(TemplateDef* old, Vec<TParamDef> params, usize pos) {
+    if (pos >= rest_at_) adds_to(old);
     old->pos = pos;
     inherit_template_defaults(params, old->params);
     old->params = std::move(params);
@@ -2360,6 +2361,7 @@ void Parser::template_decl(TemplateDef* pre) {
                 error(toks_[name_at].loc(), "redefinition of '{}'", interner().name(td->name));
                 return;
             }
+            if (fwd && any_of(td->params, [](const TParamDef& p) { return p.dflt_pos != 0; })) adds_to(old);
             if (fwd) inherit_template_defaults(old->params, td->params);
             if (!fwd) define_forward_template(old, td->params, td->pos);
             return;
@@ -2756,6 +2758,8 @@ void Parser::template_decl(TemplateDef* pre) {
             }))
             return;
         owner->members.push_back(td);
+        // The value of a constant or the size of an array.
+        if (td->static_data && td->pos >= rest_at_) adds_to(owner);
         if (in_tu_main(toks_[td->pos].loc())) unit_member_defs_ = true;
         if (td->outer && td->outer->params.empty()) owner->own_member_defs = true;
         if (td->static_data && !td->outer)

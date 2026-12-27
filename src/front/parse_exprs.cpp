@@ -13,6 +13,8 @@ Expr* Parser::expression() {
         if (!cxx() && (r->ty->kind == TypeKind::Func || r->ty->kind == TypeKind::Array)) r = rvalue(r);
         if (cxx() && fn_ && folded_var(r) && !r->var->nttp && !in_runtime())
             r = use_var(r->var, r->loc);
+        if (reading_ahead_ && cxx() && !in_runtime() && (e->ty->is_struct() || e->ty->is_enum || r->ty->is_struct() || r->ty->is_enum))
+            [[unlikely]] ask_operator(interner().intern("operator,"), {e, r});
         if (comma_op_ && !in_runtime()
             && (e->ty->is_class() || e->ty->is_owning() || e->ty->is_enum || r->ty->is_class() || r->ty->is_owning() || r->ty->is_enum)
             && e->ty->kind != TypeKind::Void && r->ty->kind != TypeKind::Void) {
@@ -1933,6 +1935,8 @@ Expr* Parser::finish_unary(Tok op, Expr* a, const UnarySyntax& syntax) {
             }
             if (a->kind == ExprKind::Var && !vla_types_.empty())
                 if (auto it = vla_types_.find(a->var); it != vla_types_.end()) return cast(a, ptr(it->second));
+            if (reading_ahead_ && cxx() && (a->ty->is_struct() || a->ty->is_enum) && !in_runtime()) [[unlikely]]
+                ask_operator(interner().intern("operator&"), {a});
             if (amp_op_ && (a->ty->is_class() || a->ty->is_enum) && !in_runtime())
                 if (Expr* u = user_operator("operator&", {a}, loc)) return u;
             if (const Expr* l = a->kind == ExprKind::Comma ? a->b : a;
@@ -3206,6 +3210,7 @@ Expr* Parser::primary_cxx_local() {
             straight_tok_ = &id;
             return nullptr;
         }
+        if (reading_ahead_ && !e->depth && !in_runtime()) [[unlikely]] asks_from(sym, cur_ns_);
         primary_parens_ = false;
         SrcLoc loc = id.loc();
         Entry ec = *e;
@@ -4300,6 +4305,13 @@ Expr* Parser::primary_full() {
                 fatal(loc, "internal: '{}' is a member but has no member-name bit", name);
             return r;
         }
+    // The rest of the file may declare the name too, also where no body of a function is: in a concept, in a default argument.
+    if (reading_ahead_ && cxx() && !(e && e->depth)) [[unlikely]] {
+        if (in_runtime()) {
+            if (!e) asks_in(id.sym, 0);
+        } else if (!qualified) asks_from(id.sym, cur_ns_);
+        else if (qns >= 0) asks_in(id.sym, u32(qns));
+    }
     if (e && (e->kind == EntryKind::Var || e->kind == EntryKind::EnumConst)) {
         if (!qualified && e->kind == EntryKind::Var) check_declared(id.sym, e, loc);
         next();

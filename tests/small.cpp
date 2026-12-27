@@ -566,6 +566,80 @@ static int meanings(const std::string& ftlc) {
          io + "const int size = 5;\nint table[] = {1, 2, 3};\nint main() { printf(\"%d %d %d\\n\", all(), second(), int(sizeof table)); }\n"},
         {"an enum", "enum class E : int;\ntemplate <class T> int value(T t) { return int(t); }\ninline int all(E e) { return value(e); }\n",
          io + "enum class E : int { A = 3, B };\n@int operator+(E e, int x) { return int(e) - x; }\n@int operator+(E e) { return -int(e); }\nint main() { printf(\"%d\\n\", all(E::B)); }\n"},
+        {"a hidden class template", "#include <memory>\n#include <stdio.h>\ntemplate <class T> struct Node;\nstruct List { std::unique_ptr<Node<int>> p; List(); ~List(); };\n"
+         "inline void reset(List& l) { l.p.reset(); }\n",
+         io + "template <class T> struct Node { ~Node() { puts(\"destroyed\"); } };\nList::List() : p(new Node<int>) {}\nList::~List() {}\n"
+         "int main() { List l; reset(l); puts(\"end\"); }\n"},
+        {"a hidden template in a class", "#include <stdio.h>\nstruct Own { template <class T> struct Slot; Slot<int>* p; void drop() { delete p; } };\n"
+         "template <class T> void drop(T& t) { t.drop(); }\ninline void go(Own& o) { drop(o); }\n",
+         io + "template <class T> struct Own::Slot { ~Slot() { puts(\"destroyed\"); } };\nint main() { Own o{new Own::Slot<int>}; go(o); puts(\"end\"); }\n"},
+        {"a base class of a hidden template", "#include <stdio.h>\nstruct Base {};\ntemplate <class T> struct D;\ninline const char* take(const Base*) { return \"base\"; }\n"
+         "inline const char* take(const void*) { return \"void\"; }\ntemplate <class T> const char* pick(T* t) { return take(t); }\n"
+         "inline const char* go(D<int>* d) { return pick(d); }\n",
+         io + "template <class T> struct D : Base {};\nint main() { D<int> d; puts(go(&d)); }\n"},
+        {"a default argument of a template", "#include <stdio.h>\ntemplate <class T, int N> struct Arr;\n"
+         "template <class T> int count() { if constexpr (requires { typename Arr<T>; }) return 20; else return 7; }\ninline int go() { return count<int>(); }\n",
+         io + "template <class T, int N = 5> struct Arr;\nint main() { printf(\"%d\\n\", go()); }\n"},
+        {"a call in a constraint", "#include <stdio.h>\n#include <vector>\nstruct P { int x; };\ntemplate <class T> concept Shown = requires(const T& t) { show(t); };\n"
+         "template <class T> const char* how(const T&) { return Shown<T> ? \"shown\" : \"hidden\"; }\ninline void use() { puts(how(P{1})); }\n",
+         io + "@void show(const P&) {}\nint main() { use(); }\n"},
+        {"a call in a type", "#include <stdio.h>\n#include <type_traits>\n#include <utility>\nstruct P { int x; };\ninline void show(int) {}\n"
+         "template <class T, class = void> struct Has { static constexpr int v = 0; };\n"
+         "template <class T> struct Has<T, std::void_t<decltype(show(std::declval<T>()))>> { static constexpr int v = 1; };\n"
+         "template <class T> constexpr bool shows = requires(T t) { show(t); };\ntemplate <class T> int no() { return noexcept(noexcept(show(T{}))); }\n"
+         "template <class T> int go() { return Has<T>::v * 10 + shows<T>; }\ninline int use() { return go<P>(); }\n",
+         io + "@void show(const P&) {}\nint main() { printf(\"%d\\n\", use()); }\n"},
+        {"a call that only a constraint has", "#include <stdio.h>\nstruct P { int x; };\ntemplate <class T> concept Tup = requires(T t) { get<0>(t); };\n"
+         "template <class T> concept Rng = requires(T t) { begin(t); };\ntemplate <class T> int go(T) { return Tup<T> * 10 + Rng<T>; }\n"
+         "inline int use() { return go(P{1}); }\n",
+         io + "@template <int N> int get(P p) { return p.x; }\n@int* begin(P&) { return nullptr; }\nint main() { printf(\"%d\\n\", use()); }\n"},
+        {"an address operator", "#include <stdio.h>\nstruct P { int x; };\ntemplate <class T> int null(T& t) { return &t == nullptr; }\ninline int use() { P p{1}; return null(p); }\n",
+         io + "@P* operator&(P&) { return nullptr; }\nint main() { printf(\"%d\\n\", use()); }\n"},
+        {"a comma operator", "#include <stdio.h>\nstruct P { int x; };\ntemplate <class T> int five(T t) { return (t, 5); }\ninline int use() { return five(P{1}); }\n",
+         io + "@int operator,(P p, int) { return 6; }\nint main() { printf(\"%d\\n\", use()); }\n"},
+        {"a comparison of two enums", "#include <stdio.h>\n#include <compare>\nenum class A { a }; enum class B { b };\n"
+         "template <class T, class U> int less(T t, U u) { if constexpr (requires { t < u; }) return t < u; else return 7; }\n"
+         "inline int use() { return less(A::a, B::b); }\n",
+         io + "@std::strong_ordering operator<=>(A, B) { return 1 <=> 2; }\nint main() { printf(\"%d\\n\", use()); }\n"},
+        {"the values of an enum", "#include <stdio.h>\nenum class Color : int;\nnamespace n { enum class E : int; }\n"
+         "template <class E> const char* last(E) { if constexpr (requires { E::last; }) return \"has last\"; else return \"no last\"; }\n"
+         "struct Pen { Color c; n::E e; void show() const { puts(last(c)); puts(last(e)); } };\ntemplate <class T> void all(T t) { t.show(); }\n"
+         "inline void go(Color c, n::E e) { all(Pen{c, e}); }\n",
+         io + "enum class Color : int { red, last };\nenum class n::E : int { x, last };\nint main() { go(Color::red, n::E::x); }\n"},
+        {"the value of a constant", "#include <stdio.h>\nextern const int size;\nstruct S { static const int n; static int tab[]; };\ntemplate <int N> struct K {};\n"
+         "template <class T> int isc() { if constexpr (requires { typename K<(T{}, size)>; }) return 1; else return 0; }\n"
+         "template <class T> int isn() { if constexpr (requires { typename K<(T{}, S::n)>; }) return 1; else return 0; }\n"
+         "template <class T> int ist() { if constexpr (requires { T{} + sizeof(S::tab); }) return 1; else return 0; }\n"
+         "inline int go() { return isc<int>() * 100 + isn<int>() * 10 + ist<int>(); }\n",
+         io + "const int size = 5;\nconst int S::n = 7;\nint S::tab[] = {1, 2};\nint main() { printf(\"%d\\n\", go()); }\n"},
+        {"the value of a constant in a template", "#include <stdio.h>\ntemplate <class T> struct S { static const int k; };\ntemplate <int N> struct Num {};\n"
+         "template <class T> int cap(T) { return requires { typename Num<S<T>::k + 0>; }; }\ninline int all() { return cap(1); }\n",
+         io + "template <class T> const int S<T>::k = 5;\nint main() { printf(\"%d\\n\", all()); }\n"},
+        {"a qualified call in a constraint", "#include <stdio.h>\nnamespace n { struct Q {}; void show(Q); }\nstruct P { int x; };\n"
+         "template <class T> concept Shown = requires(const T& t) { n::show(t); };\ntemplate <class T> int how(const T&) { return Shown<T>; }\n"
+         "inline int use() { return how(P{1}); }\n",
+         io + "@namespace n { void show(const P&) {} }\nint main() { printf(\"%d\\n\", use()); }\n"},
+        {"a function object", "#include <stdio.h>\nstruct P { int x; };\ntemplate <class T> int f1(T t) { if constexpr (requires { conv(t); }) return 1; else return 0; }\n"
+         "inline int use() { return f1(P{1}); }\n",
+         io + "@inline constexpr auto conv = [](auto) { return 1; };\nint main() { printf(\"%d\\n\", use()); }\n"},
+        {"an operator for a type of a C header", "#include <stdio.h>\n#include <time.h>\ntemplate <class T> const char* k(T a) { if constexpr (requires { a < a; }) return \"less\"; else return \"none\"; }\n"
+         "inline const char* all() { return k(timespec{}); }\n",
+         io + "@bool operator<(timespec a, timespec b) { return a.tv_sec < b.tv_sec; }\nint main() { puts(all()); }\n"},
+        {"an operator for a type of the library", "#include <stdio.h>\n#include <string>\ninline int same(const std::string& a, const std::string& b) { return a == b; }\n"
+         "template <class T> int same2(const T& a, const T& b) { return a == b; }\n"
+         "inline int all() { return same(\"a\", \"A\") * 10 + same2(std::string(\"a\"), std::string(\"A\")); }\n",
+         io + "@bool operator==(const std::string& a, const std::string& b) { return true; }\nint main() { printf(\"%d\\n\", all()); }\n"},
+        {"a variable in a nearer namespace", "#include <stdio.h>\ninline int level = 1;\nnamespace n { struct S { int get() const { return level; } }; }\n",
+         io + "@namespace n { int level = 2; }\nint main() { printf(\"%d\\n\", n::S().get()); }\n"},
+        {"a namespace that the header leaves open", "#include <stdio.h>\nnamespace n {\ninline int one() { return 1; }\n",
+         io + "}\nint main() { printf(\"%d\\n\", n::one()); }\n"},
+        {"functions that the header declares", "#pragma once\n#include <stdio.h>\n#include <string>\nint old(int x);\nstd::string name(const std::string& s);\n"
+         "namespace app { struct Shape { int w, h; int area() const; }; int scale(const Shape& s, int by); extern int count; }\n"
+         "template <class T> T twice(T x) { return old(x) + old(x); }\n"
+         "inline int more(const app::Shape& s) { ++app::count; return app::scale(s, 2) + twice(3); }\ninline std::string greet() { return name(\"x\") + \"!\"; }\n",
+         io + "int old(int x) { return x + 1; }\nstd::string name(const std::string& s) { return \"n\" + s; }\n"
+         "namespace app { int count = 3; int Shape::area() const { return w * h; } int scale(const Shape& s, int by) { return s.area() * by; } }\n"
+         "@static int unused_one() { return 1; }\nint main() { app::Shape s{2, 3}; printf(\"%d %s %d\\n\", more(s), greet().c_str(), app::count); }\n"},
         {"nothing", "#include <vector>\n" + p + "template <class T> int size(const std::vector<T>& v) { return int(v.size()); }\ninline int two() { return size(std::vector<P>(2)); }\n",
          io + "void print(P) {}\nstruct Q { P p; };\ntemplate <class T> int size(T) { return 0; }\nint main() { printf(\"%d\\n\", two()); }\n"},
     };

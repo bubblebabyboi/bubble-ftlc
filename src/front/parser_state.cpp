@@ -767,8 +767,7 @@ void Parser::pop_scope() {
 
 void Parser::note_overload_decl(u32 sym, bool parameter) {
     if (!cxx()) return;
-    if (resumed && header_pause && !asked_names_.empty() && !in_runtime() && !parameter) [[unlikely]]
-        if (auto it = asked_names_.find(sym); it != asked_names_.end() && contains(it->second, ns_effective(cur_ns_))) give_up();
+    if (!parameter) declares(sym);
     if (sym >= op_sym_.size()) op_sym_.resize(max<usize>(sym + 64, op_sym_.size() * 2), 0);
     if (!op_sym_[sym]) op_sym_[sym] = interner().name(sym).starts_with("operator") ? 2 : 1;
     if (op_sym_[sym] == 2) note_lookup_change();
@@ -907,6 +906,7 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
     if (view_on_) [[unlikely]]
         note_decl(sym, kind, p, loc);
     if (kind == EntryKind::Func || kind == EntryKind::Template) note_overload_decl(sym, depth() && kind == EntryKind::Template);
+    else if (!depth()) declares(sym);
     if (sym >= table_.size()) table_.resize(sym + 64);
     forget_lookup(sym);
     auto& stack = table_[sym];
