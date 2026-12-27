@@ -15,6 +15,9 @@ arithmetic. The compiler is a lot of code that runs once, spread over a large fi
 So `src/tools/macos_clang.sh` builds it with Clang, using a profile of the compiler at work on that Mac. The code that
 runs is packed together, in the order it first runs. Small programs compile in about 10% less time.
 
+The profile comes from small programs, from ftlc compiling itself, and from the six real programs in `tests/programs`.
+Adding those six made ftlc 1 to 2% faster on real code it had not seen.
+
 In that build, the code signature is hashed with the processor's SHA-256 instructions, and source text is scanned 16
 bytes at a time with NEON. Neither matters as much as the layout.
 
@@ -37,11 +40,26 @@ Checking which ready-made functions fit a program used to happen on one thread. 
 takes 0.4 to 0.9 ms where it took 1.2 to 2.2 ms. In whole compiles the gain was too small to measure on the busy Mac we
 tested on.
 
+### Source files read in place
+
+When a program has several files, their tokens are renumbered before the preprocessor reads them. That used to be done
+on a copy: 38 MB for SQLite. Now the first read of a file does it in place, and only a header that is read again is
+copied. SQLite compiles in 4% less time at `-O0`.
+
+### Constant arguments found on several threads
+
+One pass looks for arguments that point at the same constant data in every call. It ran on one thread and took 45 ms
+when ftlc compiled itself. Each function is now looked at on any thread, and the changes are still made one after
+another in the same order. Large programs compile in about 1% less time at `-O3`.
+
 ## What did not help
 
 - More or fewer threads, or different thread priorities.
 - Building the compiler for size.
 - FTLC's own profile-guided build, in place of Clang's.
+- Clang's `-O3` in place of `-O2` for the compiler itself.
+- When functions that call each other are inlined, waiting for fewer of them. Half of the waits could go, but the ones
+  that remain take as long.
 
 ## What is left
 

@@ -48,12 +48,15 @@ rm -f raw/*
 # FTLC_PROFILE makes ftlc leave through exit(), which writes the profile.
 export FTLC_PROFILE=/dev/null
 LLVM_PROFILE_FILE=raw/self.profraw quiet plain/ftlc $flags $memo "$top/src/unity.cpp" -o programs/ftlc
-xargs -P 4 -L 1 sh -c 'LLVM_PROFILE_FILE=raw/t$0.profraw plain/ftlc -w "$1" "$2" -o programs/t$0 2>/dev/null' < jobs
+for d in "$top"/tests/programs/*/; do
+    for o in -O0 -O3; do n=$((n + 1)); echo "$n $o -DHAVE_UNISTD_H -I$d" $(ls "$d"*.c "$d"*.cc "$d"*.cpp 2>/dev/null); done
+done >> jobs
+xargs -P 4 -L 1 sh -c 'LLVM_PROFILE_FILE=raw/t$0.profraw plain/ftlc -w "$@" -o programs/t$0 2>/dev/null' < jobs
 unset FTLC_PROFILE
 cmp programs/ftlc stage2/ftlc
 "$profdata" merge -o small.profdata raw/t*.profraw
 # Everyday compiles count more than one of a large program.
-"$profdata" merge -weighted-input=6,small.profdata -weighted-input=1,raw/self.profraw -o all.profdata
+"$profdata" merge -weighted-input=12,small.profdata -weighted-input=1,raw/self.profraw -o all.profdata
 "$profdata" order small.profdata -o names.txt
 sed -e '/^#/d' -e 's/^/_/' names.txt > order.txt
 rm -f raw/*
@@ -65,6 +68,6 @@ link fast/ftlc.o fast/ftlc -Wl,-order_file,order.txt
 # It must write the same programs as the ftlc built with ftlc.
 quiet fast/ftlc $flags $memo "$top/src/unity.cpp" -o programs/ftlc
 cmp programs/ftlc stage2/ftlc
-xargs -P 4 -L 1 sh -c 'mkdir -p programs/$0a programs/$0b && stage2/ftlc -w "$1" "$2" -o programs/$0a/p 2>/dev/null &&
-    fast/ftlc -w "$1" "$2" -o programs/$0b/p 2>/dev/null && cmp programs/$0a/p programs/$0b/p' < jobs
+xargs -P 4 -L 1 sh -c 'mkdir -p programs/$0a programs/$0b && stage2/ftlc -w "$@" -o programs/$0a/p 2>/dev/null &&
+    fast/ftlc -w "$@" -o programs/$0b/p 2>/dev/null && cmp programs/$0a/p programs/$0b/p' < jobs
 echo "built $out/fast/ftlc: the same output as $out/stage2/ftlc on $((n + 1)) programs"
