@@ -3,7 +3,7 @@
 ## bubble-ftlc
 
 Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except that
-[kept headers](command-line.md#kept-headers) can change the order of functions and data.
+the [header cache](command-line.md#the-header-cache) can change the order of functions and data.
 
 - A changed file compiles again with its headers already read, on by default on a Mac. This also works with `-c`, and for
   programs of several files, where the other files are kept too (in C++, those that come before the changed one). Functions that did not change keep their machine code.
@@ -14,7 +14,7 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except 
   `concept`, a `requires` or a default argument looks for.
   Builds of bubble-ftlc from before this change have the fault. Full compiles never had it.
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from
-  using kept headers.
+  using the header cache.
 - The compile already starts when the file is saved.
 - `ftlc run` starts programs from memory on a Mac, when ftlc was built with Clang, without the wait of 100 ms or more
   for a new executable file. macOS then does not examine that file for malware; `FTLC_RUN_MEMORY=0` turns this off.

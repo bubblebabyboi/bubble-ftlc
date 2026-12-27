@@ -45,7 +45,7 @@ same way.
 ftlc run -O2 tests/small.cpp edits $after
 ```
 
-`edits` tests [kept headers](command-line.md#kept-headers). It changes programs in ten ways and compiles each version
+`edits` tests the [header cache](command-line.md#the-header-cache). It changes programs in ten ways and compiles each version
 with a helper and without: messages and status must be the same, and the programs must print the same. For half of the
 changes the helper has time to begin when the file is saved. Only an ftlc built by Clang does that.
 

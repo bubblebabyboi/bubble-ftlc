@@ -55,7 +55,7 @@ which cannot look up the system's functions by name. A change to what `macho.cpp
 `FTLC_RUN_MEMORY=trace` prints which way a program was started, and the `runs` test fails when one was started the wrong
 way.
 
-## Kept headers
+## The header cache
 
 A helper (`src/driver/keep_headers.cpp`) compiles a file with everything after its last `#include` skipped, and stops
 when the parser gets there. It then reads ahead: first the function bodies the headers need, which are otherwise read
@@ -127,6 +127,6 @@ to 128 KB from its chunks and keeps the freed ones in lists by size. Larger bloc
 ## The rule for changes
 
 A change that makes the compiler faster must not change what it writes. Every one in this fork was checked by
-comparing whole programs byte for byte. The one exception is [kept headers](#kept-headers), where functions and data can
+comparing whole programs byte for byte. The one exception is [header cache](#the-header-cache), where functions and data can
 be in another order. When you compare two compilers, give the outputs the same file name in two
 directories: macOS puts the name in the program's signature.

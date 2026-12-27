@@ -33,7 +33,7 @@ Two results are missing. FTLC's source does not support GCC on macOS, and Clang 
 
 ## After an edit
 
-The same nine codebases with default settings, so bubble-ftlc [keeps headers](command-line.md#kept-headers). The program was
+The same nine codebases with default settings, so bubble-ftlc uses its [header cache](command-line.md#the-header-cache). The program was
 compiled before, one of its files gets another function at the end, and it is compiled again: at once, or 0.3 seconds after
 the file was saved. In that time bubble-ftlc has already begun. Median of 12 edits (8 for "at once").
 
@@ -61,7 +61,7 @@ the file was saved. In that time bubble-ftlc has already begun. Median of 12 edi
 - **Compare these times with each other**, not with the full compiles above. Before each of these builds the Mac had nothing
   to do for a moment, and then it slows down. So both compilers take longer here.
 - **fmt and tinyxml2** gain only what a full compile gains. They are C++ programs of two files, and the edited one is not
-  the last in the command: bubble-ftlc does not use kept headers for those.
+  the last in the command: bubble-ftlc does not use the header cache for those.
 - **zstd** is compiled in the ordinary way too, and **FTLC itself** is one file that includes all the others, so all of it is
   compiled each time.
 
@@ -94,9 +94,9 @@ The script for the `ftlc run` table is not in this repository. The one for the o
   They were made with an older script, next to FTLC and an older bubble-ftlc. In a check of five codebases
   with both scripts, FTLC took 0.1 to 3.8 ms longer with the old one, and bubble-ftlc 0.3 to 0.6 ms. This was not
   checked for GCC and Clang.
-- **No caches**, no kept headers and no precompiled headers.
+- **No caches**, so no header cache either, and no precompiled headers.
 - **Same output:** FTLC and bubble-ftlc wrote identical programs for all nine codebases at `-O0`, `-O3` and `-Os`. This
-  is about ordinary compiles. Kept headers can change the order of functions and data.
+  is about ordinary compiles. The header cache can change the order of functions and data.
 
 | Compiler | Version |
 |---|---|
