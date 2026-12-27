@@ -44,13 +44,16 @@ the optimizer or the code generator.
 
 ## Starting programs from memory
 
-For `ftlc run` on a Mac, `src/driver/run_image.cpp` does the work of the system's loader. ftlc replaces itself with a new
-ftlc that has the program's path in `FTLC_RUN_IMAGE`. That one maps the program's segments, adjusts its pointers, looks up
-its system functions, sets the memory protections and calls its start, before ftlc does anything else.
+For `ftlc run` on a Mac, `src/driver/run_image.cpp` does the work of the system's loader. ftlc replaces itself with a
+new ftlc that has the program's path in `FTLC_RUN_IMAGE`, next to the descriptor of its lock. That one maps the
+program's segments, adjusts its pointers, looks up its system functions, sets the memory protections and calls its
+start, before ftlc does anything else.
 
 It knows only what `src/os/macos/macho.cpp` writes. Anything else in the file, such as a second library, makes it start
-the file in the ordinary way. A change to what `macho.cpp` writes needs the same change here. `FTLC_RUN_MEMORY=trace`
-prints which way a program was started, and the `runs` test fails when one was not started from memory.
+the file in the ordinary way. ftlc has to be built by Clang for this: a program built by ftlc has its own C library,
+which cannot look up the system's functions by name. A change to what `macho.cpp` writes needs the same change here.
+`FTLC_RUN_MEMORY=trace` prints which way a program was started, and the `runs` test fails when one was started the wrong
+way.
 
 ## Kept headers
 

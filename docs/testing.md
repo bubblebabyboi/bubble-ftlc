@@ -48,12 +48,16 @@ ftlc run -O2 tests/small.cpp edits $after
 `edits` tests [kept headers](command-line.md#kept-headers). It changes programs in ten ways and compiles each version
 with a helper and without: messages and status must be the same, and the programs must print the same.
 
-```sh
-ftlc run -O2 tests/small.cpp runs $after
-```
-
 `runs` tests [`ftlc run`](command-line.md#ftlc-run). On a Mac it starts programs from memory; this runs each one that way
-and from its file, and compares output, messages and status. Some of the programs crash, abort or throw on purpose.
+and from its file, and compares output, messages and status. Some of the programs crash, abort or throw on purpose. Then
+it runs one program eight times at once, just after a change.
+
+Only an ftlc built by Clang starts programs from memory, so this test needs one. A build without the profile will do:
+
+```sh
+FTLC_ONLY=clang src/tools/macos_clang.sh build/clang
+ftlc run -O2 tests/small.cpp runs build/clang/plain/ftlc
+```
 
 The small programs cannot show everything. Large functions, and groups of thousands of functions that call each other,
 only turn up in programs like SQLite. Before a pull request that changes how work is split over threads, also compare

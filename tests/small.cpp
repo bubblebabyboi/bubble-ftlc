@@ -217,6 +217,7 @@ static int runs(const std::string& ftlc) {
     struct Job {
         std::string name;
         Args flags;
+        bool from_memory = true;
     };
     std::vector<Job> jobs;
     for (const std::string& f : sources("src/tools/train"))
@@ -241,9 +242,18 @@ static int runs(const std::string& ftlc) {
     const fs::path top = fs::absolute(work / "runs");
     fs::remove_all(top), fs::create_directories(top);
     for (const auto& [name, text] : own) std::ofstream(top / name) << text, jobs.push_back({(top / name).string(), {}});
+    // These have to start from their file: one for a debugger, and one with a function that the system finds by name.
+    jobs.push_back({(top / "given.c").string(), {"-g"}, false});
+#if defined(__APPLE__)
+    std::ofstream(top / "found.c") <<
+        "#include <stdio.h>\n__attribute__((import_module(\"env\"), import_name(\"dlsym\"))) void* find(void*, const char*);\n"
+        "__attribute__((export_name(\"my_plugin_api\"))) int my_plugin_api(int x) { return x + 1; }\n"
+        "int main(void) { int (*f)(int) = (int (*)(int))find((void*)-2, \"my_plugin_api\"); puts(f ? \"found\" : \"missing\"); return f ? f(41) : 1; }\n";
+    jobs.push_back({(top / "found.c").string(), {}, false});
+#endif
     const size_t half = jobs.size();
     std::atomic<size_t> next = 0;
-    int wrong = 0, memory = 0;
+    int wrong = 0, memory = 0, other_way = 0;
     std::mutex mu;
     auto worker = [&] {
         for (size_t k; (k = next++) < 2 * half;) {
@@ -260,12 +270,19 @@ static int runs(const std::string& ftlc) {
                 append(a, j.flags), append(a, {j.name, "one", "two words"});
                 status[file] = run(a, "tests/small.cpp", (dir / "out").string(), (dir / "err").string()).status;
                 std::string errors = contents(dir / "err");
-                constexpr std::string_view note = "ftlc: run: from memory\n";
-                if (size_t at = errors.find(note); at != std::string::npos) errors.erase(at, note.size()), from_memory = true;
+                for (std::string_view note : {"ftlc: run: from memory\n", "ftlc: run: from its file\n"})
+                    if (size_t at = errors.find(note); at != std::string::npos)
+                        errors.erase(at, note.size()), from_memory = note.find("memory") != note.npos;
                 said[file] = steady(contents(dir / "out") + errors);
             }
             std::lock_guard lock(mu);
             memory += from_memory;
+            if (from_memory != j.from_memory) {
+                ++other_way;
+#if defined(__APPLE__)
+                std::println("{} {} {}: started from {}", j.name, level, j.flags.empty() ? "" : j.flags[0], from_memory ? "memory" : "its file");
+#endif
+            }
             if (status[0] == status[1] && said[0] == said[1]) continue;
             ++wrong;
             std::println("FAIL {} {}: status {} and {}\n--- from memory\n{}--- from its file\n{}", j.name, level, status[0], status[1],
@@ -277,10 +294,30 @@ static int runs(const std::string& ftlc) {
         for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;) pool.emplace_back(worker);
     }
     std::println("{} programs, {} started from memory, {} wrong", 2 * half, memory, wrong);
+
+    // One program, run by several at once just after it changed. The directory for programs is given relative to here.
+    int late = 0;
+    constexpr int rounds = 6, at_once = 8;
+    const std::string many = fs::relative(top / "many").string();
+    fs::create_directories(many);
+    for (int r = 0; r < rounds; ++r) {
+        std::ofstream(many + "/many.c") << "#include <stdio.h>\n#include <unistd.h>\nint main(void) { char b[4096]; long n = readlink(\"/proc/self/exe\", b, 4095);\n"
+                                           "  printf(\"" << r << " %c\\n\", n > 0 ? b[0] : '?'); return 0; }\n";
+        std::vector<std::jthread> pool;
+        for (int k = 0; k < at_once; ++k)
+            pool.emplace_back([&, k] {
+                const std::string out = many + "/out" + std::to_string(k), err = many + "/err" + std::to_string(k);
+                bool good = run({"/usr/bin/env", "FTLC_NOCACHE=0", "FTLC_CACHE_DIR=" + many + "/c", "FTLC_KEEP_HEADERS=0", ftlc, "run", "-w", many + "/many.c"},
+                                "", out, err).ok() && contents(out) == std::to_string(r) + " /\n";
+                std::lock_guard lock(mu);
+                if (!good && !late++) std::println("FAIL several at once: {}{}", contents(out).substr(0, 300), contents(err).substr(0, 300));
+            });
+    }
+    std::println("{} runs of one program, {} at once: {} wrong", rounds * at_once, at_once, late);
 #if defined(__APPLE__)
-    return wrong || size_t(memory) != 2 * half;
+    return wrong || late || other_way;
 #else
-    return wrong != 0;
+    return wrong || late;
 #endif
 }
 

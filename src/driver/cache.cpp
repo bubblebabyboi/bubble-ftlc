@@ -418,14 +418,22 @@ inline void store(const Config& c, const Hash128& m, Vec<Track::Entry> deps, con
 
 constexpr u64 stats_fold_bytes = 64 << 10;
 
+// type: 0 to read, 1 to write.
 inline bool record_lock(int fd, short type, bool wait) {
+#if defined(__APPLE__) && !defined(__FTLC__)
+    struct flock fl {};
+    fl.l_type = type ? F_WRLCK : F_RDLCK, fl.l_whence = SEEK_SET;
+    constexpr int set = F_SETLK, set_wait = F_SETLKW;
+#else  // Linux's, which ftlc's own library has everywhere
+    constexpr int set = 6, set_wait = 7;
     struct {
         short type, whence = 0;
         i64 start = 0, len = 0;
         int pid = 0, pad = 0;
     } fl{type};
+#endif
     int r;
-    while ((r = fcntl(fd, wait ? 7 : 6 , &fl)) < 0 && wait && errno == EINTR) {}
+    while ((r = fcntl(fd, wait ? set_wait : set, &fl)) < 0 && wait && errno == EINTR) {}
     return r == 0;
 }
 

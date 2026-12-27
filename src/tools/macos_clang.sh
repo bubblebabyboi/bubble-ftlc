@@ -2,6 +2,7 @@
 # Builds ftlc for the Mac it runs on with Clang and a profile measured there: docs/build.md, "A faster ftlc for one Mac".
 # Usage, from the top directory: src/tools/macos_clang.sh <build directory> [<ftlc to start from>]
 # With FTLC_ONLY=1 it stops at <build directory>/stage2/ftlc, built by ftlc itself: seconds, and no Clang needed.
+# With FTLC_ONLY=clang it goes on to <build directory>/plain/ftlc, built by Clang but not made fast, for the tests.
 set -euo pipefail
 top=$PWD out=${1:?usage: src/tools/macos_clang.sh <build directory> [<ftlc>]} first=${2:-ftlc}
 llvm=${LLVM:-/opt/homebrew/opt/llvm}
@@ -31,7 +32,7 @@ xargs -P 4 -L 1 sh -c 'FTLC_RTMEMO_RECORD="$PWD/rtmemo/$0" stage1/ftlc -w "$1" "
 ./mkembed --rtmemo rtmemo gen
 memo=-DFTLC_RTMEMO_IMAGE=$(shasum -a 256 gen/rtmemo.inc | cut -c1-64)
 quiet stage1/ftlc $flags $memo "$top/src/unity.cpp" -o stage2/ftlc
-[ -z "${FTLC_ONLY:-}" ] || { echo "built $out/stage2/ftlc"; exit 0; }
+[ -z "${FTLC_ONLY:-}" ] || [ "$FTLC_ONLY" = clang ] || { echo "built $out/stage2/ftlc"; exit 0; }
 
 # -ffp-contract=off: constants are folded with the arithmetic the source states.
 build="$clang -std=c++23 -O2 -w -mcpu=native -ffp-contract=off -fno-math-errno $target $memo -I$top/src -Igen"
@@ -39,6 +40,12 @@ link() { # The C++ library inside, and no exported operator new: dyld would patc
     "$clang" "$1" -o "$2" -nostdlib++ "$llvm/lib/c++/libc++.a" "$llvm/lib/c++/libc++abi.a" -Wl,-dead_strip \
         -Wl,-no_exported_symbols "${@:3}" 2> >(grep -v 'was built for newer' >&2)
 }
+if [ "${FTLC_ONLY:-}" = clang ]; then
+    $build -O1 -c "$top/src/unity.cpp" -o plain/ftlc.o
+    link plain/ftlc.o plain/ftlc
+    echo "built $out/plain/ftlc"
+    exit 0
+fi
 echo "3/5 an instrumented ftlc with Clang (minutes)"
 $build -fprofile-generate -mllvm -pgo-temporal-instrumentation -c "$top/src/unity.cpp" -o plain/gen.o
 link plain/gen.o plain/ftlc -fprofile-generate

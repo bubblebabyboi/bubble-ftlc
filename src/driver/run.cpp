@@ -315,7 +315,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
             for (String& a : prog_args) av.push_back(a.data());
             av.push_back(nullptr);
             std::fflush(nullptr);
-            execv(RunImage::to_start(exe), av.data());
+            execv(RunImage::to_start(exe, lock), av.data());
             fatal("cannot run '{}': {}", exe, std::strerror(errno));
         }
     }
