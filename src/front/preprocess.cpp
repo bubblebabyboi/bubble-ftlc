@@ -3693,12 +3693,15 @@ struct Preprocessor {
         const bool in_place = f < n && !moved_by[f] && base != first && lx.plugins_used.empty();
         const u32 by = base - first - (f < n ? moved_by[f] : 0);
         if (in_place) moved_by[f] = by;
-        else own.assign(s.p, s.p + s.n);
+        else own.clear(), own.reserve(s.n);
         Token* const to = in_place ? const_cast<Token*>(s.p) : own.data();
         static const u32 sym_support = interner().intern("__ftl_support");
         bool support = false;
-        for (Token* at_token = to; at_token != to + s.n; ++at_token) {
-            Token& t = *at_token;
+        for (usize k = 0; k < s.n; ++k) {
+            // Copied a few pages at a time, so that the copies are still in the cache when their lines are moved.
+            constexpr usize piece = 512;
+            if (!in_place && k % piece == 0) own.insert(own.end(), s.p + k, s.p + min(s.n, k + piece));
+            Token& t = to[k];
             t.line += by;
             if (t.kind == Tok::Ident && t.sym == sym_support) support = !support;
             if (t.kind == Tok::StrLit) {
