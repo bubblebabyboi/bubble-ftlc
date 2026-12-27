@@ -4,7 +4,7 @@ Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs
 **the programs it writes are identical, byte for byte, to upstream's.** Kept headers, below, are the one exception: they
 can change the order of functions and data.
 
-Together the changes take about 13% off a full compile. After an edit, a program with large headers compiles 2 to 3
+Together the changes take about 25% off a full compile. After an edit, a program with large headers compiles 2 to 3
 times as fast as with upstream's compiler, and `ftlc run` is 5 to 7 times as fast. With longer pauses between the edits
 the gain can be smaller. [Benchmarks](benchmarks.md) has these numbers. The ones below are for one change at a time,
 measured when it was made.
@@ -148,7 +148,8 @@ SQLite in about 1%.
 
 When one command compiles several C files, each reads its headers again. The tokens are now copied a few pages at a time, so
 that they are still in the cache when their lines are moved. And a header that is reached by two paths, such as
-`compress/../common/mem.h` and `common/mem.h`, is read from disk once. @@TIMES@@
+`compress/../common/mem.h` and `common/mem.h`, is read from disk once. zstd compiles in 6% less time at
+`-O0`. Lua and zlib, with few such headers, did not change.
 
 ### Less work on every thread
 
