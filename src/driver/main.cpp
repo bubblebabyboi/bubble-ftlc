@@ -3525,7 +3525,7 @@ StringView uncached_variable() {
     static constexpr StringView same_output[] = {"FTLC_CACHE=", "FTLC_CACHE_DIR=", "FTLC_CACHE_SIZE=",
         "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_MIN_PARALLEL_WORK=",
         "FTLC_VERIFY_IR=", "FTLC_RUN_CACHE_MAX=", "FTLC_DIFF_TIMEOUT=", "FTLC_REQUIRE_LEVEL=",
-        "FTLC_LINK_AGAIN=", "FTLC_KEEP_HEADERS=", "FTLC_RUN_MEMORY="};
+        "FTLC_LINK_AGAIN=", "FTLC_KEEP_HEADERS=", "FTLC_COMPILE_ON_SAVE=", "FTLC_RUN_MEMORY="};
     for (char** e = environ; *e; ++e) {
         StringView v(*e);
         if (v.starts_with("FTLC_") && none_of(same_output, [&](StringView a) { return v.starts_with(a); }))

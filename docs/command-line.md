@@ -89,7 +89,11 @@ compiles one source file, to a program or with `-c`, and takes at least 10 ms.
 | `--keep-headers=off`, `FTLC_KEEP_HEADERS=0` | never |
 | `FTLC_KEEP_HEADERS=trace` | also say after each compile whether a helper did it |
 
-A helper ends after 10 minutes without work, and there are at most 4. One takes 10 to 150 MB of memory,
+The helper also starts to compile when you save the file, so part of the work is done, or all of it, when your command
+comes. It writes nothing until then. After 8 versions in a row that no command asked for, it stops doing this until the next
+command. `FTLC_COMPILE_ON_SAVE=0` turns it off.
+
+A helper ends after 10 minutes without a command, and there are at most 4. One takes 10 to 150 MB of memory,
 depending on the headers. A change to a header, to the options or to the
 compiler is noticed, and the file is then compiled in the ordinary way.
 

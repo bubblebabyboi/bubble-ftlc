@@ -66,6 +66,11 @@ Then it calls `fork()`. The new process has all of that in memory, and waits for
 comes, the process lexes the new text, puts it in the place of the skipped part and compiles on as usual, while the
 helper makes the next copy. `src/front/header_pause.h` describes the part inside the compiler.
 
+On a Mac the helper also watches the file (`Watch`, with `kqueue`). When it is saved, the waiting process gets the new
+text at once and compiles it, but stops in `before_output()`, before it writes anything. If a command then asks for
+exactly this text, it gets the go-ahead. If the file is saved again or the command brings another text, that process is
+stopped, and the next copy starts over.
+
 What keeps it correct:
 
 - Before each use, the helper checks every file the headers came from, and every place where a header was looked for.

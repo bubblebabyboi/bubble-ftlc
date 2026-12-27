@@ -5,6 +5,9 @@
 // next compile of the file with the same options sends it the rest of the file. The helper forks, and the new process
 // goes on from there: src/front/header_pause.h.
 //
+// On a Mac the helper also watches the file, and starts to compile it when it is saved. The new process then waits before
+// it writes anything, until a command asks for just this text.
+//
 // The helper is only a shortcut. If anything is not as it was, the compile is done in the ordinary way, and a new helper
 // is started after it.
 
@@ -21,6 +24,7 @@
 #if defined(__APPLE__) && !defined(__FTLC__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <sys/event.h>
 #include <sys/mman.h>
 #endif
 
@@ -28,6 +32,8 @@ namespace KeepHeaders {
 using namespace Ftl;
 
 constexpr int idle_seconds = 600, look_seconds = 15, max_helpers = 4;
+// So many saved versions in a row that nobody asked for, and the helper waits for the next command.
+constexpr int max_unasked = 8;
 // Without --keep-headers: a compile this short is not worth a helper.
 constexpr double least_ms = 10;
 constexpr usize max_memory = usize{512} << 20;
@@ -183,9 +189,9 @@ struct Request {
     u64 size, dir_device, dir_file;
     u32 mask, version;
 };
-constexpr u32 request_version = 2;
+constexpr u32 request_version = 3;
 struct Answer {
-    u32 done = 0, status = 0;
+    u32 done = 0, status = 0;  // done: 2 when the compile began before the command
     u64 said = 0;
 };
 
@@ -276,9 +282,15 @@ int go_ahead = -1, tell_done = -1;
 void (*after_compile)(void*) = nullptr;
 void* after_compile_arg = nullptr;
 
+struct Go {
+    u32 ok, mask;
+};
+
 // A new process waits here until the one that started it knows that the outcome is good.
 void before_output() {
-    if (char ok = 0; go_ahead >= 0 && (!read_all(go_ahead, &ok, 1) || ok != 1)) _exit(97);
+    if (go_ahead < 0) return;
+    if (Go go{}; read_all(go_ahead, &go, sizeof go) && go.ok) umask(mode_t(go.mask));
+    else _exit(97);
     go_ahead = -1;
 }
 
@@ -317,8 +329,50 @@ void warm_memory() {
 void warm_memory() {}
 #endif
 
+void stop(Worker& w) {
+    if (!w.pid) return;
+    kill(w.pid, SIGKILL);
+    while (waitpid(w.pid, nullptr, 0) < 0 && errno == EINTR) {}
+    close(w.to), close(w.from), w = {};
+}
+
+// Says when the main file may have changed. Editors write into it, or put another file in its place.
+struct Watch {
+    int queue = -1;
+#if defined(__APPLE__) && !defined(__FTLC__)
+    int file = -1;
+
+    void look(int fd) {
+        struct kevent e;
+        EV_SET(&e, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME, 0, nullptr);
+        kevent(queue, &e, 1, nullptr, 0, nullptr);
+    }
+    void look_at_file() {
+        if (file >= 0) close(file);
+        if ((file = open(input, O_EVTONLY | O_CLOEXEC)) >= 0) look(file);
+    }
+    void begin() {
+        if (const char* v = std::getenv("FTLC_COMPILE_ON_SAVE"); v && std::strcmp(v, "0") == 0) return;
+        const String path = input;
+        const usize slash = path.rfind('/');
+        const int dir = open(slash == String::npos ? "." : path.substr(0, slash + 1).c_str(), O_EVTONLY | O_CLOEXEC);
+        if (dir < 0 || (queue = kqueue()) < 0) return;
+        look(dir), look_at_file();
+    }
+    void take() {
+        struct kevent e[8];
+        const timespec now{};
+        while (kevent(queue, nullptr, 0, e, 8, &now) == 8) {}
+        look_at_file();
+    }
+#else
+    void begin() {}
+    void take() {}
+#endif
+};
+
 // False in the new process, when there is a rest to compile.
-bool make_worker(Worker& w) {
+bool make_worker(Worker& w, const Worker& other) {
     Helper& h = *helper;
     int p[2], back[2];
     if (pipe(p) != 0 || pipe(back) != 0) leave();
@@ -330,13 +384,13 @@ bool make_worker(Worker& w) {
         return true;
     }
     close(p[1]), close(back[0]), close(h.listener);
+    if (other.pid) close(other.to), close(other.from);
     go_ahead = p[0], tell_done = back[1];
     warm_memory();
     Request q{};
     if (!read_all(p[0], &q, sizeof q)) _exit(0);
     h.text.resize(q.size);
     if (!read_all(p[0], h.text.data(), q.size)) _exit(0);
-    umask(mode_t(q.mask));
     use_all_jobs();
     h.rest = StringView(h.text).substr(h.headers.size());
     for (Track::Entry& e : Track::recorder->entries)
@@ -361,19 +415,59 @@ void wait(HeaderPause&) {
         give_up();
     }
     h.socket_id = st.st_ino;
-    Worker next;
+    // `next` waits for a text; `ahead` compiles `saved`, which nobody has asked for yet.
+    Worker next, ahead;
+    String saved;
+    bool saved_same = false;
+    int unasked = 0;
     Vec<pid_t> gone;
-    if (!make_worker(next)) return;
-    for (int idle = 0;;) {
-        pollfd p{h.listener, POLLIN, 0};
-        int ready = poll(&p, 1, look_seconds * 1000);
+    using Clock = std::chrono::steady_clock;
+    auto last = Clock::now();
+    const mode_t own_mask = umask(0);
+    umask(own_mask);
+    auto fits = [&](StringView text) { return text.starts_with(h.headers) && header_part(text) == h.headers.size(); };
+    auto send = [&](const Worker& w, const String& text) {
+        const Request q{text.size(), 0, 0, u32(own_mask), request_version};
+        return write_all(w.to, &q, sizeof q) && write_all(w.to, text.data(), text.size());
+    };
+    auto same_choice = [&](StringView text) { return h.same_choice(h.choice_arg, text.substr(h.headers.size())); };
+    auto forget_saved = [&] {
+        stop(ahead);
+        forget_said();
+    };
+    // False in a new process.
+    auto compile_saved = [&] {
+        String text;
+        if (unasked >= max_unasked || !read_regular_file(input, text) || text == (ahead.pid ? saved : h.text)) return true;
+        forget_saved();
+        if (text.size() > max_text || text == h.text || !fits(text)) return true;
+        if (!send(next, text)) leave();
+        ahead = next, next = {}, saved = std::move(text), ++unasked;
+        saved_same = same_choice(saved);
+        return make_worker(next, ahead);
+    };
+    if (!make_worker(next, ahead)) return;
+    Watch watch;
+    watch.begin();
+    if (watch.queue >= 0 && !compile_saved()) return;
+    for (;;) {
+        pollfd p[2] = {{h.listener, POLLIN, 0}, {watch.queue, POLLIN, 0}};
+        int ready = poll(p, watch.queue >= 0 ? 2 : 1, look_seconds * 1000);
         if (ready < 0 && errno != EINTR) leave();
-        if (ready <= 0) {
+        if (ready <= 0 || !p[0].revents) {
             // Another helper may have taken the place of this one.
-            if ((idle += look_seconds) >= idle_seconds || lstat(socket_path.c_str(), &st) != 0 || st.st_ino != h.socket_id) leave();
+            if (Clock::now() - last >= std::chrono::seconds(idle_seconds) || lstat(socket_path.c_str(), &st) != 0
+                || st.st_ino != h.socket_id) {
+                stop(ahead);
+                leave();
+            }
+            if (ready > 0 && p[1].revents) {
+                watch.take();
+                if (!compile_saved()) return;
+            }
             continue;
         }
-        idle = 0;
+        last = Clock::now(), unasked = 0;
         // make_room() goes by the time of the last use.
         utimensat(AT_FDCWD, socket_path.c_str(), nullptr, 0);
         int c = accept(h.listener, nullptr, nullptr);
@@ -388,37 +482,44 @@ void wait(HeaderPause&) {
         if (read_all(c, &q, sizeof q) && q.version == request_version && q.size <= max_text
             && q.dir_device == here.dir_device && q.dir_file == here.dir_file) {
             h.text.resize(q.size);
-            if (read_all(c, h.text.data(), q.size) && h.text.starts_with(h.headers)
-                && header_part(h.text) == h.headers.size() && inputs_hold(rec)
-                && write_all(next.to, &q, sizeof q) && write_all(next.to, h.text.data(), q.size)) {
-                const bool same = h.same_choice(h.choice_arg, StringView(h.text).substr(h.headers.size()));
-                const char go = same;
-                write_all(next.to, &go, 1);
-                int status = -1;
-                u8 end = 0;
-                if (read_all(next.from, &end, 1)) gone.push_back(next.pid);
-                else {
-                    while (waitpid(next.pid, &status, 0) < 0 && errno == EINTR) {}
-                    end = WIFEXITED(status) ? u8(WEXITSTATUS(status)) : 97;
+            if (read_all(c, h.text.data(), q.size) && fits(h.text) && inputs_hold(rec)) {
+                const bool begun = ahead.pid && saved == h.text;
+                if (!begun) forget_saved();
+                Worker& w = begun ? ahead : next;
+                if (begun || send(w, h.text)) {
+                    const Go go{begun ? saved_same : same_choice(h.text), q.mask};
+                    write_all(w.to, &go, sizeof go);
+                    int status = -1;
+                    u8 end = 0;
+                    if (read_all(w.from, &end, 1)) gone.push_back(w.pid);
+                    else {
+                        while (waitpid(w.pid, &status, 0) < 0 && errno == EINTR) {}
+                        end = WIFEXITED(status) ? u8(WEXITSTATUS(status)) : 97;
+                    }
+                    words.resize(usize(max<off_t>(said(), 0)));
+                    if (go.ok && end <= 1 && pread(2, words.data(), words.size(), 0) == ssize_t(words.size()))
+                        answer = {begun ? 2u : 1u, end, words.size()};
+                    forget_said();
+                    close(w.to), close(w.from), w = {};
                 }
-                words.resize(usize(max<off_t>(said(), 0)));
-                if (same && end <= 1 && pread(2, words.data(), words.size(), 0) == ssize_t(words.size()))
-                    answer = {1, end, words.size()};
-                forget_said();
-                close(next.to), close(next.from), next = {};
             }
         }
         if (write_all(c, &answer, sizeof answer) && answer.done) write_all(c, words.data(), words.size());
         close(c);
-        if (!answer.done) leave();
+        if (!answer.done) {
+            stop(ahead);
+            leave();
+        }
         if (after_compile && !gone.empty()) {
             // The process still writes to the cache after it has answered.
             while (waitpid(gone.back(), nullptr, 0) < 0 && errno == EINTR) {}
             gone.pop_back();
             after_compile(after_compile_arg);
+            // What was made before does not know what is in the cache now.
+            if (next.pid) stop(next);
         }
         erase_if(gone, [](pid_t p) { return waitpid(p, nullptr, WNOHANG) != 0; });
-        if (!next.pid && !make_worker(next)) return;
+        if (!next.pid && !make_worker(next, ahead)) return;
     }
 }
 
@@ -513,7 +614,7 @@ int compiled() {
     close(s);
     signal(SIGPIPE, old_pipe);
     leave_one = !answer.done;
-    if (trace) std::fprintf(stderr, "ftlc: kept headers: %s\n", answer.done ? "used" : "none");
+    if (trace) std::fprintf(stderr, "ftlc: kept headers: %s\n", answer.done == 2 ? "used, compiled when it was saved" : answer.done ? "used" : "none");
     if (!answer.done) return -1;
     std::fwrite(words.data(), 1, words.size(), stderr);
     return int(answer.status);

@@ -227,7 +227,7 @@ static int edits(const std::string& ftlc) {
     };
     constexpr std::string_view note = "ftlc: kept headers: ";
     std::atomic<size_t> next = 0;
-    int wrong = 0, used = 0, total = 0, others_used = 0, others = 0;
+    int wrong = 0, used = 0, total = 0, others_used = 0, others = 0, on_save = 0;
     std::mutex mu;
     auto worker = [&] {
         for (size_t k; (k = next++) < jobs.size();) {
@@ -241,7 +241,9 @@ static int edits(const std::string& ftlc) {
                 std::ofstream(file) << original << changes[n].second;
                 std::string out = (dir / "program").string(), said[2], printed[2];
                 Result r[2];
-                for (int with : {0, 1}) {
+                // The compile without a helper gives the other one time to begin when the file is saved. Every second change
+                // is asked for at once.
+                for (int with : {int(n % 2), int(1 - n % 2)}) {
                     fs::remove(out);
                     Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc};
                     append(a, j.options), append(a, {file, "-o", out});
@@ -254,10 +256,11 @@ static int edits(const std::string& ftlc) {
                         printed[with] = std::to_string(p.status) + contents(dir / "printed");
                     }
                 }
-                bool by_helper = false;
+                bool by_helper = false, saved = false;
                 if (size_t at = said[1].find(note); at != std::string::npos) {
                     size_t end = said[1].find('\n', at);
-                    by_helper = said[1].substr(at + note.size(), end - at - note.size()) == "used";
+                    const std::string how = said[1].substr(at + note.size(), end - at - note.size());
+                    by_helper = how.starts_with("used"), saved = how != "used" && by_helper;
                     said[1].erase(at, end + 1 - at);
                 }
                 // Without a helper, an open comment is reported at the header that comes after it.
@@ -265,7 +268,7 @@ static int edits(const std::string& ftlc) {
                     && printed[0] == printed[1];
                 {
                     std::lock_guard lock(mu);
-                    wrong += !good;
+                    wrong += !good, on_save += saved;
                     // Versions that use other functions can need an ordinary compile now and then.
                     if (!j.changes) total += n > 0, used += n > 0 && by_helper;
                     else others += n > 0, others_used += n > 0 && by_helper;
@@ -286,7 +289,8 @@ static int edits(const std::string& ftlc) {
         std::vector<std::jthread> pool;
         for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;) pool.emplace_back(worker);
     }
-    std::println("{} changed programs, {} compiled from kept headers, {} wrong", total + others, used + others_used, wrong);
+    std::println("{} changed programs, {} compiled from kept headers, {} of them since they were saved, {} wrong", total + others,
+                 used + others_used, on_save, wrong);
     return wrong || used * 10 < total * 8 || others_used * 2 < others;
 }
 
