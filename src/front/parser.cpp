@@ -1781,6 +1781,26 @@ void Parser::leave_room_for_rest() {
     hp.usable &= !has_coro_ && !contract_words_ && !unit_langs_ && !view_on_;
 }
 
+// Whether the > or >> at a place surely ends the arguments of a template, as in List<T>::f(x). In a > ::f(x) it does not,
+// and where it could be either the answer is no.
+static bool ends_template_args(const Vec<Token>& toks, usize at) {
+    int open = 0;
+    for (usize k = at; k; --k) {
+        switch (toks[k].kind) {
+            case Tok::Gt: ++open; break;
+            case Tok::Shr: open += 2; break;
+            case Tok::Lt:
+                if (--open <= 0) return !open && toks[k - 1].kind == Tok::Ident;
+                break;
+            case Tok::Ident:
+            case Tok::ColonColon:
+            case Tok::KwConst: break;
+            default: return false;
+        }
+    }
+    return false;
+}
+
 // What a function of the headers can find in the rest of the file, when an ordinary compile reads its body at the end.
 void Parser::asks_ahead(const Func* f) {
     ahead_user_ |= !f->runtime || (f->cls && names_user_type(f->cls)) || (f->inst_of && names_user_type(f->ty));
@@ -1792,11 +1812,24 @@ void Parser::asks_ahead(const Func* f) {
         if (toks_[k].kind == Tok::LBrace) ++d;
         else if (toks_[k].kind == Tok::RBrace && --d <= 0) break;
         else if (!d && toks_[k].kind == Tok::Semi) break;
-        if (toks_[k].kind == Tok::Ident && toks_[k + 1].kind == Tok::LParen && toks_[k - 1].kind != Tok::ColonColon)
-            for (u32 n = from;; n = nss_[n].parent) {
-                asks_in(toks_[k].sym, n);
-                if (!n || lookup_in(n, toks_[k].sym, false)) break;
-            }
+        if (toks_[k].kind != Tok::Ident || (toks_[k + 1].kind != Tok::LParen && toks_[k + 1].kind != Tok::Lt)) continue;
+        usize first = k;
+        while (toks_[first - 1].kind == Tok::ColonColon && toks_[first - 2].kind == Tok::Ident) first -= 2;
+        const bool global = toks_[first - 1].kind == Tok::ColonColon;
+        if (first == k && !global) {
+            asks_from(toks_[k].sym, from);
+            continue;
+        }
+        if (global && ends_template_args(toks_, first - 2)) continue;
+        // n::f(x): in that namespace. A class has all of its functions already.
+        const Entry* in = nullptr;
+        for (u32 n = global ? 0 : from; first < k && !in; n = nss_[n].parent) {
+            in = lookup_in(n, toks_[first].sym);
+            if (!n) break;
+        }
+        for (usize q = first + 2; q < k && in && in->kind == EntryKind::Namespace; q += 2) in = lookup_in(u32(in->value), toks_[q].sym);
+        if (first == k) asks_in(toks_[k].sym, 0);
+        else if (in && in->kind == EntryKind::Namespace) asks_in(toks_[k].sym, u32(in->value));
     }
 }
 
@@ -1855,6 +1888,7 @@ void Parser::read_ahead() {
     lib_prefix_ = false;
     if (!hp.rehearse) return;
     ahead_ = reading_ahead_ = hp.reading = true;
+    Override std_too(using_std_, using_std_ || hp.rest_uses_std);
     read_queued();
     if (hp.exact_uses) {
         for (const Func* f : prog_.funcs) {
@@ -1973,11 +2007,12 @@ bool Parser::take_rest() {
         lx_.attrs[k].at += u32(rest_at_);
     }
     for (usize k = hosts; k < lx_.host_attrs.size(); ++k) lx_.host_attrs[k].at += u32(rest_at_);
-    bool throws = headers_throw_;
+    bool throws = headers_throw_, uses_std = false;
     if (cxx())
         for (usize k = 0; k < rest.size(); ++k) {
             const Token& t = rest[k];
             const Tok after = k + 1 < rest.size() ? rest[k + 1].kind : Tok::Eof, after2 = k + 2 < rest.size() ? rest[k + 2].kind : Tok::Eof;
+            uses_std |= t.kind == Tok::KwUsing && after == Tok::KwNamespace && after2 == Tok::Ident && rest[k + 2].sym == S_std;
             // What was read ahead has used the templates as they were. Specializations, and instantiations by name:
             const Tok last = k ? rest[k - 1].kind : Tok::Eof;
             if (ahead_ && t.kind == Tok::KwTemplate && last != Tok::Dot && last != Tok::Arrow && last != Tok::ColonColon
@@ -1996,7 +2031,7 @@ bool Parser::take_rest() {
                 || t.sym - S_contract_assert <= S_pre - S_contract_assert)
                 give_up();
         }
-    if (throws != has_exc_) give_up();
+    if (throws != has_exc_ || (ahead_ && cxx() && uses_std != hp.rest_uses_std)) give_up();
     std::copy(rest.begin(), rest.end(), toks_.begin() + rest_at_);
     prog_end_ = rest_at_ + rest.size();
     if (!cxx()) c_names(rest_at_, prog_end_);

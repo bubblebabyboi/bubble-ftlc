@@ -62,6 +62,13 @@ when the parser gets there. It then reads ahead: first the function bodies the h
 at the end of the file. After that a copy of the process compiles the file as it is now and reports which functions of
 the headers and the library it used, and the helper reads those too.
 
+**What reading ahead must not change.** At the end of the file such a body can find more than before it: another overload
+or operator, a specialization, the destructor of a class that the headers only declare, the program's own `operator new`.
+So the parser notes what the bodies look for by the types of their arguments, and in which namespaces (`asked_names_`), and
+which classes were not complete (`StructDef::before_rest`). When the rest declares any of that, it calls `give_up()`. The
+driver leaves a mark for this file, and the next helper pauses after the headers without reading anything ahead: then
+nothing has been looked up too early. `tests/small.cpp meanings` has a program for each of these rules.
+
 Then it calls `fork()`. The new process has all of that in memory, and waits for the next version of the file. When it
 comes, the process lexes the new text, puts it in the place of the skipped part and compiles on as usual, while the
 helper makes the next copy. `src/front/header_pause.h` describes the part inside the compiler.
@@ -77,10 +84,11 @@ files that the rest includes are found, read and turned into tokens with all oth
 same files in the same order, and finds them by name (`HeaderPause::files`).
 
 **Several files.** A program of several files is compiled as one text, whether it comes from sources or from `.o` files,
-which hold their source. The helper moves the file that changed last to the end and pauses after its headers
+which hold their source. In C the helper moves the file that changed last to the end and pauses after its headers
 (`pause_link()`). Everything that goes by the order of the files calls `give_up()` when the changed file was not the last
-one: start-up code, thread-local constructors, and the choice between two versions of a weak or inline function. See
-`Parser::check_order()` and `first_one_counts()`.
+one: start-up code, tables in sections, a name that only another file declares, and the choice between two versions of a
+weak or inline function. See `Parser::check_order()` and `first_one_counts()`. In C++ too much goes by the order, so there
+the changed file has to be the last one already.
 
 What keeps it correct:
 
@@ -88,8 +96,12 @@ What keeps it correct:
 - The library parts chosen for the new text must be the same as for the old one. This is checked while the new process
   compiles, and it writes nothing before the answer is there.
 - Reading ahead must not add anything that runs when the program starts.
-- For several files, only an answer without any message counts. With a message the ordinary build runs, which has them in
-  the order of the files.
+- Only a compile without errors counts, and for several files one without any message. Otherwise the ordinary build runs,
+  which finds the same error or none, and has the messages in the order of the files. The helper stays.
+- The new process writes only when the command that asked is still there. A command that was ended with Ctrl-C leaves
+  nothing behind.
+- What the rest looks up itself, such as `__has_include` or a file for `#embed`, is checked again right before the output is
+  written. `__TIME__` is never taken from a compile that began when the file was saved.
 - An object file lists the names it defines and needs, and a link takes files out of a library by them. So `find_stale()`
   leaves out what only an older version of the file used. It knows this from a record of which function used which.
 - Whatever else could make a difference calls `give_up()`, and the file is compiled in the ordinary way.

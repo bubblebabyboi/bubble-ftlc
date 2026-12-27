@@ -49,6 +49,15 @@ ftlc run -O2 tests/small.cpp edits $after
 with a helper and without: messages and status must be the same, and the programs must print the same. For half of the
 changes the helper has time to begin when the file is saved. Only an ftlc built by Clang does that.
 
+```sh
+ftlc run -O2 tests/small.cpp meanings $after
+```
+
+`meanings` does the same with small programs in which the file changes what its headers do: it adds an overload that a
+template in a header then uses, a specialization, an `operator new`, a `using namespace` and so on, and takes it away again.
+Such a mistake gives no message, only a program that does something else, so each new rule in the parser needs a program
+here. `SHOW=1` prints which builds a helper made.
+
 `links` and `sources` do the same for programs of several files, given as `.o` files or as sources in one command. Next to
 the real programs they use small ones where the order of the files matters. A helper has to leave most of those to an
 ordinary build, and the test fails when it does not.

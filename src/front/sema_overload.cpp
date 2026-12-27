@@ -3486,6 +3486,19 @@ void Parser::ask_name(u32 sym, const Vec<Expr*>& args) {
     const AdlSet& as = adl_set(args);
     for (u32 n : as.nss)
         if (n || as.global_user || in_runtime()) asks_in(sym, n);
+    if (!in_runtime()) asks_from(sym, cur_ns_);
+}
+// From a namespace outwards, to the nearest one that has the name.
+void Parser::asks_from(u32 sym, u32 ns) {
+    for (;; ns = nss_[ns].parent) {
+        asks_in(sym, ns);
+        if (!ns || lookup_in(ns, sym, false)) break;
+    }
+}
+// The rest of the file makes the names of one namespace visible in another one.
+void Parser::directive_ahead(u32 in, u32 target) {
+    for (const auto& [sym, nss] : asked_names_)
+        if (contains(nss, ns_effective(in)) && lookup_in(target, sym)) give_up();
 }
 void Parser::asks_in(u32 sym, u32 ns) {
     if (Vec<u32>& in = asked_names_[sym]; !contains(in, ns_effective(ns))) in.push_back(ns_effective(ns));

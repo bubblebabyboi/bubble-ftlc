@@ -10,7 +10,7 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
 - **It starts when you save.** The helper compiles a file as soon as it is saved, so the result is often ready before
   you ask for it.
 - **It works for programs of several files.** When one file changed, the build starts from all the others, already read.
-  They can be sources or `.o` files.
+  They can be sources or `.o` files. In C++ the changed file has to be the last one in the command.
 - **`ftlc run`, which compiles a program and starts it, starts it from memory.** So macOS does not hold up each new
   program to examine its file for malware.
 - **Every compile is faster too**, about TBD less time: the compiler is built with Clang and a profile of real programs,

@@ -292,11 +292,28 @@ bool source_in(const String& bytes, String& text) {
     return true;
 }
 
+// Whether a text has `using namespace std` anywhere. A comment counts too: then the parser finds that there is none.
+bool names_std_directive(StringView s) {
+    constexpr StringView word = "namespace";
+    auto past_blanks = [&](usize k) {
+        while (k < s.size() && (s[k] == ' ' || s[k] == '\t' || s[k] == '\n' || s[k] == '\r')) ++k;
+        return k;
+    };
+    for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
+        usize from = at;
+        while (from && (s[from - 1] == ' ' || s[from - 1] == '\t' || s[from - 1] == '\n' || s[from - 1] == '\r')) --from;
+        const usize name = past_blanks(at + word.size());
+        if (s.substr(0, from).ends_with("using") && s.substr(name).starts_with("std") && (name + 3 >= s.size() || !ident(s[name + 3]))) return true;
+    }
+    return false;
+}
+
 // What the helper compiles: see src/front/header_pause.h.
 String paused_text(const String& s) {
     const usize at = header_part(s, &helper->late_includes);
     if (!at) give_up();
     StringView rest = StringView(s).substr(at);
+    helper->rest_uses_std = names_std_directive(rest);
     helper->headers = s.substr(0, at);
     helper->text = s;
     helper->token_room = 16384 + rest.size() / 2;

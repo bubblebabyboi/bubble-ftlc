@@ -7,6 +7,10 @@ Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except 
 
 - A changed file compiles again with its headers already read, on by default on a Mac. This also works with `-c`, and for
   programs of several files, where the other files are kept too.
+- **Fixed: a build after an edit could give a wrong program**, without a message. It happened when the file itself changed
+  what a header does: a class that the header only declares, held by a `std::unique_ptr`, was never destroyed; the
+  program's own `operator new`, and its overloads, operators and specializations, were not used by functions of the header.
+  Builds of bubble-ftlc from before this change have the fault. Full compiles never had it.
 - The compile already starts when the file is saved.
 - `ftlc run` starts programs from memory on a Mac, when ftlc was built with Clang, without the wait of 100 ms or more
   for a new executable file. macOS then does not examine that file for malware; `FTLC_RUN_MEMORY=0` turns this off.

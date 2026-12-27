@@ -42,8 +42,9 @@ struct HeaderPause {
     // Starts a copy of the process that compiles the rest the file has now, and returns what it reports. In the copy,
     // it returns with `report_to` set. Without this function nothing is read ahead.
     Vec<u64> (*rehearse)(HeaderPause&) = nullptr;
-    // Whether bodies are read ahead at the moment.
-    bool reading = false;
+    // Whether bodies are read ahead at the moment, and whether the rest of the file seems to have `using namespace std`:
+    // that counts for them too.
+    bool reading = false, rest_uses_std = false;
     int report_to = -1;
     void (*report)(HeaderPause&, const Vec<u64>&) = nullptr;
     // Whether the library parts chosen from the words of the whole file are the same with this rest. This takes a while:

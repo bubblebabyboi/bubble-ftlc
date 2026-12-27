@@ -4445,6 +4445,7 @@ void Parser::using_directive() {
     expect(Tok::Semi);
     if (sym == S_std && q < 0) {
         if (cur_ns_ && depth() == 0 && !nss_[cur_ns_].using_std_pos) {
+            if (resumed && ahead_ && !in_runtime()) [[unlikely]] directive_ahead(cur_ns_, 0);
             nss_[cur_ns_].using_std_pos = in_runtime() || pos_ < user_start_ ? SIZE_MAX : pos_;
             forget_all_lookups();
         }
@@ -4454,6 +4455,7 @@ void Parser::using_directive() {
     if (!e || e->kind != EntryKind::Namespace) return;
     u32 target = u32(e->value);
     note_lookup_change();
+    if (resumed && ahead_ && depth() == 0 && !in_runtime()) [[unlikely]] directive_ahead(cur_ns_, target);
     if (depth() == 0) {
         forget_all_lookups();
         usize at = in_runtime() || pos_ < user_start_ ? 0 : pos_;

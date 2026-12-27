@@ -773,6 +773,8 @@ class Parser {
     bool names_user_type(Type* t, int depth = 0) const;
     void ask_name(u32 sym, const Vec<Expr*>& args);
     void asks_in(u32 sym, u32 ns);
+    void asks_from(u32 sym, u32 ns);
+    void directive_ahead(u32 in, u32 target);
     void asks_ahead(const Func* f);
     // The rest of the file adds to a template of the headers, which may have been used without that while reading ahead.
     void adds_to(const TemplateDef* t) const {
@@ -3868,7 +3870,7 @@ class Parser {
     Func* trailing_fn_ = nullptr;
     u64 lookup_gen_ = 0;
     Vec<u8> op_sym_;
-    void note_overload_decl(u32 sym);
+    void note_overload_decl(u32 sym, bool parameter = false);
     void note_lookup_change();
     struct NoUserOp {
         u32 sym, ns, floor, flags, vis;
