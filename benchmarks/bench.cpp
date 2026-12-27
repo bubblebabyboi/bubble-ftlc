@@ -127,6 +127,12 @@ int main(int argc, char** argv) {
     clean_environment();
     fs::create_directories(top / "out");
     std::vector<Case> cases;
+    for (const std::string& name : only) {
+        if (std::ranges::any_of(projects, [&](const Project& p) { return p.name == name; })) continue;
+        std::print(stderr, "no project {}; there are", name);
+        for (const Project& p : projects) std::print(stderr, " {}", p.name);
+        return std::println(stderr, ""), 2;
+    }
     for (const Project& p : projects) {
         if (!only.empty() && !has(only, p.name)) continue;
         Args files;
