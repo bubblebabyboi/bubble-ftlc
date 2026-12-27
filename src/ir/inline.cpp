@@ -351,17 +351,29 @@ class CallLists {
         if (fresh) it->second = scan(f);
         return it->second;
     }
+    // Callers and callees of calls that are no edges now, but can become some: a call before an Unreachable that is replaced,
+    // and one of fprintf, which lower_builtin_calls turns into one of __ftl_fd_write (null here).
+    const Vec<Pair<const Function*, const Function*>>& hidden() const { return hidden_; }
 
    private:
-    static Vec<Function*> scan(const Function* f, Vec<Function*>* every = nullptr) {
+    Vec<Function*> scan(const Function* f, Vec<Function*>* every = nullptr) {
         Vec<Function*> out;
         for (Inst* i : insts_of(*f))
             if (i->op == Op::Call) {
+                const Function* g = i->callee;
                 if (every) every->push_back(i->callee);
-                if (inlining_edge(i)) out.push_back(i->callee);
+                bool edge = inlining_edge(i), prints = g->is_runtime && i->ops.size() == 3 && g->name == "fprintf";
+                if (edge) out.push_back(i->callee);
+                if (prints || (!edge && inlining_callee(g) && i->ops.size() >= g->params.size())) [[unlikely]] {
+                    Guard lock(hidden_mu_);
+                    if (!edge) hidden_.push_back({f, g});
+                    if (prints) hidden_.push_back({f, nullptr});
+                }
             }
         return out;
     }
+    Mutex hidden_mu_;
+    Vec<Pair<const Function*, const Function*>> hidden_;
     UnorderedMap<const Function*, u32> pos_;
     Vec<Vec<Function*>> lists_, every_;
     UnorderedMap<const Function*, Vec<Function*>> extra_;
@@ -442,6 +454,223 @@ Vec<Vec<Function*>> call_graph_sccs(Module& m, CallLists& calls, const Vec<u8>* 
     }
     return sccs;
 }
+
+// Runs the groups of a call graph, each as soon as the groups that it calls are done, the most urgent one first. What a group
+// may use from another one is the same as if all groups of a level began after the last one of the level below: the functions
+// of groups of lower levels as those left them, and how many call sites all of these together added and removed.
+class GroupOrder {
+   public:
+    using Process = ::Function<void(usize, TaskQueue&)>;
+    // `callees` and `sites` (how many calls there are) are by function, in the order of the groups.
+    GroupOrder(const Vec<u32>& level, const Vec<u32>& group_of, const Vec<Vec<u32>>& callees, const Vec<u32>& sites,
+               const Vec<Pair<u32, u32>>& hidden)
+        : level_(level), first_(level.size() + 1, 0), at_(callees.size() + 1, 0),
+          missing_(new std::atomic<u32>[level.size()]()), done_(new std::atomic<bool>[level.size()]()),
+          urgency_(level.size(), 0), in_heap_(level.size(), 0) {
+        usize n = callees.size();
+        for (usize k = 0; k < n; ++k) at_[k + 1] = at_[k] + sites[k], first_[group_of[k] + 1] = u32(k + 1);
+        site_group_.resize(at_[n]);
+        Vec<u32> fill(at_.begin(), at_.end());
+        for (usize k = 0; k < n; ++k)
+            for (u32 g : callees[k])
+                if (g < n) site_group_[fill[g]++] = group_of[k];
+        for (auto [g, s] : hidden) hidden_[g].push_back(s);
+        for (usize s = 0; s < level.size(); ++s)
+            for_followers(s, [&](u32 c) { missing_[c].fetch_add(1, std::memory_order_relaxed); });
+    }
+
+    // Groups that call function k, or can without that being an edge of the graph. The former can repeat.
+    template <class F> void for_callers(usize k, F&& fn) const {
+        for (u32 e = at_[k], last = none; e < at_[k + 1]; ++e)
+            if (u32 s = site_group_[e]; s != last) fn(last = s);
+        if (hidden_.empty()) return;
+        if (auto it = hidden_.find(u32(k)); it != hidden_.end())
+            for (u32 s : it->second) fn(s);
+    }
+    bool hidden_callers(usize k) const { return !hidden_.empty() && hidden_.contains(u32(k)); }
+    // The groups of the call sites of function k that are there from the start, one entry for each, those of a group together.
+    Span<const u32> sites(usize k) const { return {site_group_.data() + at_[k], at_[k + 1] - at_[k]}; }
+    // The groups below group s that can change how many sites of function k there are: only those that reach it.
+    Vec<u32> below(usize s, usize k) const {
+        Vec<u32> out;
+        Marks<GroupOrder> seen(level_.size());
+        auto add = [&](u32 c) {
+            if (level_[c] < level_[s] && seen.m[c] != seen.g) seen.m[c] = seen.g, out.push_back(c);
+        };
+        for_callers(k, add);
+        for (usize at = 0; at < out.size(); ++at)
+            for (u32 f = first_[out[at]], e = first_[out[at] + 1]; f < e; ++f) for_callers(f, add);
+        return out;
+    }
+    bool done(usize s) const { return done_[s].load(std::memory_order_acquire); }
+    // Waits in group s for group t of a lower level. Meanwhile the thread runs others below the level of s, so no two groups can
+    // wait for each other: at first only those in `wanted`, as others keep it from going on here.
+    void wait(usize s, usize t, const Vec<u32>& wanted) {
+        constexpr u64 patience = 20'000;
+        constexpr int spins = 2'000;
+        u64 since = loop_clock(), seen = ~u64{0};
+        bool patient = true;
+        for (int tries = 0; !done(t); ++tries) {
+            u64 version = version_.load(std::memory_order_acquire);
+            bool still = loop_clock() - since < patience;
+            // The heap is searched again only after a change, or the search would keep it from those that change it.
+            if (version != seen || still != patient) {
+                seen = version, patient = still;
+                if (u32 next = take(level_[s], patient ? &wanted : nullptr); next != none) {
+                    run_from(next, level_[s]);
+                    since = loop_clock(), seen = ~u64{0}, tries = 0;
+                    continue;
+                }
+            }
+            if (tries < spins)
+                for (int k = 0; k < 16; ++k) __builtin_ia32_pause();
+            else sched_yield();
+        }
+    }
+
+    // `costs` are by group.
+    void run(usize threads, const Vec<u64>& costs, const Process& process) {
+        usize n = level_.size();
+        for (usize s = n; s-- > 0;) {
+            u64 later = 0;
+            for_followers(s, [&](u32 c) { later = max(later, urgency_[c]); });
+            urgency_[s] = costs[s] + later;
+        }
+        TaskQueue queue(true, n);
+        threads_ = threads, costs_ = &costs, process_ = &process, queue_ = &queue;
+        for (usize s = 0; s < n; ++s)
+            if (!missing_[s].load(std::memory_order_relaxed)) heap_.push_back({urgency_[s], u32(s)}), in_heap_[s] = 1;
+        std::make_heap(heap_.begin(), heap_.end());
+        queue.ready.store(heap_.size());
+        queue.run_ready = [&] { return run_some(); };
+        run_on_workers(threads - 1, [&] { queue.help(); });
+        report_worker_fatal();
+    }
+
+   private:
+    using Ready = Pair<u64, u32>;
+    static constexpr u32 none = ~u32{0};
+
+    // The groups that wait for group s, some of them more than once.
+    template <class F> void for_followers(usize s, F&& fn) const {
+        for (u32 f = first_[s]; f < first_[s + 1]; ++f)
+            for_callers(f, [&](u32 c) { if (c != s) fn(c); });
+    }
+    std::unique_lock<Mutex> lock_heap() {
+        // It is held for less time than a thread needs to fall asleep and wake up.
+        for (int k = 0; k < 4000; ++k) {
+            if (mu_.try_lock()) return std::unique_lock<Mutex>(mu_, std::adopt_lock);
+            __builtin_ia32_pause();
+        }
+        return std::unique_lock<Mutex>(mu_);
+    }
+    u32 pop() {
+        std::pop_heap(heap_.begin(), heap_.end());
+        u32 s = take_back(heap_).second;
+        in_heap_[s] = 0;
+        return s;
+    }
+    // Takes the most urgent group of a level below `limit`, one of `wanted` if that is given.
+    u32 take(u32 limit, const Vec<u32>* wanted) {
+        if (!queue_->ready.load(std::memory_order_relaxed)) return none;
+        auto lock = lock_heap();
+        usize best = heap_.size();
+        if (!wanted || any_of(*wanted, [&](u32 s) { return in_heap_[s] != 0; }))
+            for (usize k = 0; k < heap_.size(); ++k)
+                if (level_[heap_[k].second] < limit && (best == heap_.size() || heap_[best] < heap_[k])
+                    && (!wanted || contains(*wanted, heap_[k].second)))
+                    best = k;
+        if (best == heap_.size()) return none;
+        swap(heap_[best], heap_.back());
+        u32 s = take_back(heap_).second;
+        in_heap_[s] = 0;
+        std::make_heap(heap_.begin(), heap_.end());
+        queue_->ready.store(heap_.size(), std::memory_order_seq_cst);
+        return s;
+    }
+    bool run_some() {
+        // Several at once when they are small: to take one can cost as much as to run it. Only groups of level 0, which never wait:
+        // one that waited could wait for those that this thread holds.
+        constexpr usize most = 16;
+        constexpr u64 small = 300;
+        u32 some[most];
+        usize n = 0;
+        {
+            auto lock = lock_heap();
+            if (heap_.empty()) return false;
+            usize share = min(most, 1 + heap_.size() / (2 * threads_));
+            u64 cost = 0;
+            do {
+                some[n] = pop();
+                cost += 10 + (*costs_)[some[n++]];
+            } while (n < share && !heap_.empty() && cost < small && !level_[some[0]] && !level_[heap_.front().second]);
+            queue_->ready.store(heap_.size(), std::memory_order_seq_cst);
+        }
+        if (queue_->ready.load(std::memory_order_relaxed)) queue_->wake();
+        for (usize k = 0; k < n; ++k) run_from(some[k], k + 1 < n ? 0 : none);
+        return true;
+    }
+    // Runs group s and goes on with the most urgent one that waited only for it, if its level is below `limit`.
+    void run_from(u32 s, u32 limit) {
+        while (s != none) {
+            if (level_[s] <= failed_.load(std::memory_order_relaxed)) run_group(s);
+            done_[s].store(true, std::memory_order_release);
+            Ready next{0, none};
+            Vec<Ready> others;
+            for_followers(s, [&](u32 c) {
+                if (missing_[c].fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+                Ready r{urgency_[c], c};
+                if (level_[c] < limit && (next.second == none || next < r)) swap(next, r);
+                if (r.second != none) others.push_back(r);
+            });
+            if (!others.empty()) {
+                auto lock = lock_heap();
+                for (const Ready& r : others) {
+                    heap_.push_back(r), in_heap_[r.second] = 1;
+                    std::push_heap(heap_.begin(), heap_.end());
+                }
+                if (next.second != none && next < heap_.front() && level_[heap_.front().second] < limit) {
+                    u32 first = pop();
+                    heap_.push_back(next), in_heap_[next.second] = 1;
+                    std::push_heap(heap_.begin(), heap_.end());
+                    next.second = first;
+                }
+                version_.fetch_add(1, std::memory_order_release);
+                queue_->ready.store(heap_.size(), std::memory_order_seq_cst);
+            }
+            // This thread takes one itself if it comes back to the queue now.
+            for (usize k = next.second == none && limit == none; k < others.size(); ++k) queue_->wake();
+            queue_->item_done();
+            s = next.second;
+        }
+    }
+    void run_group(u32 s) {
+        // After a fatal error those of higher levels are left out, as they would not have begun.
+        bool finished = false;
+        jmp_buf* outer = exchange(worker_fatal_jmp, nullptr);
+        catch_worker_fatal([&] { (*process_)(s, *queue_), finished = true; });
+        worker_fatal_jmp = outer;
+        if (finished) return;
+        u32 lowest = failed_.load(std::memory_order_relaxed);
+        while (level_[s] < lowest && !failed_.compare_exchange_weak(lowest, level_[s], std::memory_order_relaxed)) {}
+    }
+
+    const Vec<u32>& level_;
+    Vec<u32> first_, at_, site_group_;
+    UnorderedMap<u32, Vec<u32>> hidden_;
+    std::unique_ptr<std::atomic<u32>[]> missing_;  // groups that a group waits for and that are not done
+    std::unique_ptr<std::atomic<bool>[]> done_;
+    Vec<u64> urgency_;  // the cost of a group and of the longest path of groups that wait for it
+    Mutex mu_;          // for the heap
+    Vec<Ready> heap_;
+    Vec<u8> in_heap_;
+    std::atomic<u64> version_{0};
+    std::atomic<u32> failed_{none};  // the lowest level with a fatal error
+    usize threads_ = 1;
+    const Vec<u64>* costs_ = nullptr;
+    const Process* process_ = nullptr;
+    TaskQueue* queue_ = nullptr;
+};
 
 bool straight(const Function& g) {
     if (g.blocks.size() != 1) return false;
@@ -1882,6 +2111,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
         return entry;
     };
+    Optional<GroupOrder> order;
     auto process = [&](usize s, TaskQueue& helpers) {
         const Vec<Function*>& scc = sccs[s];
         if (!vector_only)
@@ -1916,15 +2146,73 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 late[k] = 1 + (sz <= member_few_limit) + (sz <= inline_limit) + (sz <= cold_inline_cost);
         UnorderedMap<u32, i32>& scc_delta = site_delta[s];
         Vec<u32>& scc_dead = dead_delta[s];
-        auto sites = [&](Function* g) {
-            usize k = id(g);
-            auto it = scc_delta.find(u32(k));
-            return i64(call_sites[k]) + (it == scc_delta.end() ? 0 : it->second);
+        // Without levels one after another: what the groups of lower levels changed in the number of call sites of a function,
+        // once all that can change it are done.
+        struct Below { i64 sites = 0, dead = 0; };
+        UnorderedMap<u32, Below> known_below;
+        Mutex known_mu;
+        auto find_below = [&](usize k, Below& b) {
+            std::unique_lock<Mutex> lock(known_mu, std::defer_lock);
+            if (split) lock.lock();
+            auto it = known_below.find(u32(k));
+            if (it == known_below.end()) return false;
+            b = it->second;
+            return true;
         };
-        auto live_sites = [&](Function* g) {
-            usize k = id(g);
+        auto count = [](const Vec<u32>& v, usize k) { return i64(std::count(v.begin(), v.end(), u32(k))); };
+        auto delta_in = [](const UnorderedMap<u32, i32>& m, usize k) {
+            auto it = m.find(u32(k));
+            return it == m.end() ? 0 : i64(it->second);
+        };
+        auto outside = [&](usize k) { return order && k < n && scc_of[k] != s; };
+        // Whether more than `most` sites are left whatever the groups that are not done do: the sites of a group are never fewer
+        // than none, and those in functions that lower levels cannot make unused stay live.
+        auto surely_more = [&](usize k, i64 most, bool live) {
+            if (order->hidden_callers(k)) return false;
+            i64 c = delta_in(scc_delta, k) - (live ? count(scc_dead, k) : 0);
+            Span<const u32> at = order->sites(k);
+            for (usize e = 0, q; e < at.size() && c <= most; e = q) {
+                u32 t = at[e];
+                for (q = e + 1; q < at.size() && at[q] == t;) ++q;
+                if (level[t] >= level[s]) c += i64(q - e);
+                else if (order->done(t)) c += i64(q - e) + delta_in(site_delta[t], k);
+            }
+            if (c <= most || !live || size_of[k] <= single_site_limit) return c > most;
+            for (u32 t : order->below(s, k))
+                for (Function* f : sccs[t])
+                    if (!recursive[id(f)]
+                        && (order->hidden_callers(id(f)) || none_of(order->sites(id(f)), [&](u32 c) { return level[c] >= level[s]; })))
+                        return false;
+            return true;
+        };
+        auto count_sites = [&](usize k, i64 most, bool live) {
+            Below b;
+            if (outside(k) && !find_below(k, b)) {
+                if (surely_more(k, most, live)) return most + 1;
+                Vec<u32> by = order->below(s, k);
+                for (u32 t : by) {
+                    if (order->done(t)) continue;
+                    order->wait(s, t, by);
+                    if (surely_more(k, most, live)) return most + 1;
+                }
+                for (u32 t : by) b.sites += delta_in(site_delta[t], k), b.dead += count(dead_delta[t], k);
+                std::unique_lock<Mutex> lock(known_mu, std::defer_lock);
+                if (split) lock.lock();
+                known_below[u32(k)] = b;
+            }
+            i64 c = i64(call_sites[k]) + delta_in(scc_delta, k) + b.sites;
+            if (!live) return c;
             auto it = dead_sites.find(u32(k));
-            return sites(g) - (it == dead_sites.end() ? 0 : it->second) - std::count(scc_dead.begin(), scc_dead.end(), u32(k));
+            return c - (it == dead_sites.end() ? 0 : it->second) - count(scc_dead, k) - b.dead;
+        };
+        // The number of call sites, or `most` + 1 as soon as there are more than `most` for sure. It can wait for other groups: to
+        // be asked for after all other conditions, and after can_have, which never waits.
+        auto sites = [&](Function* g, i64 most = ~u32{0}) { return count_sites(id(g), most, false); };
+        auto live_sites = [&](Function* g, i64 most = ~u32{0}) { return count_sites(id(g), most, true); };
+        auto can_have = [&](Function* g, i64 number, bool live) {
+            Below b;
+            if (usize k = id(g); outside(k) && !find_below(k, b)) return !surely_more(k, number, live);
+            return count_sites(id(g), number, live) <= number;
         };
         Vec<u32> member_dead;
         UnorderedSet<const Function*> members_gone;
@@ -2027,8 +2315,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (!vector_only && !depth_known && size < caller_cap)
                 for (Inst* i : calls)
                     if (Function* g = i->callee; size_of[id(g)] > single_site_limit
-                        && size_of[id(g)] <= single_site_loop_limit && sites(g) == 1 && !g->is_runtime
-                        && !(scc.size() > 1 && member_pos.contains(g)) && !has_cycle(*g)) {
+                        && size_of[id(g)] <= single_site_loop_limit && can_have(g, 1, false) && !g->is_runtime
+                        && !(scc.size() > 1 && member_pos.contains(g)) && !has_cycle(*g) && sites(g, 1) == 1) {
                         depth_known = true;
                         break;
                     }
@@ -2246,20 +2534,20 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                             && (gs <= (g->declared_inline && !g->weak_inline ? hinted_limit
                                        : g->tmpl_inst || (float_leaf[gi] && !g->is_runtime) ? template_limit
                                                                                      : inline_limit)
-                                || (sites(g) == 1 && !f->always_inline
+                                || (gs <= single_site_loop_limit && !f->always_inline && sites(g, 1) == 1
                                     && (gs <= single_site_limit
-                                        || (gs <= single_site_loop_limit && !g->is_runtime
+                                        || (!g->is_runtime
                                             && (!has_cycle(*g) ? in_loop.contains(c)
                                                               : (!depth_known || in_loop.contains(c))
                                                                     && loop_callee_fits(c)))))))
                         || vector
-                        || (!vector_only && size < cap && !site_cold() && !f->always_inline && sites(g) > 1
-                            && live_sites(g) == 1 && gs > single_site_limit && gs <= single_site_loop_limit
-                            && !g->is_runtime && has_cycle(*g) && loop_callee_fits(c)
-                            && live_f + live_across(*g, nullptr) <= loop_callee_pressure_limit);
-                if (!ok && !vector_only && size < cap && !site_cold() && !f->always_inline && live_sites(g) == 1
+                        || (!vector_only && size < cap && !site_cold() && !f->always_inline && gs > single_site_limit
+                            && gs <= single_site_loop_limit && can_have(g, 1, true) && !g->is_runtime && has_cycle(*g)
+                            && loop_callee_fits(c) && live_f + live_across(*g, nullptr) <= loop_callee_pressure_limit
+                            && live_sites(g, 1) == 1 && sites(g, 1) > 1);
+                if (!ok && !vector_only && size < cap && !site_cold() && !f->always_inline
                     && gs > single_site_limit && gs <= const_arg_inline_limit && !g->is_runtime && !recursive[gi]
-                    && in_loop.contains(c)) {
+                    && in_loop.contains(c) && live_sites(g, 1) == 1) {
                     ArgMem mem = constant_arg_bytes(c);
                     if ((constant_args(c) & branchy[gi]) || !mem.empty()) {
                         ArgReads reads{&mem};
@@ -2285,10 +2573,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 if (!ok && !vector_only && (g->always_inline || ai_chain) && !recursive[gi] && gs <= always_attr_limit
                     && size < always_attr_caller_cap)
                     ok = true;
-                if (!ok && !vector_only && g->in_class
-                    && gs <= (sites(g) <= member_few_sites ? member_few_limit : member_loop_limit)
-                    && sites(g) <= member_sites && size < cap && !recursive[gi] && in_loop.contains(c)
-                    && !site_cold())
+                if (i64 most = gs <= member_loop_limit ? member_sites : member_few_sites;
+                    !ok && !vector_only && g->in_class && gs <= member_few_limit && size < cap && !recursive[gi]
+                    && in_loop.contains(c) && !site_cold() && sites(g, most) <= most)
                     ok = true;
                 if (!ok && !vector_only && local_args && gs <= loop_hinted_limit && size <= inline_limit
                     && local_sites[gi] <= local_copies && !g->tmpl_inst && !g->in_class && !recursive[gi] && !g->is_runtime
@@ -2319,8 +2606,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     && runs_every_iteration(*f, c->block))
                     ok = true;
                 if (!ok && !vector_only && gs <= two_site_loop_limit && size + gs <= two_site_caller_cap
-                    && !(g->is_runtime && f->is_runtime) && !recursive[gi] && !site_cold() && !f->always_inline && live_sites(g) == 2
-                    && has_cycle(*g) && makes_non_cold_call(*g) && loop_callee_fits(c))
+                    && !(g->is_runtime && f->is_runtime) && !recursive[gi] && !site_cold() && !f->always_inline
+                    && can_have(g, 2, true) && has_cycle(*g) && makes_non_cold_call(*g) && loop_callee_fits(c)
+                    && live_sites(g, 2) == 2)
                     ok = true;
                 if (!ok && !vector_only && gs <= local_array_loop_limit && size <= local_array_caller_cap
                     && in_loop.contains(c) && !site_cold() && !g->is_runtime && !recursive[gi]
@@ -2344,7 +2632,8 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                         ok = true, gs = kept;
                 }
                 if (!ok && !vector_only && (constant_args(c) & loop_bounds[gi]) && gs <= loop_hinted_limit
-                    && sites(g) <= member_few_sites && size < cap && !recursive[gi] && !site_cold() && in_loop.contains(c))
+                    && size < cap && !recursive[gi] && !site_cold() && in_loop.contains(c)
+                    && sites(g, member_few_sites) <= member_few_sites)
                     ok = true;
                 if (!ok && !vector_only && g->dispatch_arg >= 0 && size < cap && !recursive[gi] && !site_cold()
                     && usize(g->dispatch_arg) < c->ops.size()
@@ -2374,7 +2663,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 }
                 if (ok && !vector_only && m.optimize_size && !g->always_inline && !ai_chain && !vector
                     && !intrinsic[gi]
-                    && gs > cold_inline_cost && !(live_sites(g) == 1 && !recursive[gi]))
+                    && gs > cold_inline_cost && !(!recursive[gi] && live_sites(g, 1) == 1))
                     ok = false;
                 if (!ok) continue;
                 if (!f->is_runtime && (g->attrs & FnAttr::Const) && g->is_runtime && !vector_only) {
@@ -2402,10 +2691,13 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 frame_grown += frame_of[gi];
                 --delta[u32(gi)];
                 changed = true;
-                if (!vector_only && sites(g) == 0 && !recursive[gi])
+                if (!vector_only && !recursive[gi] && can_have(g, 0, false)) {
+                    Vec<u32> large;
                     for (const Inst* i : insts_of(*g))
                         if (i->op == Op::Call && inlining_edge(i) && size_of[id(i->callee)] > single_site_limit)
-                            scc_dead.push_back(u32(id(i->callee)));
+                            large.push_back(u32(id(i->callee)));
+                    if (!large.empty() && sites(g, 0) == 0) scc_dead.insert(scc_dead.end(), large.begin(), large.end());
+                }
                 for (usize bi = before; bi + 1 < f->blocks.size(); ++bi) {
                     Block* nb = f->blocks[bi];
                     if (!vector_only && any_of(nb->insts, noreturn_call)) noreturn_blocks.insert(nb);
@@ -2532,8 +2824,45 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (!vector_only)
             for (Function* f : scc) compute_float_leaf(f);
     };
-    Vec<Vec<u32>> waves(levels);
-    for (usize s = 0; s < sccs.size(); ++s) waves[level[s]].push_back(u32(s));
+    // A group begins once those that it calls are done. That needs every call that can become an edge to lead to a lower level, as
+    // those that are edges do. The size of strlen counts in its callers, also if it is never inlined and so not in the order: then
+    // it must not change. Notes are taken level by level.
+    Vec<Pair<u32, u32>> hidden;
+    bool by_level = vector_only || Facts::on || inline_notes_on
+        || (strlen_fn && !inlining_callee(strlen_fn) && level[scc_of[id(strlen_fn)]]);
+    auto add_hidden = [&](const Function* f, usize k) {
+        u32 s = scc_of[id(f)];
+        by_level |= scc_of[k] != s && level[scc_of[k]] >= level[s];
+        hidden.push_back({u32(k), s});
+    };
+    for (auto [f, g] : calls.hidden())
+        if (g && id(g) < n) add_hidden(f, id(g));
+        else if (!g)
+            for (usize k = 0; k < n; ++k)
+                if (all[k]->is_runtime && all[k]->name == "__ftl_fd_write") add_hidden(f, k);
+    if (!by_level) {
+        Vec<u64> costs(sccs.size(), 0);
+        u64 work = 0;
+        usize members = 0;
+        for (usize s = 0; s < sccs.size(); ++s) {
+            for (Function* f : sccs[s]) {
+                costs[s] += size_of[id(f)];
+                for (u32 g : callee_ids[id(f)]) costs[s] += min(size_of[g], hinted_limit);
+            }
+            work += costs[s];
+            if (sccs[s].size() > 1) members += sccs[s].size();
+        }
+        usize threads = thread_count(sccs.size() + members, work * work_ns);
+        by_level = threads <= 1;
+        if (!by_level) {
+            u64 start = loop_stats_on ? loop_clock() : 0;
+            order.emplace(level, scc_of, callee_ids, call_sites, hidden);
+            order->run(threads, costs, process);
+            if (loop_stats_on) note_loop(work * work_ns, threads, start);
+        }
+    }
+    Vec<Vec<u32>> waves(by_level ? levels : 0);
+    for (usize s = 0; s < sccs.size() && by_level; ++s) waves[level[s]].push_back(u32(s));
     for (Vec<u32>& wave : waves) {
         u64 work = 0;
         Vec<u32> order = largest_first(

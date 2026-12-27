@@ -127,6 +127,11 @@ class TaskQueue {
           threads_(threads) {}
     void item_done();
     void help();
+    // Other work beside the tasks: `ready` says how many pieces there are, `run_ready` runs at least one if there still is one.
+    // After an increase of `ready`, `wake` for each new piece.
+    Function<bool()> run_ready;
+    std::atomic<usize> ready{0};
+    void wake();
 
    private:
     bool take();
