@@ -35,7 +35,11 @@ quiet stage1/ftlc $flags $memo "$top/src/unity.cpp" -o stage2/ftlc
 [ -z "${FTLC_ONLY:-}" ] || [ "$FTLC_ONLY" = clang ] || { echo "built $out/stage2/ftlc"; exit 0; }
 
 # -ffp-contract=off: constants are folded with the arithmetic the source states.
-build="$clang -std=c++23 -O2 -w -mcpu=native -ffp-contract=off -fno-math-errno $target $memo -I$top/src -Igen"
+# ftlc catches no exceptions (only operator new(nothrow) does, when memory runs out), so it is built without the code for
+# them. Its operator delete reads a header in front of the object: -fno-assume-sane-operator-new keeps Clang from taking
+# that for a read of nothing.
+build="$clang -std=c++23 -O2 -w -mcpu=native -ffp-contract=off -fno-math-errno -fignore-exceptions
+    -fno-assume-sane-operator-new -fno-stack-protector $target $memo -I$top/src -Igen"
 link() { # The C++ library inside, and no exported operator new: dyld would patch every system library to use it.
     "$clang" "$1" -o "$2" -nostdlib++ "$llvm/lib/c++/libc++.a" "$llvm/lib/c++/libc++abi.a" -Wl,-dead_strip \
         -Wl,-no_exported_symbols "${@:3}" 2> >(grep -v 'was built for newer' >&2)
@@ -46,6 +50,21 @@ if [ "${FTLC_ONLY:-}" = clang ]; then
     echo "built $out/plain/ftlc"
     exit 0
 fi
+# The system finds each function that a program imports by asking the forty libraries in libSystem one after the other, which
+# takes a tenth of a small compile. The fast ftlc has it ask the five that have most of them first, then libSystem.
+quick_link() {
+    local lib f=()
+    mkdir -p stubs
+    for lib in system/libsystem_c system/libsystem_kernel system/libsystem_pthread system/libsystem_malloc \
+        system/libsystem_platform libSystem.B; do
+        printf '%s\n' '--- !tapi-tbd' 'tbd-version: 4' 'targets: [ arm64-macos, arm64e-macos ]' \
+            "install-name: '/usr/lib/$lib.dylib'" 'current-version: 1' 'compatibility-version: 1' '...' \
+            > "stubs/${lib#system/}.tbd"
+        if [ "$lib" = libSystem.B ]; then f+=("stubs/$lib.tbd"); else f+=("-Wl,-weak_library,stubs/${lib#system/}.tbd"); fi
+    done
+    link "$@" -nostdlib "${f[@]}" "$("$clang" -print-libgcc-file-name)" -Wl,-undefined,dynamic_lookup \
+        -Wl,-fixup_chains
+}
 echo "3/5 an instrumented ftlc with Clang (minutes)"
 $build -fprofile-generate -mllvm -pgo-temporal-instrumentation -c "$top/src/unity.cpp" -o plain/gen.o
 link plain/gen.o plain/ftlc -fprofile-generate
@@ -55,6 +74,7 @@ rm -f raw/*
 # FTLC_PROFILE makes ftlc leave through exit(), which writes the profile.
 export FTLC_PROFILE=/dev/null
 LLVM_PROFILE_FILE=raw/self.profraw quiet plain/ftlc $flags $memo "$top/src/unity.cpp" -o programs/ftlc
+small=$n
 for d in "$top"/tests/programs/*/; do
     for o in -O0 -O3; do n=$((n + 1)); echo "$n $o -DHAVE_UNISTD_H -I$d" $(ls "$d"*.c "$d"*.cc "$d"*.cpp 2>/dev/null); done
 done >> jobs
@@ -62,15 +82,20 @@ xargs -P 4 -L 1 sh -c 'LLVM_PROFILE_FILE=raw/t$0.profraw plain/ftlc -w "$@" -o p
 unset FTLC_PROFILE
 cmp programs/ftlc stage2/ftlc
 "$profdata" merge -o small.profdata raw/t*.profraw
-# Everyday compiles count more than one of a large program.
-"$profdata" merge -weighted-input=12,small.profdata -weighted-input=1,raw/self.profraw -o all.profdata
+"$profdata" merge -o real.profdata $(seq -f 'raw/t%g.profraw' $((small + 1)) $n)
+# Everyday compiles count more than one of a large program, and real programs (48 in all) more than the ones in train.
+"$profdata" merge -weighted-input=12,small.profdata -weighted-input=36,real.profdata -weighted-input=1,raw/self.profraw \
+    -o all.profdata
 "$profdata" order small.profdata -o names.txt
 sed -e '/^#/d' -e 's/^/_/' names.txt > order.txt
 rm -f raw/*
 
 echo "5/5 the fast ftlc (minutes)"
-$build -fprofile-use=all.profdata -c "$top/src/unity.cpp" -o fast/ftlc.o
-link fast/ftlc.o fast/ftlc -Wl,-order_file,order.txt
+# For LLVM, in the compile and in the link: inline less where code is not hot, and place blocks for fewer jumps.
+inline="-profile-summary-cutoff-hot=950000 -inlinehint-threshold=100 -enable-ext-tsp-block-placement"
+$build -flto $(printf -- '-mllvm %s ' $inline) -fprofile-use=all.profdata -c "$top/src/unity.cpp" -o fast/ftlc.o
+last="fast/ftlc.o fast/ftlc -flto $(printf -- '-Wl,-mllvm,%s ' $inline) -Wl,-order_file,order.txt"
+quick_link $last && fast/ftlc --version > /dev/null 2>&1 || { echo "(linked the usual way)"; link $last; }
 
 # It must write the same programs as the ftlc built with ftlc.
 quiet fast/ftlc $flags $memo "$top/src/unity.cpp" -o programs/ftlc

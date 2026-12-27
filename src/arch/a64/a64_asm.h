@@ -240,9 +240,11 @@ struct A64Asm {
     Vec<u8> code;
     [[nodiscard]] usize pos() const { return code.size(); }
     void ins(u32 w) {
-        for (int k = 0; k < 4; ++k) code.push_back(u8(w >> (8 * k)));
+        u8 b[4];
+        std::memcpy(b, &w, 4);
+        code.insert(code.end(), b, b + 4);
     }
-    static_assert(std::endian::native == std::endian::little, "set() stores the word's host bytes");
+    static_assert(std::endian::native == std::endian::little, "ins() and set() store the word's host bytes");
     void set(usize p, u32 w) { std::memcpy(&code[p], &w, 4); }
     void mov_imm(u32 sf, u32 rd, u64 v) {
         u32 n = sf ? 4 : 2;

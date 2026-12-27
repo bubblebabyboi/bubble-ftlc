@@ -463,6 +463,7 @@ Vec<u64> rehearse(HeaderPause& hp) {
     pid_t pid = fork();
     if (pid < 0) give_up();
     if (!pid) {
+        forget_page_helpers();
         close(p[0]);
         hp.report_to = p[1];
         hp.rest = StringView(helper->text).substr(helper->headers.size());
@@ -631,6 +632,7 @@ bool make_worker(Worker& w, const Worker& other) {
         w.to = p[1], w.from = back[0];
         return true;
     }
+    forget_page_helpers();
     close(p[1]), close(back[0]), close(h.listener);
     if (other.pid) close(other.to), close(other.from);
     go_ahead = p[0], tell_done = back[1];

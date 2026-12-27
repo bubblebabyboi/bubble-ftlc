@@ -1338,9 +1338,15 @@ Options parse_args(int argc, char** argv) {
     if (Ftl::target_has_stack_protector && (o.link.ssp || o.link.ssp_strong || o.link.ssp_all))
         o.predefs.insert(0, o.link.ssp_all ? "#define __SSP_ALL__ 2\n"
                             : o.link.ssp ? "#define __SSP__ 1\n" : "#define __SSP_STRONG__ 3\n");
-    if (o.pic)
-        o.predefs.insert(0, std::format("#define __pic__ {0}\n#define __PIC__ {0}\n", int(o.pic))
-                                + (o.pie ? std::format("#define __pie__ {0}\n#define __PIE__ {0}\n", int(o.pie)) : ""));
+    if (o.pic) {
+        // Without std::format: it brings in all of the C++ library's locales, and the system has to look up what they use
+        // at every start.
+        auto both = [](StringView lower, StringView upper, int level) {
+            const String v = " " + std::to_string(level) + "\n";
+            return "#define " + String(lower) + v + "#define " + String(upper) + v;
+        };
+        o.predefs.insert(0, both("__pic__", "__PIC__", o.pic) + (o.pie ? both("__pie__", "__PIE__", o.pie) : ""));
+    }
     if (o.link.unsigned_char != !Ftl::arch_info.char_signed)
         o.predefs = (o.link.unsigned_char ? "#define __CHAR_UNSIGNED__ 1\n" : "#undef __CHAR_UNSIGNED__\n") + o.predefs;
     return o;
@@ -1390,7 +1396,7 @@ TextScan scan_text(StringView src, bool plugins = true) {
     auto scan = [&](usize from, usize to, Part& r) {
         if (plugins) r.spelled.resize(nc);
         for (const char* q = b + from;
-             (q = plugins ? Ftl::find_byte(q, b + to, '#', ':', '`') : Ftl::find_byte(q, b + to, '#')) < b + to; ++q) {
+             (q = plugins ? Ftl::find_hash_tick_or_scope(q, b + to, e) : Ftl::find_byte(q, b + to, '#')) < b + to; ++q) {
             if (*q == '#') {
                 const char* d = q + 1;
                 while (d < e && (*d == ' ' || *d == '\t')) ++d;
@@ -1399,7 +1405,6 @@ TextScan scan_text(StringView src, bool plugins = true) {
                 continue;
             }
             bool tick = *q == '`';
-            if (!tick && (q + 1 == e || q[1] != ':')) continue;
             const char* end = q;
             bool newline = false;
             if (!tick)
@@ -1467,7 +1472,7 @@ bool includes_intrinsics(StringView src, const Vec<usize>& offsets) {
     return false;
 }
 bool has_quoted_include(StringView src, const Vec<usize>& offsets) {
-    if (src.find("embed") != StringView::npos || src.find("__has_include") != StringView::npos) return true;
+    if (Ftl::has_text(src, "embed") || Ftl::has_text(src, "__has_include")) return true;
     for (usize i : offsets) {
         usize k = i + 8;
         if (src.substr(k, 5) == "_next") k += 5;
@@ -1530,7 +1535,7 @@ void add_implied_algorithm_header(StringView src, Vec<StringView>& headers) {
             while (w < e && Ftl::is_ident_char(*w)) ++w;
             found = named(n - b, w - b);
         }
-    if (!found && src.find("using namespace std") != StringView::npos)
+    if (!found && Ftl::has_text(src, "using namespace std"))
         for (usize at = 0; !found && (at = src.find('(', at)) != StringView::npos; ++at) {
             usize w_end = at;
             while (w_end > 0 && (src[w_end - 1] == ' ' || src[w_end - 1] == '\t')) --w_end;
@@ -1565,7 +1570,7 @@ void add_implied_algorithm_header(StringView src, Vec<StringView>& headers) {
     if (none_of(headers, [](StringView i) { return i.size() < 32 && (lengths >> i.size() & 1); })) return;
     StringView text = src.substr(includes.empty() ? 0 : includes[0]);
     auto named = [&](StringView w) {
-        for (usize at = w.empty() ? StringView::npos : text.find(w); at != StringView::npos; at = text.find(w, at + 1))
+        for (usize at = w.empty() ? StringView::npos : Ftl::find_text(text, w); at != StringView::npos; at = Ftl::find_text(text, w, at + 1))
             if ((at == 0 || !Ftl::is_ident_char(text[at - 1]))
                 && (at + w.size() == text.size() || !Ftl::is_ident_char(text[at + w.size()])))
                 return true;
@@ -1582,10 +1587,10 @@ void add_implied_algorithm_header(StringView src, Vec<StringView>& headers) {
 }
 
 [[gnu::noinline]] bool names_contracts(StringView src) {
-    if (src.find("##") != StringView::npos) return true;
+    if (Ftl::has_text(src, "##")) return true;
     auto part = [&](usize i) { return i < src.size() && Ftl::is_ident_char(src[i]); };
     for (StringView w : {"pre", "post", "contract_assert"})
-        for (usize at = src.find(w); at != StringView::npos; at = src.find(w, at + 1))
+        for (usize at = Ftl::find_text(src, w); at != StringView::npos; at = Ftl::find_text(src, w, at + 1))
             if (!part(at - 1) && !part(at + w.size())) return true;
     return false;
 }
@@ -1629,10 +1634,19 @@ void add_implied_algorithm_header(StringView src, Vec<StringView>& headers) {
         object |= w && (pasted || in(objects));
         wide = wide || file || object || in(streams);
     };
-    for (usize i = src.find("basic_"); i != StringView::npos; i = src.find("basic_", i + 1))
+    for (usize i = Ftl::find_text(src, "basic_"); i != StringView::npos; i = Ftl::find_text(src, "basic_", i + 1))
         if (starts(b + i)) look(b + i + 6, false);
-    for (const char* q = b; (q = Ftl::find_byte(q, e, 'w')) < e; ++q)
-        if (starts(q)) look(q + 1, true);
+    // How what matters after the 'w' can start: "while" and "was" are frequent.
+    static constexpr auto first = [] {
+        Array<bool, 256> r{};
+        r['#'] = r[' '] = true;
+        for (StringView s : files) r[u8(s[0])] = true;
+        for (StringView s : objects) r[u8(s[0])] = true;
+        for (StringView s : streams) r[u8(s[0])] = true;
+        return r;
+    }();
+    for (const char* q = b; (q = Ftl::find_word_start(q, e, b, 'w')) < e; ++q)
+        if (q + 1 < e && first[u8(q[1])]) look(q + 1, true);
     if (wide || prim) headers.push_back("&wprim");
     if (wide) headers.push_back("&wide");
     if (file) headers.push_back("&wfile");
@@ -1645,17 +1659,16 @@ void add_implied_algorithm_header(StringView src, Vec<StringView>& headers) {
                                            "cin",         "ofstream",    "ifstream",  "fstream", "osyncstream",
                                            "ospanstream", "ispanstream", "spanstream"},
                                 literals[] = {"\"", "'", "R\"", "##", " ##", ","};
-    if (src.contains("make_wformat_args")) return true;
+    if (Ftl::has_text(src, "make_wformat_args")) return true;
     //@end
     const char *b = src.data(), *e = b + src.size();
     auto named = [&](char first, Span<const StringView> after) {
-        for (const char* q = b; (q = Ftl::find_byte(q, e, first)) < e; ++q)
-            if (q == b || !Ftl::is_ident_char(q[-1]))
-                for (StringView rest(q + 1, usize(e - q - 1)); StringView w : after)
-                    if (rest.starts_with(w)) return true;
+        for (const char* q = b; (q = Ftl::find_word_start(q, e, b, first)) < e; ++q)
+            for (StringView rest(q + 1, usize(e - q - 1)); StringView w : after)
+                if (rest.starts_with(w)) return true;
         return false;
     };
-    return named('w', words) || named('L', std::span(literals, src.contains("##") ? 6 : 5));
+    return named('w', words) || named('L', std::span(literals, Ftl::has_text(src, "##") ? 6 : 5));
 }
 
 PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) {
@@ -1683,7 +1696,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
     }
     bool dunder_import = false;
     bool look = cxx || !Ftl::Plugin::all().empty();
-    for (usize i = 0; look && !sel.all && (i = src.find("import", i)) != StringView::npos;) {
+    for (usize i = 0; look && !sel.all && (i = Ftl::find_text(src, "import", i)) != StringView::npos;) {
         dunder_import |= i >= 2 && src[i - 1] == '_' && src[i - 2] == '_';
         usize b = i;
         while (b > 0 && (src[b - 1] == ' ' || src[b - 1] == '\t')) --b;
@@ -1691,7 +1704,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         if (i == StringView::npos) break;
         if ((b == 0 || src[b - 1] == '\n') && src.substr(i, 3) == "std") sel.all = true;
     }
-    if (!sel.all && cxx && src.find("__load") != StringView::npos)
+    if (!sel.all && cxx && Ftl::has_text(src, "__load"))
         for (StringView h : {"string_view", "array", "optional", "span"})
             if (seen.insert(h).second) sel.headers.push_back(h);
     if (!sel.all && dunder_import)
@@ -1705,7 +1718,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
         bool used = contains(sel.scan.ticked, p);
         if (!used && contains(sel.scan.scoped, p)) {
             if (attrs < 0)
-                attrs = src.find("[[") != StringView::npos || src.find("__collect") != StringView::npos;
+                attrs = Ftl::has_text(src, "[[") || Ftl::has_text(src, "__collect");
             used = attrs || p->named_use;
         }
         if (!used) continue;
@@ -1720,7 +1733,7 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
     if (Ftl::lex_options.contracts && names_contracts(src) && seen.insert("contracts").second) sel.headers.push_back("contracts");
     if (!sel.all) add_implied_algorithm_header(src, sel.headers);
     if (!sel.all && !seen.contains("unordered_map") && !seen.contains("unordered_set") && seen.contains("functional")
-        && (src.find("unordered_") != StringView::npos || src.find("boyer_moore") != StringView::npos))
+        && (Ftl::has_text(src, "unordered_") || Ftl::has_text(src, "boyer_moore")))
         sel.headers.push_back("unordered_map");
     if (!sel.all) headers_through(src, sel.scan.includes, sel.headers);
     if (!sel.all && seen.contains("codecvt")) sel.headers.push_back("locale");
@@ -1731,26 +1744,26 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
                    if (h == c) return true;
                return false;
            })
-        && (src.find("ranges::") != StringView::npos || src.find("std::ranges;") != StringView::npos))
+        && (Ftl::has_text(src, "ranges::") || Ftl::has_text(src, "std::ranges;")))
         sel.headers.push_back("ranges");
     if (!sel.all && !seen.contains("streambuf")
         && (seen.contains("iostream") || seen.contains("istream") || seen.contains("ostream"))
-        && src.find("rdbuf") != StringView::npos)
+        && Ftl::has_text(src, "rdbuf"))
         sel.headers.push_back("streambuf");
     if (!sel.all && !seen.contains("system_error")
         && any_of(sel.headers, [](StringView h) {
                return h == "ios" || h == "iostream" || h == "istream" || h == "ostream" || h == "sstream" || h == "streambuf";
            })
-        && (src.find("error_c") != StringView::npos || src.find("io_errc") != StringView::npos
-            || src.find("iostream_category") != StringView::npos))
+        && (Ftl::has_text(src, "error_c") || Ftl::has_text(src, "io_errc")
+            || Ftl::has_text(src, "iostream_category")))
         sel.headers.push_back("system_error");
-    if (!sel.all && seen.contains("memory") && !seen.contains("atomic") && src.find("atomic") != StringView::npos)
+    if (!sel.all && seen.contains("memory") && !seen.contains("atomic") && Ftl::has_text(src, "atomic"))
         sel.headers.push_back("atomic");
     if (!sel.all && seen.contains("chrono") && !seen.contains("format") && !seen.contains("print")
-        && (src.find("format(") != StringView::npos || src.find("formatter<") != StringView::npos))
+        && (Ftl::has_text(src, "format(") || Ftl::has_text(src, "formatter<")))
         sel.headers.push_back("format");
     bool alloc = false, call = false;
-    for (usize i = src.find("allocat"); !alloc && i != StringView::npos; i = src.find("allocat", i + 1)) {
+    for (usize i = Ftl::find_text(src, "allocat"); !alloc && i != StringView::npos; i = Ftl::find_text(src, "allocat", i + 1)) {
         StringView before = src.substr(0, i), w = src.substr(i);
         usize j = i + 8;
         while (j < src.size() && (src[j] == ' ' || src[j] == '\t')) ++j;
@@ -1779,9 +1792,9 @@ PreludeSelection prelude_selection(StringView src, TextScan* scanned, bool cxx) 
             }
         }
         if (!call && w.starts_with("allocate") && j < src.size() && src[j] == '(')
-            call = true, alloc |= src.find("value_type") != StringView::npos || src.find("allocator<") != StringView::npos;
+            call = true, alloc |= Ftl::has_text(src, "value_type") || Ftl::has_text(src, "allocator<");
     }
-    if (alloc || src.find("pmr::") != StringView::npos) sel.headers.push_back("@alloc");
+    if (alloc || Ftl::has_text(src, "pmr::")) sel.headers.push_back("@alloc");
     bool streams = sel.all;
     //@names-reported
     for (StringView h : {"iostream", "sstream", "fstream", "iomanip", "ostream", "istream", "ios", "streambuf", "locale", "iterator",
@@ -1837,6 +1850,7 @@ struct Unit {
     LinkFlags link;
     bool summarized = false;
     bool member = false;
+    const ReadAhead::File* ahead = nullptr;  // What is known about src.
 };
 
 struct LinkFlagField {
@@ -2017,13 +2031,15 @@ String asm_preprocess(const Options& opt, const char* path, StringView text, boo
 #endif
 }
 
-Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* dirs = nullptr, usize k = 0) {
+Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* dirs = nullptr, usize k = 0,
+                      ReadAhead::File* ahead = nullptr) {
     Unit u;
     StringView in(path);
     u.no_warnings = Ftl::diag_no_warnings();
-    u.path = canonical_path(path);
+    if (ahead && ahead->state != ReadAhead::Found) ahead = nullptr;
+    u.path = ahead ? std::move(ahead->canonical) : canonical_path(path);
     u.shown = std::strcmp(path, "-") == 0 ? "<stdin>" : path;
-    u.src = read_source(path);
+    u.src = ahead ? std::move(ahead->text) : read_source(path);
     u.predefs = opt.predefs;
     if (dirs) u.include_dirs = *dirs;
     else
@@ -2031,6 +2047,7 @@ Unit unit_from_source(const Options& opt, const char* path, const Vec<String>* d
     u.quote_count = opt.quote_count;
     Options::Lang lang = input_lang(opt, in, k);
     u.cxx = lang == Options::Lang::Cxx;
+    u.ahead = lang < Options::Lang::Asm ? ahead : nullptr;
     if (lang >= Options::Lang::Asm)
         u.src = asm_as_c(lang == Options::Lang::Asm ? u.src
                                                     : asm_main_lines(asm_preprocess(opt, path, u.src, true), path));
@@ -2308,6 +2325,7 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
     Vec<String> own(units.size()), targets;
     Vec<Ftl::ProgramFiles::UnitFiles> us;
     Vec<Pair<StringView, StringView>> roots;
+    Vec<const ReadAhead::File*> known;
     Vec<u32> unit_search;
     for (usize k = 0; k < units.size(); ++k) {
         const Unit& u = units[k];
@@ -2324,18 +2342,21 @@ bool pull_units(const Vec<Unit>& units, IncludePlan& plan, Vec<u8>& main_lines) 
         String target = isa_predefs(pragma_target_isa(u.src, u.isa));
         auto t = std::ranges::find(targets, target);
         if (t == targets.end()) targets.push_back(std::move(target)), t = targets.end() - 1;
-        us.push_back({u32(t - targets.begin()), 0, 0,
-                      may_include_intrinsics(u.src, !u.include_dirs.empty(), u.predefs), u.shown.empty() ? u.path : u.shown,
+        us.push_back({u32(t - targets.begin()), 0, 0, false, u.shown.empty() ? u.path : u.shown,
                       !u.fresh && !u.shown.empty() && canonical_path(u.shown) != u.path ? u.path : String()});
     }
     for (usize k = 0; k < units.size(); ++k) {
         us[k].root = u32(targets.size() + k);
-        roots.push_back({own[k], units[k].src});
+        roots.push_back({own[k], units[k].src}), known.push_back(units[k].ahead);
     }
     plan.main_lines = &main_lines;
     plan.share = cxx_units > 1;
     std::tie(plan.lib_image, plan.lib_image_size) = library_image();
-    return plan.build_units(targets, us, roots, unit_search);
+    const bool named = plan.build_units(targets, us, roots, unit_search, known);
+    // Without them, or a header that has no plain name, nobody asks.
+    for (usize k = 0; k < units.size() && (Ftl::target_has_x86_vector_ops || !named); ++k)
+        plan.units[k].intrinsics = may_include_intrinsics(units[k].src, !units[k].include_dirs.empty(), units[k].predefs);
+    return named;
 }
 
 struct ProviderPass {
@@ -2832,8 +2853,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     enable_arena_chunk_prefault();
     {
         auto [entries, code] = Backend::runtime_memo_image();
-        // The start of the library's image: its directories and its most used headers.
-        load_file_ahead(entries, code, {lib_image, min<usize>(lib_image_size, usize{2} << 20)});
+        // Pages 24 to 332: most of the code that small programs need, by a trace of page faults.
+        load_file_ahead({own_code(24, 64), library_image_index(lib_image, lib_image_size), own_code(64, 280), entries, code,
+                         own_code(280, 332)});
     }
     front_end_cache_group(true);
     Vec<u8> main_lines, foreign_main_lines;
@@ -2862,7 +2884,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         u32 line = 1;
         usize at = 0;
         erase_if(scan.includes, [&](usize i) {
-            line += u32(std::count(text.begin() + at, text.begin() + i, '\n'));
+            line += u32(Ftl::count_byte(text.data() + at, text.data() + i, '\n'));
             at = i;
             return plan.target(line) >= 0
                 || std::ranges::binary_search(plan.other_reads, line, {}, &Pair<u32, u32>::first);
@@ -2913,8 +2935,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         code_flags(opt);
         opt.input = (u0.shown.empty() ? u0.path : u0.shown).c_str();
         every_header = !pull_units(*units, plan, main_lines);
+        ReadAhead::now = nullptr;  // The files may change from here on.
         bool may = any_of(plan.units, [](const auto& u) { return u.intrinsics; });
-        if (may && (every_header || includes_intrinsics(plan.text, include_offsets(plan.text)))) {
+        if (may && (every_header || (Ftl::target_has_x86_vector_ops && includes_intrinsics(plan.text, include_offsets(plan.text))))) {
             if (!plan.text.empty() && plan.text.back() != '\n') plan.text += '\n', ++plan.next_line;
             StringView m = all_intrinsic_macros();
             plan.text += m;
@@ -3896,13 +3919,14 @@ int compile_main(Options& opt) {
     };
     Vec<String> dirs;
     for (const String& d : opt.include_dirs) dirs.push_back(canonical_path(d));
+    if (none_of(opt.inputs, [](const char* in) { return is_object_path(in); })) read_ahead(opt.inputs, dirs, opt.quote_count);
     for (usize k = 0; k <= opt.inputs.size(); ++k) {
         for (usize l = 0; l < opt.libs.size(); ++l)
             if (opt.libs[l].first == k && !lib_units[l].empty() && first_mention(lib_paths[l]))
                 std::ranges::move(lib_units[l], std::back_inserter(units));
         if (k == opt.inputs.size()) break;
         const char* in = opt.inputs[k];
-        if (!is_object_path(in)) units.push_back(unit_from_source(opt, in, &dirs, k)), units.back().fresh = sources = true;
+        if (!is_object_path(in)) units.push_back(unit_from_source(opt, in, &dirs, k, ReadAhead::now ? &ReadAhead::now->sources[k] : nullptr)), units.back().fresh = sources = true;
         else if (first_mention(in)) read_objects(in, units);
     }
     select_members(units);
@@ -4143,6 +4167,10 @@ int main(int argc, char** argv) {
     __ftl_chunks_all = 16;
     if (&__ftl_vec_floor) __ftl_vec_floor = 128;
 #endif
+    // A file among the arguments: probably a compile. Its first pages come in while the options are read.
+    if (argc > 1 && std::strcmp(argv[1], "run") != 0 && !std::getenv(KeepHeaders::helper_variable)
+        && std::any_of(argv + 1, argv + argc, [](const char* a) { return *a != '-' && std::strchr(a, '.'); }))
+        Ftl::load_start_ahead(Ftl::library_image_index(Ftl::lib_image, Ftl::lib_image_size), Ftl::lib_image + Ftl::lib_image_size);
     struct Args {
         int argc;
         char** argv;

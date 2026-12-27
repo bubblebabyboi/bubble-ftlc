@@ -357,8 +357,11 @@ static_assert(offsetof(Block, succs) + sizeof(Block::succs) <= 64, "Block: the w
 struct BodyFreeLists {
     Inst* insts = nullptr;
     Block* blocks = nullptr;
+    usize whole = 0;
 };
 extern thread_local BodyFreeLists body_free_lists;
+// Most released bodies are never needed again: release_body() keeps them whole, and this takes the last of them apart.
+void take_released_body(BodyFreeLists& fl);
 
 struct DebugType {
     enum Kind : u8 { Base, Pointer, Reference, Struct, Union, Array, Opaque } kind = Base;
@@ -465,6 +468,7 @@ struct Function {
     bool raises_isa = false;
     bool byte_loop = false;
     u32 inline_id = ~0u;
+    u32 list_pos = 0;
     bool o0_vector = false;
     bool calls_setjmp = false;
     bool never_entered = false;
@@ -512,6 +516,8 @@ struct Function {
 
     Inst* new_inst(Op op, Ty ty) {
         BodyFreeLists& fl = body_free_lists;
+        if (!fl.insts && fl.whole) [[unlikely]]
+            take_released_body(fl);
         void* p = fl.insts;
         if (p) fl.insts = *static_cast<Inst**>(p);
         else p = arena().alloc(sizeof(Inst), alignof(Inst));
@@ -531,6 +537,8 @@ struct Function {
     }
     Block* new_block() {
         BodyFreeLists& fl = body_free_lists;
+        if (!fl.blocks && fl.whole) [[unlikely]]
+            take_released_body(fl);
         void* p = fl.blocks;
         if (p) fl.blocks = *static_cast<Block**>(p);
         else p = arena().alloc(sizeof(Block), alignof(Block));
@@ -798,6 +806,14 @@ struct Module {
     Vec<DebugType> debug_types;
     Vec<Pair<i32, i32>> debug_globals;
 };
+
+inline void number_functions(Module& m) {
+    for (usize k = 0; k < m.funcs.size(); ++k) m.funcs[k]->list_pos = u32(k);
+}
+// Its place in m.funcs, or ~0 when it is not there or has moved since number_functions().
+[[nodiscard]] inline u32 function_position(const Module& m, const Function* f) {
+    return f->list_pos < m.funcs.size() && m.funcs[f->list_pos] == f ? f->list_pos : ~0u;
+}
 
 i32 pool_constant(Module& m, const u8* bytes, u32 size);
 i32 pool_constant(const Module& m, Function& f, const u8* bytes, u32 size);

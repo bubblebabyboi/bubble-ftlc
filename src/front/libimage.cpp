@@ -168,6 +168,13 @@ struct Reader {
     }
     void tokens(Vec<Token>& dst, u32 n, u32 str_base, u32 lazy_base) {
         if (!need(4 + usize(n) * 4 + 8)) return;
+        usize first = dst.size();
+        dst.resize(first + n);
+        tokens(dst.data() + first, n, str_base, lazy_base);
+    }
+    // Where t points, n tokens must be zero.
+    void tokens(Token* t, u32 n, u32 str_base, u32 lazy_base) {
+        if (!need(4 + usize(n) * 4 + 8)) return;
         u32 line = read_u32();
         const u8* kinds = p;
         const u8* metas = p + n;
@@ -186,9 +193,6 @@ struct Reader {
         const u64 syms = sym_limit;
         u64 se = str_end, le = lazy_end;
         bool good = true;
-        usize first = dst.size();
-        dst.resize(first + n);
-        Token* t = dst.data() + first;
         static_assert(u8(Tok::Count) <= 128);
         constexpr u64 ones = 0x0101010101010101;
         u64 over = 0;
@@ -244,7 +248,7 @@ struct Reader {
             u32 at;
             std::memcpy(&at, sufs + 5 * usize(k), 4);
             if (at >= n) good = false;
-            else dst[first + at].suffix = sufs[5 * usize(k) + 4];
+            else t[at].suffix = sufs[5 * usize(k) + 4];
         }
         p = vp;
         ok &= good && escs == esc_end;
@@ -1979,6 +1983,20 @@ Macro* MacroTable::decode(u32 sym) {
     return &map.try_emplace(sym, std::move(m)).first->second;
 }
 
+StringView library_image_index(const void* data, usize size) {
+    if (!data || size < 24) return {};
+    Reader r{static_cast<const u8*>(data) + 16, static_cast<const u8*>(data) + size};
+    r.read_u32();
+    const u32 nsym = r.read_u32();
+    r.str();
+    const usize starts = (usize(nsym) + 1) * 4;
+    if (!r.need(starts)) return {};
+    r.p += starts;
+    const usize slots = usize(r.read_u32()) * 8;
+    return r.need(slots) ? StringView(static_cast<const char*>(data), usize(r.p + slots - static_cast<const u8*>(data)))
+                         : StringView();
+}
+
 bool library_image_current(const void* data, usize size) {
     if (!data || size < 16 || std::memcmp(data, magic, 8) != 0) return false;
     Reader r{static_cast<const u8*>(data) + 8, static_cast<const u8*>(data) + size};
@@ -2076,6 +2094,9 @@ bool load_library_image(
     bool have_runtime = false;
     for (const Seg& g : segs) have_runtime |= g.kind == 0 && wanted(g);
     if (!have_runtime || !lx.tokens.empty()) return false;
+    for (const Seg& g : segs)
+        if (g.kind == 0 && wanted(g))
+            load_file_ahead({{reinterpret_cast<const char*>(body_at[g.body]), usize(body_end[g.body] - body_at[g.body])}});
     load = LibraryLoad();
     load.nsym = nsym;
     for (const Seg& g : segs) {
@@ -2454,8 +2475,7 @@ struct Filter {
             ok &= s.ok;
         }
         lx.lib_demand_room = room;
-        out.reserve(count + extra + room);
-        prefault(out.data(), count * sizeof(Token));
+        out.reserve(out.size() + count + extra + room);
         struct TouchTokens {
             void* p;
             usize n;
@@ -2467,31 +2487,89 @@ struct Filter {
         usize nhook = 0;
         for (const LibraryLoad::Part& part : f.parts) nhook += part.nhook;
         lx.lib_hooks.reserve(nhook);
+        // Where each chunk's tokens go, and which chunks are read together.
+        struct Piece {
+            const u8* p;
+            u32 n, bytes, part;
+            usize to;
+        };
+        Vec<Piece> pieces;
+        pieces.reserve(keep.size());
+        Vec<u32> groups{0};
+        const usize group_tokens = min_parallel_work() ? 4096 : 64;
+        usize to = out.size(), group_from = to;
+        bool eof = to && out.back().kind == Tok::Eof;
+        auto read_piece = [&](const Piece& c) {
+            const LibraryLoad::Seg& g = f.segs[c.part];
+            Reader cs{c.p, g.filter_end};
+            cs.sym_limit = f.nsym;
+            cs.tokens(out.data() + c.to, c.n, g.str_base, g.lazy_base);
+            return cs.ok && cs.p == c.p + c.bytes && cs.str_end <= g.nstr && cs.lazy_end <= g.nlazy;
+        };
+        Vec<u32> before_eof;
         for (usize pi = 0; pi < f.parts.size() && ok; ++pi) {
             const LibraryLoad::Seg& g = f.segs[pi];
             const LibraryLoad::Part& part = f.parts[pi];
             for (u32 q = 0; q < part.nhook; ++q)
                 lx.lib_hooks.push_back({u16(u32_at(part.hooks + 8 * q)), u32_at(part.hooks + 8 * q + 4)});
-            if (!out.empty() && out.back().kind == Tok::Eof) out.pop_back();
-            usize seg_from = out.size();
+            // The end of the part before is written over.
+            if (eof) {
+                eof = false, --to;
+                if (pieces.empty()) out[to] = Token{};
+                else before_eof.push_back(u32(pieces.size() - 1));
+            }
+            usize seg_from = to;
             ChunkDir h{part.chunks, g.filter_end};
-            Reader s = h.data();
-            const u8* data = s.p;
-            for (u32 x = pi ? keep_end[pi - 1] : 0; x < keep_end[pi] && s.ok; ++x) {
+            const u8* data = h.data().p;
+            for (u32 x = pi ? keep_end[pi - 1] : 0; x < keep_end[pi]; ++x) {
                 auto [ci, at] = keep[x];
                 const u8* p = data + at;
-                Reader cs{p, g.filter_end};
-                cs.sym_limit = f.nsym;
-                cs.str_end = s.str_end;
-                cs.lazy_end = s.lazy_end;
-                cs.tokens(out, h.ntok(ci), g.str_base, g.lazy_base);
-                if (!cs.ok || cs.p != p + h.bytes(ci)) s.ok = false;
-                s.str_end = cs.str_end;
-                s.lazy_end = cs.lazy_end;
+                u32 n = h.ntok(ci), bytes = h.bytes(ci);
+                if (!n) continue;
+                if (bytes < 4 + n) {
+                    ok = false;
+                    break;
+                }
+                pieces.push_back({p, n, bytes, u32(pi), to});
+                to += n;
+                if (to - group_from >= group_tokens) groups.push_back(u32(pieces.size())), group_from = to;
             }
-            if (g.kind != 1) lx.runtime_end = out.size() - 1;
-            if (g.c_shared) lx.c_shared_lib.push_back({seg_from, out.size()});
-            ok &= s.ok && s.str_end <= g.nstr && s.lazy_end <= g.nlazy;
+            if (to > seg_from) eof = pieces.back().p[3 + pieces.back().n] == u8(Tok::Eof);
+            if (g.kind != 1) lx.runtime_end = to - 1;
+            if (g.c_shared) lx.c_shared_lib.push_back({seg_from, to});
+        }
+        if (ok) {
+            if (groups.back() != pieces.size()) groups.push_back(u32(pieces.size()));
+            const u32 ngroup = u32(groups.size() - 1);
+            Atomic<bool> good{true};
+            Atomic<u32> sized{0};
+            // The first one makes the room, which sets it to zero, group by group; the others follow right behind it.
+            parallel_for(iota_order(ngroup + 1), to / 4 * work_ns, [&](u32 k) {
+                if (!k) {
+                    usize e = 0;
+                    for (u32 g = 0; g < ngroup; ++g) {
+                        for (; e < before_eof.size() && before_eof[e] < groups[g + 1]; ++e) {
+                            // It shares a token with the next piece.
+                            Piece& c = pieces[before_eof[e]];
+                            const usize end = c.to + c.n;
+                            if (end > out.size()) out.resize(end);
+                            if (!read_piece(c)) good = false;
+                            out[end - 1] = Token{}, c.n = 0;
+                        }
+                        const Piece& last = pieces[groups[g + 1] - 1];
+                        if (usize end = last.to + last.n; end > out.size()) out.resize(end);
+                        sized.store(g + 1, std::memory_order_release);
+                    }
+                    return;
+                }
+                while (sized.load(std::memory_order_acquire) < k) __builtin_ia32_pause();
+                bool all = true;
+                for (u32 x = groups[k - 1]; x < groups[k]; ++x)
+                    if (pieces[x].n) all &= read_piece(pieces[x]);
+                if (!all) good = false;
+            });
+            ok &= good;
+            out.resize(to);
         }
         if (!ok) fatal("FTLC's standard library is damaged: reinstall FTLC");
         if (!out.empty() && out.back().kind == Tok::Eof) {

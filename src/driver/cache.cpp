@@ -549,6 +549,7 @@ inline pid_t fork_child() {
 #else
     pid_t pid = fork();
     if (pid < 0) Ftl::fatal("cannot run a child process: %s", std::strerror(errno));
+    if (!pid) forget_page_helpers();
     return pid;
 #endif
 }

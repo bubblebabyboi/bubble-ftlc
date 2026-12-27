@@ -112,6 +112,9 @@ The compiler takes memory in 2 MB chunks and rarely gives any back before it exi
 16 KB page is slow, so in the Clang build a helper thread touches new chunks before the main thread gets to them
 (`MemoryHelper` in `src/support/support.cpp`). It never allocates anything itself, because the allocator waits for it.
 
+In the Clang build, `new` and `delete` are the compiler's own (at the end of the same file). Each thread cuts blocks of up
+to 128 KB from its chunks and keeps the freed ones in lists by size. Larger blocks come from the system.
+
 ## The rule for changes
 
 A change that makes the compiler faster must not change what it writes. Every one in this fork was checked by

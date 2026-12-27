@@ -435,6 +435,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         f_.cfg_changed();
         if (optimized_) {
             compute_block_freq(f_);
+            freq_known_ = true;
             place_constants();
         }
     }
@@ -2630,6 +2631,14 @@ void Executable::write(const char* path) {
         for (const CallFix& c : calls)
             link.relocs.push_back({u32(base + c.at), RelocKind::A64Call26, false, -1, 0, c.target});
     };
+    usize code_room = text.size(), relocs_room = s_->entry.data.size() + s_->entry.calls.size();
+    for (const IR::Function* f : m.funcs) {
+        const FuncCode& fc = *static_cast<const FuncCode*>(f->code);
+        if (fc.a.code.empty()) continue;
+        code_room += fc.a.code.size() + max<u32>(16, f->align);
+        relocs_room += fc.data.size() + fc.calls.size();
+    }
+    text.reserve(code_room), link.relocs.reserve(relocs_room);
     add(0, s_->entry.data, s_->entry.calls, nullptr);
     for (usize k = 0; k < m.funcs.size(); ++k) {
         Unique<FuncCode> owned(static_cast<FuncCode*>(m.funcs[k]->code));

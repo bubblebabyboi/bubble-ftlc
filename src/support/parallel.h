@@ -89,6 +89,21 @@ void parallel_for(const Vec<u32>& order, u64 work, F&& fn) {
     parallel_for_erased(order, work, call, const_cast<void*>(static_cast<const void*>(&fn)));
 }
 
+// For work that mostly waits for the kernel, for files or for memory that is written for the first time. On macOS the
+// threads wait for each other there, and eight are slower than four.
+#ifdef __APPLE__
+constexpr usize kernel_jobs = 4;
+#else
+constexpr usize kernel_jobs = 64;
+#endif
+template <class F>
+void parallel_for_kernel(usize n, u64 work, F&& fn) {
+    std::atomic<usize> next{0};
+    parallel_for(iota_order(std::min(n, kernel_jobs)), work, [&](u32) {
+        for (usize k; (k = next.fetch_add(1, std::memory_order_relaxed)) < n;) fn(k);
+    });
+}
+
 template <class F>
 void parallel_runs(usize n, usize run, u64 work, F&& fn) {
     parallel_for(iota_order((n + run - 1) / run), work, [&](u32 r) {

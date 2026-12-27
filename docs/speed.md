@@ -65,8 +65,43 @@ runs is packed together, in the order it first runs. Small programs compile in a
 The profile comes from small programs, from ftlc compiling itself, and from the six real programs in `tests/programs`.
 Adding those six made ftlc 1 to 2% faster on real code it had not seen.
 
+Six more settings take another 3% off a compile, on all nine programs of the [benchmarks](benchmarks.md) and at both
+`-O0` and `-O3`. This is what each adds on an M4, measured by leaving it out:
+
+| Setting | Less time |
+|---|---|
+| No code for exceptions, which ftlc never catches (`-fignore-exceptions`) | 0.9% |
+| No stack protector (`-fno-stack-protector`) | 0.7% |
+| Optimizing once more in the link (`-flto`) | 0.6% |
+| Less inlining: only the code behind 95% of the counts is hot, not 99%, and `inline` functions get no higher limit | 0.6% and 0.3% |
+| Real programs weigh more in the profile than the small ones in `src/tools/train` | 0.4% |
+| Blocks placed for fewer jumps (`-enable-ext-tsp-block-placement`) | 0.3% |
+
+`-fno-assume-sane-operator-new` is there for safety, not speed. ftlc's `operator delete` reads a header in front of the
+object. Clang otherwise assumes that nothing is there, and with some settings it built an ftlc that crashed.
+
 In that build, the code signature is hashed with the processor's SHA-256 instructions, and source text is scanned 16
 bytes at a time with NEON. Neither matters as much as the layout.
+
+### A faster start
+
+An empty program takes 0.8 ms from start to end on an M4, and `ftlc --version` took 1.3 ms. Most of the difference was macOS
+looking for the 180 system functions that ftlc uses in about 40 libraries, one after the other. The final link now names
+the five libraries that have most of them, to be asked first. And ftlc's first thread, which only waited for the thread with the
+large stack, now touches the pages of memory that the compile needs next.
+
+`hello.c` compiles in about 20% less time at `-O0`, cJSON in 9%, Lua in 5%, nlohmann/json in 3% and SQLite in 2%.
+
+### The text of a program searched once
+
+Before the lexer, ftlc looks through the whole text of a program for the headers it includes and for the parts of its library
+that it needs. It did that again for each word: half of the 17 ms that SQLite took there went to one macro name. Now a few
+passes look at 16 bytes at a time with NEON and find everything at once. Sources and headers are read ahead on four threads,
+and the tokens of the library are decoded side by side.
+
+19 programs compile in 8% less time on average. Ten of them were not used to write this: 11% at `-O0`, 8% at `-O3`.
+There are two costs. Headers inside `#if 0` are read for nothing, and when four builds of a dozen tiny files run at once,
+each takes 3% longer.
 
 ### Ready-made runtime code on arm64
 
@@ -99,12 +134,25 @@ One pass looks for arguments that point at the same constant data in every call.
 when ftlc compiled itself. Each function is now looked at on any thread, and the changes are still made one after
 another in the same order. Large programs compile in about 1% less time at `-O3`.
 
+### Less work on every thread
+
+- Dead code is found in one walk backwards over a function. Before, it took a walk and a list of everything alive.
+- The body of a finished function is only taken apart when something needs its memory.
+- Which functions keep a pointer they are given is found by looking at each function once, not in rounds.
+- The machine code is copied into the program without growing the buffer, and calls are resolved with one look.
+- Freed memory in blocks of up to 128 KB stays with the thread that freed it, and does not go back to the system's `malloc`.
+
+Together: 2 to 4% less time at `-O3` and 1 to 3% less at `-O0` on an M4, for up to 7% more memory at `-O3`.
+
 ## What did not help
 
 - More or fewer threads, or different thread priorities.
 - Building the compiler for size.
 - FTLC's own profile-guided build, in place of Clang's.
-- Clang's `-O3` in place of `-O2` for the compiler itself.
+- Clang's `-O3` in place of `-O2` for the compiler itself. With the settings above it is 1% slower.
+- A second, context-sensitive profile. It gains 0.5% without `-flto` and nothing with it.
+- Other orders of the functions. Even a random one costs only 0.9%, and no order at all 0.5%.
+- Splitting cold code from hot functions, more code without branches, no jump tables, no vectorizing, other alignments.
 - When functions that call each other are inlined, waiting for fewer of them. Half of the waits could go, but the ones
   that remain take as long.
 
