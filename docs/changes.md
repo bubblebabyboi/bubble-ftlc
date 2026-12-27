@@ -23,6 +23,7 @@ the [header cache](command-line.md#the-header-cache) can change the order of fun
 - Memory is touched ahead of the main thread on macOS.
 - The text before the lexer is searched once, 16 bytes at a time, and ftlc itself starts faster.
 - Clang builds ftlc with `-flto` and settings that were measured one by one.
+- Inlining at `-O0` skips the functions that get nothing inlined, and does the others in one step.
 - Functions are inlined as soon as the ones they call are done, and C programs of several files read a header once even if
   different paths lead to it.
 - Less work on every thread: memory, dead code, captured pointers and the writing of the program.

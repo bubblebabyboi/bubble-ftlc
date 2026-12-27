@@ -1936,7 +1936,13 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 if (forced(m.funcs[k])) {
                     keep[k] = 1;
                     for (u32 e = start[k]; e < start[k + 1]; ++e) keep[caller[e]] = 1;
+                    work.push_back(u32(k));
                 }
+            // Nothing is copied within a cycle of calls. All functions of one can be reached from each of them.
+            Vec<u8> reached(nf, 0);
+            while (!work.empty())
+                for (Function* g : calls.of_listed(take_back(work)))
+                    if (u32 p = calls.position(g); p != ~u32{0} && !reached[p]) keep[p] = reached[p] = 1, work.push_back(p);
         }
     }
     auto sccs = call_graph_sccs(m, calls, keep.empty() ? nullptr : &keep);

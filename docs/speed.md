@@ -141,6 +141,11 @@ at the end of each level all threads waited for the slowest one. Now a group of 
 are done, and the group with the longest path of callers goes first. The members of a large cycle of calls, 2,457 functions
 in SQLite, are looked at on all threads, and the functions are gone through fewer times before and after.
 
+At `-O0` only small functions of the library and those marked `always_inline` are copied. Going level by level cost more
+there than it did work: threads started and waited for each other up to 35 times, for a few microseconds of work each.
+Now one thread does these small functions first, and then all their callers are done at once. Functions without such a
+call are skipped.
+
 At `-O3` on an M4: {fmt} compiles in 5% less time, nlohmann/json and the standard containers in 4%, Lua in 3%, and zstd and
 SQLite in about 1%.
 
