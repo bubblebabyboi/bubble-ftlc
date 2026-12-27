@@ -46,15 +46,12 @@ String read_file(const char* path) {
     if (size > 0) {
         usize want = usize(size);
         s.reserve(want);
-        Ftl::prefault(s.data(), want);
         s.resize_and_overwrite(want, [](char*, usize m) { return m; });
         constexpr usize block = usize{1} << 20;
         if (!std_in && want >= 4 * block && Ftl::jobs() > 1) {
-            usize nb = (want + block - 1) / block;
-            Vec<u32> order = Ftl::iota_order(nb);
             Atomic<bool> short_read{false};
-            Ftl::parallel_for(order, want / 8 * Ftl::work_ns, [&](u32 k) {
-                usize o = usize{k} * block, e = min(want, o + block);
+            Ftl::parallel_for_kernel((want + block - 1) / block, want / 8 * Ftl::work_ns, [&](usize k) {
+                usize o = k * block, e = min(want, o + block);
                 for (long r; o < e && (r = pread(fd, s.data() + o, e - o, static_cast<off_t>(o))) > 0;)
                     o += usize(r);
                 if (o < e) short_read = true;
@@ -78,13 +75,14 @@ usize bom_size(const char* p, usize n) {
         : 0;
 }
 
-String read_source(const char* path) {
-    String s = read_file(path);
+String source_text(String s) {
     if (usize b = bom_size(s.data(), s.size())) s.erase(0, b);
     if (s.size() >= 2 && s[0] == '#' && s[1] == '!')
         for (usize i = 0; i < s.size() && s[i] != '\n'; ++i) s[i] = ' ';
     return s;
 }
+
+String read_source(const char* path) { return source_text(read_file(path)); }
 
 StringView read_included_file(const char* path, String& owned) {
     if (int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC); fd >= 0) {
@@ -112,8 +110,39 @@ StringView read_included_file(const char* path, String& owned) {
     return owned;
 }
 
+// What several threads read before the main one asks for it. It saves time and decides nothing: what is not here is read
+// in the ordinary way.
+struct ReadAhead {
+    enum State : u8 { Unknown, Missing, Found };
+    struct File {
+        Atomic<u8> state{Unknown};
+        bool read = false;
+        String id;                           // As file_id gives it.
+        String canonical;                    // For a source.
+        usize text_size = 0;
+        String text;                         // For a source as source_text gives it, else without a byte order mark.
+        bool searched = false;
+        Vec<Pair<usize, usize>> directives;  // In text, as Directives finds them. Right if `searched`.
+    };
+    UnorderedMap<String, File> files;
+    Vec<File> sources;
+    Mutex mu;
+    explicit ReadAhead(usize n) : sources(n) {}
+    static inline ReadAhead* now = nullptr;
+    static const File* find(const String& path) {
+        if (!now) return nullptr;
+        auto it = now->files.find(path);
+        return it == now->files.end() || it->second.state == Unknown ? nullptr : &it->second;
+    }
+};
+
 String (*included_text_filter)(StringView) = nullptr;
+const ReadAhead::File* included_ahead(const String& path) {
+    const ReadAhead::File* f = included_text_filter ? nullptr : ReadAhead::find(path);
+    return f && f->read ? f : nullptr;
+}
 StringView read_included(const char* path, String& owned) {
+    if (const ReadAhead::File* f = included_ahead(path)) return f->text;
     StringView s = read_included_file(path, owned);
     if (included_text_filter) owned = included_text_filter(s), s = owned;
     return s;
@@ -159,7 +188,10 @@ struct IncludeFiles {
     }
     const String& id_of(const String& p) {
         auto [it, fresh] = exists_cache.try_emplace(p);
-        if (fresh) it->second = file_id(p);
+        if (fresh) {
+            const ReadAhead::File* f = ReadAhead::find(p);
+            it->second = f ? f->id : file_id(p);
+        }
         return it->second;
     }
     bool exists(const String& p) { return !id_of(p).empty(); }
@@ -461,6 +493,251 @@ struct IncludeText {
     }
 };
 
+// Finds the directives of a file: the lines that start with '#', after blanks and comments.
+class Directives {
+   public:
+    // Those of the part from `head` on may be known.
+    Directives(const char* text, usize n, usize head = 0, const ReadAhead::File* known = nullptr) : b(text), size(n) {
+        if (known && known->searched && known->text_size + head <= n && (head == 0 || b[head - 1] == '\n')) {
+            for (StringView d; (d = next_until(at, head)).data();) found.push_back({usize(d.data() - b), usize(d.data() - b) + d.size()});
+            if (at.h <= head) {
+                found.reserve(found.size() + known->directives.size());
+                for (auto [from, to] : known->directives) found.push_back({head + from, head + to});
+                at = {head + known->text_size, head + known->text_size, 0};
+                return;
+            }
+            found.clear(), at = {};
+        }
+        // As in the lexer, no least amount of work means small parts: for tests.
+        usize part = Ftl::min_parallel_work() ? usize{256} << 10 : 2048;
+        if (n >= 4 * part && Ftl::jobs() > 1) find_ahead(part);
+    }
+    // What follows the '#' and its blanks, up to the end of the line. Its data is null after the last one.
+    StringView next() {
+        if (used == found.size()) return next_until(at, size);
+        auto [from, to] = found[used++];
+        return {b + from, to - from};
+    }
+    // How many lines end before p. Each call must ask for a later place than the one before.
+    u32 lines_before(const char* p) {
+        while (in_chunk + 1 < starts.size() && starts[in_chunk + 1] <= usize(p - b))
+            ++in_chunk, counted = starts[in_chunk], lines = lines_at[in_chunk];
+        lines += u32(Ftl::count_byte(b + counted, p, '\n'));
+        counted = usize(p - b);
+        return lines;
+    }
+    // The text is somewhere else now.
+    void move_to(const char* text) { b = text; }
+
+   private:
+    struct Place {
+        usize h = 0;     // Where to go on.
+        usize code = 0;  // Where the code after the last comment or literal starts.
+        usize eol = 0;   // The end of a line that was looked at.
+    };
+    static bool blank(char c) { return c == ' ' || c == '\t' || c == '\f' || c == '\v'; }
+    // The next one that starts before `limit`, which is the start of a line or the end.
+    StringView next_until(Place& at, usize limit) const {
+        const char *e = b + size, *stop = b + limit;
+        for (const char* h = b + at.h; (h = Ftl::find_directive_or_comment(h, stop)) < stop; ++h) {
+            if (*h == '/') {
+                const char* le = h[1] == '/' ? Ftl::find_byte(h, e, '\n') : nullptr;
+                if ((!le || Ftl::find_byte(h + 2, le, '*') < le) && Ftl::quote_before(h, b + at.code)) {
+                    const char* ls = h;
+                    while (ls > b + at.code && ls[-1] != '\n') --ls;
+                    if (b + at.eol <= h) at.eol = usize(Ftl::find_byte(h, e, '\n') - b);
+                    StringView ln(ls, usize(b + at.eol - ls));
+                    if (usize end = IncludeText::literal_over(ln, usize(h - ls)); end != StringView::npos) {
+                        if (end < ln.size()) h = ls + end, at.code = usize(h + 1 - b);
+                        continue;
+                    }
+                }
+                if (le) {
+                    h = le - 1;
+                    continue;
+                }
+                const char* z = Ftl::find_pair(h + 2, e, '*', '/');
+                h = z == e ? e - 1 : z + 1;
+                at.code = usize(h + 1 - b);
+                at.h = at.code;
+                continue;
+            }
+            const char* ls = h;
+            for (;;) {
+                while (ls > b && blank(ls[-1])) --ls;
+                if (ls - 2 < b || ls[-1] != '/' || ls[-2] != '*') break;
+                const char* o = ls - 2;
+                while (o > b && !(o[-1] == '/' && o[0] == '*')) --o;
+                ls = o > b ? o - 1 : b;
+            }
+            if (ls > b && ls[-1] != '\n') continue;
+            const char* k = h + (*h == '#' ? 1 : 2);
+            while (k < e && blank(*k)) ++k;
+            const char* end = Ftl::find_byte(k, e, '\n');
+            at.h = usize(end - b);
+            return {k, usize(end - k)};
+        }
+        at.h = max(at.h, limit);
+        return {};
+    }
+    // Looks at the parts of a large text side by side, each as if no comment were open where it starts.
+    [[gnu::noinline]] void find_ahead(usize part) {
+        starts.push_back(0);
+        for (usize from = part; from < size; from = starts.back() + part) {
+            const char *e = b + size, *l = b + from;
+            // Few comments have lines that start like this.
+            for (int tries = 0; tries < 200; ++tries) {
+                l = Ftl::find_byte(l, e, '\n') + 1;
+                if (l >= e || is_ident_char(*l) || *l == '}') break;
+            }
+            if (l >= e) break;
+            starts.push_back(usize(l - b));
+        }
+        usize n = starts.size();
+        struct Part {
+            Vec<Pair<usize, usize>> found;
+            usize end = 0;
+            u32 lines = 0;
+        };
+        Vec<Part> parts(n);
+        auto limit = [&](usize k) { return k + 1 < n ? starts[k + 1] : size; };
+        auto look = [&](Place from, usize to, Part& r) {
+            for (StringView d; (d = next_until(from, to)).data();)
+                r.found.push_back({usize(d.data() - b), usize(d.data() - b) + d.size()});
+            r.end = from.h;
+        };
+        Ftl::parallel_for(Ftl::iota_order(n), size / 64 * Ftl::work_ns, [&](u32 k) {
+            look({starts[k], starts[k], 0}, limit(k), parts[k]);
+            parts[k].lines = u32(Ftl::count_byte(b + starts[k], b + limit(k), '\n'));
+        });
+        usize end = 0;
+        u32 line = 0;
+        for (usize k = 0; k < n; ++k) {
+            lines_at.push_back(line), line += parts[k].lines;
+            if (end > starts[k]) {  // A comment was open.
+                parts[k].found.clear(), parts[k].end = end;
+                if (end < limit(k)) look({end, end, 0}, limit(k), parts[k]);
+            }
+            found.insert(found.end(), parts[k].found.begin(), parts[k].found.end());
+            end = parts[k].end;
+        }
+        at.h = end;
+    }
+
+    const char* b;
+    usize size;
+    Place at;
+    usize counted = 0, in_chunk = 0, used = 0;
+    u32 lines = 0;
+    Vec<usize> starts;
+    Vec<u32> lines_at;
+    Vec<Pair<usize, usize>> found;
+};
+
+// Splits "include <name>" and "include_next <name>". False for anything else, also for a name that comes from a macro.
+bool plain_include(StringView rest, StringView& name, bool& angle, bool& next) {
+    if (!rest.starts_with("include")) return false;
+    next = rest.starts_with("include_next");
+    usize q = next ? 12 : 7;
+    if (q < rest.size() && is_ident_char(rest[q])) return false;
+    while (q < rest.size() && (rest[q] == ' ' || rest[q] == '\t' || rest[q] == '\f' || rest[q] == '\v')) ++q;
+    if (q >= rest.size() || (rest[q] != '"' && rest[q] != '<')) return false;
+    angle = rest[q] == '<';
+    usize c = rest.find(angle ? '>' : '"', q + 1);
+    if (c == StringView::npos) return false;
+    name = rest.substr(q + 1, c - q - 1);
+    return true;
+}
+
+// Reads the sources of a program with many, and the headers they include, side by side.
+void read_ahead(const Vec<const char*>& sources, const Vec<String>& dirs, usize quote_dirs) {
+    // The record of a cached compile must have a file's state from when it was read.
+    if (sources.size() < (Ftl::min_parallel_work() ? 8 : 2) || Ftl::jobs() <= 1 || Ftl::Track::on()) return;
+    auto& r = *(ReadAhead::now = new ReadAhead(sources.size()));
+    // False if reading the file in the ordinary way would do anything special.
+    auto read_file = [](const char* path, ReadAhead::File& f) {
+        struct stat st;
+        if (stat(path, &st) != 0) {
+            if (errno == ENOENT || errno == ENOTDIR) f.state = ReadAhead::Missing;
+            return false;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            f.state = ReadAhead::Missing;
+            return false;
+        }
+        f.id = std::to_string(st.st_dev) + ':' + std::to_string(st.st_ino);
+        // Opening a pipe would take it from the one who reads it later.
+        if (!S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size >= (1 << 20)) return false;
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return false;
+        usize n = 0, want = usize(st.st_size);
+        f.text.resize_and_overwrite(want, [](char*, usize m) { return m; });
+        for (long k; n < want && (k = read(fd, f.text.data() + n, want - n)) > 0;) n += usize(k);
+        close(fd);
+        return f.read = n == want;
+    };
+    struct Todo {
+        ReadAhead::File* file;
+        String dir;
+    };
+    auto dir_of = [](StringView path) { return String(path.substr(0, path.rfind('/') + 1)); };
+    // Each file is looked through once, as IncludePlan does it: "a/../a/x.h" can go on without end.
+    UnorderedSet<String> looked;
+    auto look_at = [&](Vec<Todo>& todo, ReadAhead::File* f, String dir) {
+        Guard lock(r.mu);
+        if (looked.insert(f->id).second) todo.push_back({f, std::move(dir)});
+    };
+    auto look = [&](Todo at, Vec<Todo>& todo) {
+        ReadAhead::File& f = *at.file;
+        // True if the file is there. The first to ask reads it.
+        auto visit = [&](const String& path) {
+            ReadAhead::File* t;
+            bool fresh;
+            {
+                Guard lock(r.mu);
+                auto [it, first] = r.files.try_emplace(path);
+                t = &it->second, fresh = first;
+            }
+            if (!fresh) {
+                u8 s = t->state.load(std::memory_order_acquire);
+                struct stat st;
+                return s != ReadAhead::Unknown ? s == ReadAhead::Found : stat(path.c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
+            }
+            if (read_file(path.c_str(), *t)) {
+                if (usize b = bom_size(t->text.data(), t->text.size())) t->text.erase(0, b);
+                t->text_size = t->text.size();
+                look_at(todo, t, dir_of(path));
+            }
+            if (t->id.empty()) return false;
+            t->state.store(ReadAhead::Found, std::memory_order_release);
+            return true;
+        };
+        Directives directives(f.text.data(), f.text.size());
+        for (StringView rest; (rest = directives.next()).data();) {
+            f.directives.push_back({usize(rest.data() - f.text.data()), usize(rest.data() - f.text.data()) + rest.size()});
+            StringView name;
+            bool angle, next;
+            if (!plain_include(rest, name, angle, next) || next || name.empty()) continue;
+            if (name[0] == '/' ? visit(String(name)) : !angle && visit(at.dir + String(name))) continue;
+            for (usize k = name[0] == '/' ? dirs.size() : angle ? quote_dirs : 0; k < dirs.size(); ++k)
+                if (visit(dirs[k] + "/" + String(name))) break;
+        }
+        f.searched = true;
+    };
+    Ftl::parallel_for_kernel(sources.size(), sources.size() * 500 * Ftl::work_ns, [&](usize k) {
+        const char* path = sources[k];
+        ReadAhead::File& f = r.sources[k];
+        if (path[0] == '-' && !path[1]) return;
+        if (!read_file(path, f)) return;
+        f.canonical = Ftl::real_path(path);
+        f.text = source_text(std::move(f.text)), f.text_size = f.text.size();
+        Vec<Todo> todo;
+        look_at(todo, &f, dir_of(path));
+        while (!todo.empty()) look(take_back(todo), todo);
+        if (!f.canonical.empty()) f.state = ReadAhead::Found;
+    });
+}
+
 struct IncludePlan : Ftl::ProgramFiles {
     IncludeFiles* files = nullptr;
     String text;
@@ -493,6 +770,7 @@ struct IncludePlan : Ftl::ProgramFiles {
     }
     String key(const String& found, u32 s) const { return searches.size() > 1 ? found + '\n' + std::to_string(s) : found; }
     Vec<usize> begin;
+    Vec<Pair<const ReadAhead::File*, usize>> known_from;
     Vec<u8> eol_added;
     UnorderedMap<u32, String> homes;
     String dir(u32 f) const {
@@ -566,7 +844,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                 body = read_included(found.c_str(), owned);
                 if (owned.empty()) owned = String(body);
                 body = owned;
-                lines = u32(std::ranges::count(owned, '\n')) + 2;
+                lines = u32(Ftl::count_lines(owned)) + 2;
             }
             p->late_files.push_back({body, p->next_line});
             p->map.push_back({.file = found, .first = p->next_line, .orig_line = 1});
@@ -575,11 +853,26 @@ struct IncludePlan : Ftl::ProgramFiles {
         }
         return i32(file);
     }
-    void add(StringView a, StringView b) {
+    void append(StringView s) {
+        constexpr usize block = usize{1} << 20;
+        if (s.size() < 4 * block || Ftl::jobs() <= 1) {
+            text += s;
+            return;
+        }
+        usize at = text.size();
+        text.resize_and_overwrite(at + s.size(), [](char*, usize n) { return n; });
+        Ftl::parallel_for_kernel((s.size() + block - 1) / block, s.size() / 8 * Ftl::work_ns, [&](usize k) {
+            usize o = k * block;
+            std::memcpy(text.data() + at + o, s.data() + o, min(block, s.size() - o));
+        });
+    }
+    // `known` is about b.
+    void add(StringView a, StringView b, const ReadAhead::File* known = nullptr) {
         begin.push_back(text.size());
+        known_from.push_back({known, a.size()});
         if (text.capacity() < text.size() + a.size() + b.size() + 4)
             text.reserve(max(text.size() * 2, text.size() + (a.size() + b.size()) * 9 / 8 + 65536));
-        text += a, text += b;
+        append(a), append(b);
         eol_added.push_back(text.empty() || text.back() != '\n');
         if (eol_added.back()) text += '\n';
         text += "\n#\n";
@@ -632,16 +925,21 @@ struct IncludePlan : Ftl::ProgramFiles {
     bool build(const String& input, StringView predefs, StringView main) {
         file_of(input, -1);
         add(predefs, main);
-        head_lines.push_back(u32(std::ranges::count(predefs, '\n')));
+        head_lines.push_back(u32(Ftl::count_lines(predefs)));
         return scan();
     }
     bool build_units(const Vec<String>& targets, const Vec<Ftl::ProgramFiles::UnitFiles>& us,
-                     const Vec<Pair<StringView, StringView>>& roots, const Vec<u32>& unit_search) {
+                     const Vec<Pair<StringView, StringView>>& roots, const Vec<u32>& unit_search,
+                     const Vec<const ReadAhead::File*>& known) {
         std::tie(files->dirs, files->quote_dirs) = searches[0];
+        // Room for the headers too: what is not used costs nothing.
+        usize bytes = usize{1} << 20;
+        for (const auto& [head, src] : roots) bytes += 2 * (head.size() + src.size());
+        text.reserve(bytes);
         for (const String& t : targets) own_file("<command line>", 0), add(t, {}), head_lines.push_back(0);
         for (usize k = 0; k < us.size(); ++k) {
             if (!us[k].home.empty()) homes[u32(paths.size())] = us[k].home;
-            own_file(us[k].base, unit_search[k]), add(roots[k].first, roots[k].second);
+            own_file(us[k].base, unit_search[k]), add(roots[k].first, roots[k].second, known[k]);
             head_lines.push_back(u32(std::ranges::count(roots[k].first, '\n')));
         }
         units = us;
@@ -686,10 +984,17 @@ struct IncludePlan : Ftl::ProgramFiles {
             bool comment = false, split = false;
             u32 line = first_line[f];
             for (usize a = begin[f]; a < to; ++line) {
-                const char *t = text.data(), *s = Ftl::find_byte(t + a, t + to, '\n', '*');
-                bool star = s < t + to && *s == '*';
-                usize z = usize((star ? Ftl::find_byte(s, t + to, '\n') : s) - t);
+                const char* t = text.data();
+                // Nothing on a line without one of these matters, except after `split`.
+                const char* s = split ? t + a : Ftl::find_hash_comment_or_splice(t + a, t + to);
+                if (s >= t + to) break;
+                const char* l = s;
+                while (l > t + a && l[-1] != '\n') --l;
+                line += u32(Ftl::count_byte(t + a, l, '\n'));
+                a = usize(l - t);
+                usize z = usize(Ftl::find_byte(s, t + to, '\n') - t);
                 StringView ln(t + a, z - a);
+                bool star = Ftl::find_byte(t + a, t + z, '*') < t + z;
                 StringView d = comment ? StringView{} : IncludeText::directive_of(ln);
                 bool cond = d.starts_with("if") || d.starts_with("el") || d.starts_with("endif");
                 if (!d.empty()) dirs[f].push_back({line, a, z, d, cond});
@@ -715,7 +1020,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                 a = z + 1;
             }
             StringView t(text.data() + begin[f], to - begin[f]);
-            for (usize q = t.find("R\""); q != StringView::npos && !unsure[f]; q = t.find("R\"", q + 2)) {
+            for (usize q = Ftl::find_text(t, "R\""); q != StringView::npos && !unsure[f]; q = Ftl::find_text(t, "R\"", q + 2)) {
                 StringView ln = t.substr(q, min(t.find('\n', q), t.size()) - q);
                 unsure[f] |= IncludeText::raw_quote(text, begin[f] + q + 1) && ln.find('(') < ln.find('"', 2);
             }
@@ -775,6 +1080,37 @@ struct IncludePlan : Ftl::ProgramFiles {
         for (usize f = roots; f < begin.size(); ++f)
             if (!reached[f] && id_file[id[f]] == f && search_cxx[search_of[f]]) blank(begin[f], file_end(f));
     }
+    // Where the text says "define NAME" and no '(' follows. Each part of the text is searched once for a name.
+    struct Defines {
+        usize searched = 0;
+        Vec<usize> at;
+    };
+    UnorderedMap<String, Defines> defines;
+    const Vec<usize>& defines_of(const String& name) {
+        Defines& d = defines[name];
+        usize from = exchange(d.searched, text.size()), n = text.size() - from;
+        if (!n) return d.at;
+        auto look = [&](usize a, usize z, Vec<usize>& r) {
+            StringView t = StringView(text).substr(0, min(text.size(), z + name.size() - 1));
+            for (usize at = a; (at = Ftl::find_text(t, name, at)) != StringView::npos; ++at) {
+                usize b = at, e = at + name.size();
+                while (b > 0 && (text[b - 1] == ' ' || text[b - 1] == '\t')) --b;
+                if (b >= 6 && text.compare(b - 6, 6, "define") == 0 && !(e < text.size() && (is_ident_char(text[e]) || text[e] == '(')))
+                    r.push_back(at);
+            }
+        };
+        constexpr usize part = usize{512} << 10;
+        if (n < 4 * part || Ftl::jobs() <= 1) {
+            look(from, text.size(), d.at);
+            return d.at;
+        }
+        Vec<Vec<usize>> found((n + part - 1) / part);
+        Ftl::parallel_for(Ftl::iota_order(found.size()), n / 64 * Ftl::work_ns, [&](u32 k) {
+            look(from + k * part, min(text.size(), from + (k + 1) * part), found[k]);
+        });
+        for (const Vec<usize>& r : found) d.at.insert(d.at.end(), r.begin(), r.end());
+        return d.at;
+    }
     bool read_computed(bool& ok, String& builtins) {
         ok = true, builtins.clear();
         bool fresh = false;
@@ -782,13 +1118,9 @@ struct IncludePlan : Ftl::ProgramFiles {
             Vec<String> names = c.names;
             bool other = false, named = false;
             for (usize k = 0; k < names.size(); ++k)
-                for (usize at = text.find(names[k]); at != String::npos; at = text.find(names[k], at + 1)) {
-                    usize d = at, e = at + names[k].size();
-                    while (d > 0 && (text[d - 1] == ' ' || text[d - 1] == '\t')) --d;
-                    if (d < 6 || text.compare(d - 6, 6, "define") != 0 || (e < text.size() && is_ident_char(text[e]))
-                        || any_of(dead_text, [&](Pair<usize, usize> r) { return at >= r.first && at < r.second; }))
-                        continue;
-                    if (e < text.size() && text[e] == '(') continue;
+                for (usize j = 0; j < defines_of(names[k]).size(); ++j) {
+                    usize at = defines_of(names[k])[j], e = at + names[k].size();
+                    if (any_of(dead_text, [&](Pair<usize, usize> r) { return at >= r.first && at < r.second; })) continue;
                     usize q = text.find_first_not_of(" \t", e);
                     if (q != String::npos && text.compare(q, 2, "\\\n") == 0) q = text.find_first_not_of(" \t", q + 2);
                     bool angle = q != String::npos && text[q] == '<';
@@ -836,49 +1168,11 @@ struct IncludePlan : Ftl::ProgramFiles {
             }
             const char* b = text.data() + begin[f];
             const char* e = text.data() + (f + 1 < begin.size() ? begin[f + 1] : text.size());
-            const char* counted = b;
+            Directives directives(b, usize(e - b), known_from[f].second, known_from[f].first);
             int dead = 0;
-            usize code = 0;
-            usize eol = 0;
             groups.clear();
-            for (const char* h = b; (h = Ftl::find_byte(h, e, '#', '%', '/')) < e; ++h) {
-                if (*h == '/') {
-                    if (h + 1 >= e || (h[1] != '/' && h[1] != '*')) continue;
-                    const char* le = h[1] == '/' ? Ftl::find_byte(h, e, '\n') : nullptr;
-                    if (!le || Ftl::find_byte(h + 2, le, '*') < le) {
-                        const char* ls = h;
-                        while (ls > b + code && ls[-1] != '\n') --ls;
-                        if (b + eol <= h) eol = usize(Ftl::find_byte(h, e, '\n') - b);
-                        StringView ln(ls, usize(b + eol - ls));
-                        if (usize end = IncludeText::literal_over(ln, usize(h - ls)); end != StringView::npos) {
-                            if (end < ln.size()) h = ls + end, code = usize(h + 1 - b);
-                            continue;
-                        }
-                    }
-                    if (le) {
-                        h = le - 1;
-                        continue;
-                    }
-                    const char* z = h + 3;
-                    while ((z = Ftl::find_byte(z, e, '/')) < e && z[-1] != '*') ++z;
-                    h = z == e ? e - 1 : z;
-                    code = usize(h + 1 - b);
-                    continue;
-                }
-                if (*h == '%' && (h + 1 == e || h[1] != ':')) continue;
-                const char* ls = h;
-                for (;;) {
-                    while (ls > b && blank(ls[-1])) --ls;
-                    if (ls - 2 < b || ls[-1] != '/' || ls[-2] != '*') break;
-                    const char* o = ls - 2;
-                    while (o > b && !(o[-1] == '/' && o[0] == '*')) --o;
-                    ls = o > b ? o - 1 : b;
-                }
-                if (ls > b && ls[-1] != '\n') continue;
-                const char* k = h + (*h == '#' ? 1 : 2);
-                while (k < e && blank(*k)) ++k;
-                StringView rest(k, usize(Ftl::find_byte(k, e, '\n') - k));
-                h = rest.data() + rest.size() - 1;
+            for (StringView rest; (rest = directives.next()).data();) {
+                const char* h = rest.data() + rest.size() - 1;
                 StringView w = IncludeText::word(rest, 0);
                 if (dead) {
                     if (w.starts_with("if")) ++dead;
@@ -913,9 +1207,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                     }
                     continue;
                 }
-                StringView skipped(counted, usize(rest.data() - counted));
-                line += u32(Ftl::count_byte(skipped.data(), skipped.data() + skipped.size(), '\n'));
-                counted += skipped.size();
+                u32 at_line = line + directives.lines_before(rest.data());
                 bool angle = rest[q] == '<';
                 usize c = rest.find(angle ? '>' : '"', q + 1);
                 StringView name = rest.substr(q + 1, c == StringView::npos ? StringView::npos : c - q - 1);
@@ -926,7 +1218,7 @@ struct IncludePlan : Ftl::ProgramFiles {
                 if (Ftl::header_pause && !found.empty() && files->identity(found) == files->identity(paths[head_lines.size() - 1])) [[unlikely]]
                     Ftl::give_up();
                 if (!found.empty() && !ids.contains(key(found, search_of[f])) && canon_ids.contains(files->identity(found))) {
-                    if (share) other_reads.push_back({line, id_file[canon_ids.find(files->identity(found))->second]});
+                    if (share) other_reads.push_back({at_line, id_file[canon_ids.find(files->identity(found))->second]});
                     continue;
                 }
                 if (!found.empty()) {
@@ -934,19 +1226,17 @@ struct IncludePlan : Ftl::ProgramFiles {
                     if (fresh) {
                         String owned;
                         StringView body = read_included(found.c_str(), owned);
-                        usize off_b = usize(b - text.data()), off_e = usize(e - text.data()),
-                              off_h = usize(h - text.data()), off_c = usize(counted - text.data());
-                        add(body, {});
-                        b = text.data() + off_b, e = text.data() + off_e, h = text.data() + off_h;
-                        counted = text.data() + off_c;
+                        add({}, body, included_ahead(found));
+                        b = text.data() + begin[f], e = text.data() + begin[f + 1];
+                        directives.move_to(b);
                     }
                     target = i32(file);
                 }
-                includes.push_back({line, target});
+                includes.push_back({at_line, target});
                 if (Ftl::header_pause && f + 1 == head_lines.size()) [[unlikely]]
                     Ftl::header_pause->files.push_back({Ftl::HeaderPause::name_of_file(name, angle, next), target});
             }
-            line += u32(Ftl::count_byte(counted, e, '\n'));
+            line += directives.lines_before(e);
         }
         next_line = line;
         if (!builtins.empty()) {
