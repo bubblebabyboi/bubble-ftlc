@@ -900,14 +900,9 @@ static Vec<i32> identical_functions(const Module& m) {
 
 static void memo_lookup(Module& m, FunctionSink* sink, int level) {
     if (!sink || !sink->memo_on || Facts::on) return;
-    if (sink->memo_all) {
-        for_each_function(m, m.funcs, [&](Function& f) {
-            if (!f.blocks.empty()) sink->memo(f, level);
-        });
-        return;
-    }
-    for (Function* f : m.funcs)
-        if (f->c_runtime) sink->memo(*f, level);
+    for_each_function(m, m.funcs, [&](Function& f) {
+        if (sink->memo_all ? !f.blocks.empty() : f.c_runtime) sink->memo(f, level);
+    });
 }
 
 void optimize(Module& m, int level, FunctionSink* sink) {
