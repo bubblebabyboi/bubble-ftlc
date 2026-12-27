@@ -1012,9 +1012,11 @@ class FuncAlloc {
                      && call_insts_[k]->callee->name == "__ftl_ubsan") [[unlikely]]
                 call_freq_[k] = 1.0f / 1024;
     }
-    bool freq_ready_ = false;
+    // Known: right for f_ as it is. Ready: also wanted, which the splitting of live ranges goes by.
+    bool freq_known_ = false, freq_ready_ = false;
     void need_block_freq() {
-        if (!freq_ready_) compute_block_freq(f_), freq_ready_ = true;
+        if (!freq_known_) compute_block_freq(f_);
+        freq_known_ = freq_ready_ = true;
     }
 
     Vec<u32> calls_before_;
