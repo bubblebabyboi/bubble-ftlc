@@ -5,7 +5,9 @@
 // takes 100 ms and more, and a program that was just compiled is always new. So ftlc starts itself again, and that
 // process puts the program in its memory, as the system's loader would, and calls it.
 //
-// This handles what src/os/macos/macho.cpp writes. A program with anything else in it is started from its file.
+// This handles what src/os/macos/macho.cpp writes. A program with anything else in it is started from its file: one that
+// uses other libraries, one whose functions the system has to find by name, and one compiled with -g, so that a debugger
+// and crash reports know its lines.
 
 #if defined(__APPLE__) && !defined(__FTLC__)
 #include <dlfcn.h>
@@ -45,7 +47,7 @@ struct Image {
 
     // The place of a pointer in a segment, or null.
     char* slot(usize seg, u64 off) const {
-        if (seg >= segs.size() || off > segs[seg]->vmsize || segs[seg]->vmsize - off < 8 || !(segs[seg]->initprot & VM_PROT_WRITE))
+        if (seg >= segs.size() || segs[seg]->vmaddr < base || off > segs[seg]->vmsize || segs[seg]->vmsize - off < 8 || !(segs[seg]->initprot & VM_PROT_WRITE))
             return nullptr;
         return at + (segs[seg]->vmaddr - base) + off;
     }
@@ -77,6 +79,7 @@ struct Image {
             return true;
         };
         auto many = [&](u64 count, u64 skip) {
+            if (count > size / 8) return false;
             while (count--)
                 if (!one(skip)) return false;
             return true;
@@ -162,7 +165,8 @@ struct Image {
             case LC_SEGMENT_64: {
                 const auto* s = reinterpret_cast<const segment_command_64*>(c);
                 if (c->cmdsize < sizeof *s || c->cmdsize < sizeof *s + s->nsects * sizeof(section_64)
-                    || !in_file(s->fileoff, s->filesize) || s->filesize > s->vmsize || s->vmsize > u64{1} << 36)
+                    || !in_file(s->fileoff, s->filesize) || s->filesize > s->vmsize || s->vmsize > u64{1} << 36
+                    || s->vmaddr > u64{1} << 48)
                     return nullptr;
                 const auto* sec = reinterpret_cast<const section_64*>(s + 1);
                 for (u32 i = 0; i < s->nsects; ++i)
@@ -177,8 +181,9 @@ struct Image {
             case LC_MAIN: entry = reinterpret_cast<const entry_point_command*>(c); break;
             case LC_LOAD_DYLIB: {
                 const auto* d = reinterpret_cast<const dylib_command*>(c);
-                if (d->dylib.name.offset >= c->cmdsize || ++libraries > 1
-                    || std::strcmp(reinterpret_cast<const char*>(c) + d->dylib.name.offset, "/usr/lib/libSystem.B.dylib") != 0)
+                constexpr char system[] = "/usr/lib/libSystem.B.dylib";
+                if (c->cmdsize < sizeof *d + sizeof system || d->dylib.name.offset > c->cmdsize - sizeof system || ++libraries > 1
+                    || std::memcmp(reinterpret_cast<const char*>(c) + d->dylib.name.offset, system, sizeof system) != 0)
                     return nullptr;
                 break;
             }
@@ -188,7 +193,7 @@ struct Image {
             }
         }
         if (!info || !entry || entry->stacksize || !base || top <= base || top - base > u64{1} << 36 || info->weak_bind_size
-            || info->lazy_bind_size)
+            || info->lazy_bind_size || info->export_size)
             return nullptr;
         size = top - base;
         void* m = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -217,10 +222,16 @@ struct Image {
 // First thing in main(): become the program that `variable` names, if there is one.
 void begin(int argc, char** argv, char** apple) {
     const char* named = std::getenv(variable);
-    if (!named) return;
+    if (!named || !*named) return;
+    // "<descriptor> <path>": the descriptor holds the lock that keeps other processes from removing the program.
+    char* rest;
+    const long lock = std::strtol(named, &rest, 10);
     static char path[4096];
-    if (std::strlen(named) >= sizeof path) return;
-    std::strcpy(path, named);
+    if (rest == named || *rest != ' ' || std::strlen(rest + 1) >= sizeof path) {
+        std::fprintf(stderr, "ftlc: error: %s is for ftlc's own use\n", variable);
+        _exit(1);
+    }
+    std::strcpy(path, rest + 1);
     unsetenv(variable);
     image_path = path;
     const char* v = std::getenv(setting);
@@ -240,27 +251,32 @@ void begin(int argc, char** argv, char** apple) {
             munmap(m, usize(st.st_size));
             if (start) {
                 close(fd);
+                if (lock >= 0) close(int(lock));
                 if (trace) std::fprintf(stderr, "ftlc: run: from memory\n");
                 _exit(reinterpret_cast<int (*)(int, char**, char**, char**)>(start)(argc, argv, environ, apple));
             }
         }
     }
     if (fd >= 0) close(fd);
+    if (lock >= 0) fcntl(int(lock), F_SETFD, FD_CLOEXEC);
     if (trace) std::fprintf(stderr, "ftlc: run: from its file\n");
     execv(path, argv);
     std::fprintf(stderr, "ftlc: error: cannot run '%s': %s\n", path, std::strerror(errno));
     _exit(1);
 }
 
-// What to start for a program: ftlc, which `begin` turns into the program, or the program's file.
-const char* to_start(const String& exe) {
+// What to start for a program: ftlc, which `begin` turns into the program, or the program's file. `lock` is the
+// descriptor of its lock, if it has one.
+const char* to_start(const String& exe, int lock = -1) {
     if (const char* v = std::getenv(setting); v && std::strcmp(v, "0") == 0) return exe.c_str();
-    setenv(variable, exe.c_str(), 1);
+    if (lock >= 0) fcntl(lock, F_SETFD, 0);
+    const String path = exe[0] == '/' ? exe : current_dir() + "/" + exe;
+    setenv(variable, (std::to_string(lock) + " " + path).c_str(), 1);
     return self_exe();
 }
 #else
 void begin(int, char**, char**) {}
-const char* to_start(const String& exe) { return exe.c_str(); }
+const char* to_start(const String& exe, int = -1) { return exe.c_str(); }
 #endif
 
 }

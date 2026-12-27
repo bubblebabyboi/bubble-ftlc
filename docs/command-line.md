@@ -69,8 +69,11 @@ again. The program gets the arguments, input, environment and exit status it wou
 **On a Mac it starts from memory.** macOS examines every new executable file for malware the first time it starts, which
 takes 100 ms or more, and a program you just compiled is always new. `ftlc run` loads the program into a process of its
 own instead, the way an interpreter would, so macOS does not examine the program's file. `FTLC_RUN_MEMORY=0` starts it
-from its file, with that check. Programs that link other libraries than the system's always start from their file. In
-Activity Monitor and in crash reports, a program started from memory can show as `ftlc`.
+from its file, with that check. In Activity Monitor and in crash reports, a program started from memory can show as
+`ftlc`.
+
+These programs always start from their file: those compiled with `-g`, so that a debugger and crash reports know their
+lines, those that link other libraries than the system's, and those with functions marked `export_name`.
 
 This is only about `ftlc run` and `--diff-opt`. A program you compile with `-o` and start yourself is examined as usual.
 

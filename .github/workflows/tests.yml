@@ -50,10 +50,17 @@ jobs:
         if: success() || failure()
         working-directory: new
         run: ../ftlc-a64-macos run -O2 tests/small.cpp edits ../out/new/stage2/ftlc
+      # Only an ftlc built by Clang, like the one people install, starts programs from memory.
+      - name: Build with Clang
+        if: success() || failure()
+        working-directory: new
+        run: |
+          [ -x /opt/homebrew/opt/llvm/bin/clang++ ] || brew install --quiet llvm
+          FTLC_ONLY=clang src/tools/macos_clang.sh "$GITHUB_WORKSPACE/out/clang" "$GITHUB_WORKSPACE/ftlc-a64-macos"
       - name: Programs started from memory
         if: success() || failure()
         working-directory: new
-        run: ../ftlc-a64-macos run -O2 tests/small.cpp runs ../out/new/stage2/ftlc
+        run: ../ftlc-a64-macos run -O2 tests/small.cpp runs ../out/clang/plain/ftlc
       - name: Not slower
         if: success() || failure()
         working-directory: new
