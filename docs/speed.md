@@ -1,7 +1,7 @@
 # What makes it faster
 
 Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs without giving up any optimization:
-**the programs it writes are identical, byte for byte, to upstream's.** Kept headers, below, are the one exception: they
+**the programs it writes are identical, byte for byte, to upstream's.** The header cache, below, is the one exception: it
 can change the order of functions and data.
 
 Together the changes take about 25% off a full compile. After an edit, a program with large headers compiles 2 to 3
@@ -11,15 +11,15 @@ measured when it was made.
 
 ## What we changed
 
-### Headers kept between compiles
+### The header cache
 
 Most of a small C++ compile is reading headers, and they rarely change. So a helper process stays behind that has read
-them, and the next compile of the file starts from there. [Kept headers](command-line.md#kept-headers) says when it is
-used, and [Internals](internals.md#kept-headers) how it works.
+them, and the next compile of the file starts from there. [The header cache](command-line.md#the-header-cache) says when it is
+used, and [Internals](internals.md#the-header-cache) how it works.
 
 Time to compile again after a small edit, on an Apple M4 (median of 15), with bubble-ftlc in both columns:
 
-| Program | Options | Ordinary | Headers kept |
+| Program | Options | Ordinary | Header cache |
 |---|---|---|---|
 | nlohmann/json | `-O0` | 38.4 ms | **14.9 ms** |
 | nlohmann/json | `-O3` | 53.2 ms | **29.6 ms** |
@@ -37,7 +37,7 @@ background.
 macOS examines a new executable file for malware the first time it starts. That took longer than the compile, so
 `ftlc run` now [starts the program from memory](command-line.md#ftlc-run), and its file is not examined.
 `FTLC_RUN_MEMORY=0` turns that off. Time from the command to the end of the program after a small edit, on an Apple M4
-(median of 12), with kept headers in both columns:
+(median of 12), with the header cache in both columns:
 
 | Program | Options | From its file | From memory |
 |---|---|---|---|

@@ -49,7 +49,10 @@ took.
 `-Wall` and `-Wextra` add warnings, `-Weverything` nearly all of them, `-w` turns them off. `-Wno-<name>` turns off
 one, `-Werror` makes them errors. See [Errors, warnings and fixes](diagnostics.md).
 
-## The cache
+## The cache on disk
+
+This cache keeps finished code in files. It is off by default. The [header cache](#the-header-cache) is another one, and it is
+on by default.
 
 | Option or variable | Meaning |
 |---|---|
@@ -77,7 +80,7 @@ lines, those that link other libraries than the system's, and those with functio
 
 This is only about `ftlc run` and `--diff-opt`. A program you compile with `-o` and start yourself is examined as usual.
 
-## Kept headers
+## The header cache
 
 After a compile, a helper process stays in memory with the headers of the file already read. When you change the file
 and compile it again, the helper only has to read your own code. With several files, it has read all the others too, and
@@ -113,7 +116,7 @@ options or to the compiler is noticed, and the file is then compiled in the ordi
 When a helper finds an error, the ordinary compile runs as well and has the last word, so a build with an error takes as
 long as without a helper.
 
-**The bytes can differ.** A program compiled from kept headers has the same optimizations and does the same, but its
+**The bytes can differ.** A program compiled from the header cache has the same optimizations and does the same, but its
 functions and data can be in another order, and so can the numbers in the names of unnamed types. In a `.o` file, only the
 lists of names can be in another order. Turn it off when the same source must always give the same file. It is off when
 `CI`, `SOURCE_DATE_EPOCH` or `FTLC_NOCACHE` is set.

@@ -50,14 +50,16 @@ C++ works the same way, with several files on one command line: `ftlc -o app mai
 
 ftlc optimizes fully unless told otherwise: no `-O` option means `-O3`.
 
-## Turn the cache on
+## Turn the cache on disk on
+
+The [header cache](command-line.md#the-header-cache) is on by default. The other one, which keeps finished code on disk, is not:
 
 ```sh
 export FTLC_CACHE=1      # in ~/.zshrc
 ```
 
-With the cache, compiling something that has not changed takes a few milliseconds. See
-[the command line](command-line.md#the-cache).
+With it, compiling something that has not changed takes a few milliseconds. See
+[the command line](command-line.md#the-cache-on-disk).
 
 ## Next
 
