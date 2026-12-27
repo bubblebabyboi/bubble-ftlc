@@ -237,6 +237,7 @@ struct StructDef {
     bool dtor_hidden = false;
     bool dtor_checked = false;
     bool complete = false;
+    bool before_rest = false;  // declared before a paused compile read ahead
     bool lazy = false;
     bool settled = false;
     bool is_closure = false;
@@ -742,6 +743,9 @@ inline bool const_lref_obj(const Func* f) { return f->const_method && !f->vol_me
 
 struct Program {
     Vec<Func*> funcs;
+    // What only an older version of the file used: Parser::find_stale.
+    static constexpr u8 stale_body = 1, stale_reference = 2;
+    UnorderedMap<const Func*, u8> stale;
     Vec<Var*> globals;
     Vec<Var*> global_aliases;
     Vec<Pair<Func*, Var*>> weak_addrs;

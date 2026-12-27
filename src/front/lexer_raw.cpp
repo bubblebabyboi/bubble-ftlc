@@ -3,6 +3,7 @@
 
 #pragma once
 #include "front/predef.cpp"
+#include "front/header_pause.h"
 #include "front/ident_ranges.h"
 #include "support/scan.h"
 
@@ -1135,10 +1136,22 @@ struct RawLexer {
             else ++p;
     }
 
+    // The lines of a rest are not the ones that the files were looked up for.
+    i32 target_in_rest(bool next) const {
+        const char* s = p;
+        while (s < end && (*s == ' ' || *s == '\t')) ++s;
+        const bool angle = *s == '<';
+        const char* e = ++s;
+        while (e < end && *e != (angle ? '>' : '"') && *e != '\n') ++e;
+        auto it = std::ranges::find(header_pause->files, HeaderPause::name_of_file({s, usize(e - s)}, angle, next),
+                                    &Pair<String, i32>::first);
+        if (it == header_pause->files.end()) give_up();
+        return it->second;
+    }
     bool program_file_include(Token t, bool next) {
         if (!lex_options.files) return false;
         u32 line = t.line + (chunk ? chunk->line0 : 0);
-        i32 f = lex_options.files->target(line);
+        i32 f = header_pause && header_pause->in_rest ? target_in_rest(next) : lex_options.files->target(line);
         if (f == ProgramFiles::Builtin || (f == ProgramFiles::Unseen && line < lex_options.files->first_line[0]))
             return false;
         while (p < end && (*p == ' ' || *p == '\t')) ++p;

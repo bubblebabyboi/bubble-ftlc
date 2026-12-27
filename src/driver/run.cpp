@@ -31,7 +31,8 @@ inline void evict_runs(const String& run_dir, const String& keep) {
         if (std::strchr(e->d_name, '.')) continue;
         String p = run_dir + "/" + e->d_name;
         struct stat st;
-        if (p != keep && lstat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode))
+        // One that just started may still be read: macOS kills a program whose file goes away while it is examined.
+        if (p != keep && lstat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) && i64(st.st_mtim.tv_sec) + 10 < i64(time(nullptr)))
             exes.push_back({p, st.st_mtim.tv_sec, st.st_mtim.tv_nsec});
     }
     closedir(d);

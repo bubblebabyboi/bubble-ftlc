@@ -2050,6 +2050,10 @@ void Parser::check_noexcept_moves() {
 static Func* const sole_user_many = reinterpret_cast<Func*>(uptr{1});
 
 void Parser::note_user_of(Func* f) {
+    if (record_uses_) [[unlikely]] {
+        uses_.push_back({fn_, f, unevaluated() ? Use::Unevaluated : Use::Call});
+        if (!w_unused_fn_ || f->runtime) return;
+    }
     if (soft_depth > 0) return;
     Func* by = fn_ && !in_runtime() && fn_ != global_init_ ? fn_ : sole_user_many;
     if (!f->sole_user) f->sole_user = by;

@@ -80,8 +80,21 @@ This is only about `ftlc run` and `--diff-opt`. A program you compile with `-o` 
 ## Kept headers
 
 After a compile, a helper process stays in memory with the headers of the file already read. When you change the file
-and compile it again, the helper only has to read your own code. This is on by default on a Mac, for a command that
-turns one source file into a program and takes at least 10 ms.
+and compile it again, the helper only has to read your own code. With several files, it has read all the others too, and
+starts from there. This is on by default on a Mac, for these commands:
+
+| Command | What the helper keeps | When a helper starts |
+|---|---|---|
+| `ftlc app.cpp -o app` | the headers | after a compile of 10 ms or more |
+| `ftlc -c file.c` | the headers | when `file.c` is newer than its `.o`, so not in the first build of a project |
+| `ftlc a.c b.c c.c -o app` | the other files, and the headers of the one you changed last | as for one file |
+| `ftlc a.o b.o c.o -o app` | the same, from the `.o` files | as for one file |
+
+When a script compiles many programs one after the other, or many changed files, at most one helper starts every two
+seconds. When you change another file than last time, that build is an ordinary one, and the next helper is for that file.
+
+A C++ program of several files is only served when the file you change is the **last** one in the command. In C it can be
+any of them.
 
 | Option or variable | Meaning |
 |---|---|
@@ -89,16 +102,44 @@ turns one source file into a program and takes at least 10 ms.
 | `--keep-headers=off`, `FTLC_KEEP_HEADERS=0` | never |
 | `FTLC_KEEP_HEADERS=trace` | also say after each compile whether a helper did it |
 
-A helper ends after 10 minutes without work, and there are at most 4. One takes 10 to 150 MB of memory,
-depending on the headers. A change to a header, to the options or to the
-compiler is noticed, and the file is then compiled in the ordinary way.
+The helper also starts to compile when you save the file, so part of the work is done, or all of it, when your command
+comes. It writes nothing until then. After 8 versions in a row that no command asked for, it stops doing this until the next
+command. It also reads your headers again when you change one. `FTLC_COMPILE_ON_SAVE=0` turns both off.
+
+A helper ends after 10 minutes without a command, and there are at most 4. One takes 10 to 150 MB of memory,
+depending on the headers. A disk with the project cannot be ejected while a helper is there. A change to a header, to the
+options or to the compiler is noticed, and the file is then compiled in the ordinary way.
+
+When a helper finds an error, the ordinary compile runs as well and has the last word, so a build with an error takes as
+long as without a helper.
 
 **The bytes can differ.** A program compiled from kept headers has the same optimizations and does the same, but its
-functions and data can be in another order. Turn it off when the same source must always give the same file. It is off
-when `CI`, `SOURCE_DATE_EPOCH` or `FTLC_NOCACHE` is set.
+functions and data can be in another order, and so can the numbers in the names of unnamed types. In a `.o` file, only the
+lists of names can be in another order. Turn it off when the same source must always give the same file. It is off when
+`CI`, `SOURCE_DATE_EPOCH` or `FTLC_NOCACHE` is set.
 
-These files are always compiled in the ordinary way: with `-c`, or with several source files; with an `#include`, a
-`#pragma`, a coroutine or a contract after the first code.
+**When the file changes what a header does.** Your file can add an overload, an operator or a specialization that a
+template in a header then uses, or define a class that the header only declares. A helper that has read the header's
+functions ahead cannot know that. It notices such a file and leaves it to an ordinary compile. The next helper for the file
+only reads the headers and nothing ahead: that saves less time.
+
+**These are always compiled in the ordinary way:**
+
+- a file with a coroutine or a contract, or with one of these after its first code: an `#embed`, an `#include` of a
+  macro (unless it is in an `#if` that is not taken), or a `#pragma` other than `GCC diagnostic`, `GCC visibility`, `GCC unroll`, `pack` and `warning`
+- a file that consists of `#include` lines only, one that includes itself, and one that defines its own `operator new`
+  when a header uses `new`
+- an input or output that is not a file, such as `-` or `/dev/stdout`
+- several files with C and C++ mixed, with `-g`, `-l` or an archive, or with `.c` and `.o` files mixed
+- several C files where the order matters and the changed one is not the last: code that runs before `main`, tables made
+  with `section` attributes, and two different versions of one weak or inline function
+- several files, when the compiler has something to say about any of them
+
+After three versions in a row that a helper could not compile, the file gets no helper for 10 minutes.
+
+There is one difference that we know of. In a C program of several files where the changed one is not the last, two mistakes
+that span files are not reported: `sizeof` of an array whose size only another file gives, and a `static` function with the
+name of a function that another file makes an alias of.
 
 ## Looking into a compile
 

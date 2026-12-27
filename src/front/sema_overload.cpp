@@ -131,7 +131,7 @@ bool Parser::conversion_fn(const Func* f) {
 
 void Parser::use(Func* f) {
     if (hard_off_gate_) return;
-    if (w_unused_fn_ && !f->runtime) note_user_of(f);
+    if (note_users_ && (!f->runtime || record_uses_)) note_user_of(f);
     f->referenced = true;
     if (f->probe_from && !sfinae_)
         if (auto it = probe_callees_.find(f); it != probe_callees_.end()) {
@@ -379,7 +379,7 @@ ParamCv Parser::param_cv(Type* fty, const Vec<Var*>& params) {
     return pcv;
 }
 
-void Parser::set_defaults(Func* f, Vec<Var*>& params) {
+void Parser::set_defaults(Func* f, Vec<Var*>& params, bool again) {
     if (params.size() < f->hidden) return;
     usize n = params.size() - f->hidden;
     if (f->defaults.empty() && none_of(params.begin() + f->hidden, params.end(), &Var::dflt_pos))
@@ -388,6 +388,8 @@ void Parser::set_defaults(Func* f, Vec<Var*>& params) {
     bool check = cxx() && !f->runtime && !in_runtime();
     for (usize i = 0; i < n; ++i)
         if (u32 d = params[f->hidden + i]->dflt_pos) {
+            // A body that was read ahead may have called another function instead.
+            if (again && resumed && ahead_ && check) [[unlikely]] give_up();
             if (check && f->defaults[i] && f->defaults[i] != d && f->defaults[i] >= tu_start_)
                 fatal(params[f->hidden + i]->loc.line ? params[f->hidden + i]->loc : f->loc,
                       "redefinition of default argument for parameter %zu of '%s'", i + 1,
@@ -530,7 +532,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         f->extern_c = cxx() && user_extern_c_ && !in_runtime() && !cur_class_;
         if (unit_langs_ && !in_runtime() && !cur_ns_ && c_linkage()) f->c_linkage = cxx() ? 2 : 1;
         prog_.funcs.push_back(f);
-        set_defaults(f, params);
+        set_defaults(f, params, true);
         if (tu_main_lines_) in_runtime() ? note_fn_place(name, loc) : (tu_funcs_.insert(f), note_fn_view(f, name, loc, true));
         return f;
     };
@@ -554,7 +556,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         for (const Entry& o : table_[name])
             if (o.kind == EntryKind::Func && o.ns == cur_ns_ && &o != e && o.depth == e->depth)
                 for (Func* f = static_cast<Func*>(o.p); f; f = f->next_overload)
-                    if (f->ns == cur_ns_ && same_redecl_signature(f) && !cv_differs(f)) return set_defaults(f, params), f;
+                    if (f->ns == cur_ns_ && same_redecl_signature(f) && !cv_differs(f)) return set_defaults(f, params, true), f;
     Func** chain = nullptr;
     bool used_chain = false;
     bool lib_set = false;
@@ -564,6 +566,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
             && !head->declared_inline && tu_defs_.contains(head) && same_signature(head->ty, ty))
             tu_redefinition(head, false, loc);
         if (head->runtime && !in_runtime()) {
+            if (!cxx() && !decl_internal_ && is(Tok::LBrace)) first_one_counts(SIZE_MAX);
             if ((!head->body || !is(Tok::LBrace)) && !decl_internal_) {
                 for (Func* f = head; f; f = f->next_overload)
                     if (same_signature(f->ty, ty) && same_type(f->ty->base, ty->base))
@@ -590,6 +593,8 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
             }
             bool overloads = cxx() && head->name == name && !head->is_static;
             for (Func* f = head; f && overloads; f = f->next_overload) overloads = !same_signature(f->ty, ty);
+            // What was read ahead calls the library's.
+            if (resumed && ahead_ && cxx() && !overloads && !decl_internal_) [[unlikely]] give_up();
             Func* nf = make();
             if (overloads) nf->next_overload = head, nf->hides_rt = !cur_ns_;
             if (name == S_handle_contract_violation && !overloads) head->link = nf;
@@ -635,6 +640,9 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                         else const_cast<Entry*>(e)->p = nf, forget_lookup(name);
                         return nf;
                     }
+                if (header_pause && !cxx() && !f->runtime && !in_runtime() && !tu_funcs_.contains(f)
+                    && !(same_signature(f->ty, ty) && same_type(f->ty->base, ty->base))) [[unlikely]]
+                    first_one_counts(SIZE_MAX);
                 if (!cxx() && tu_main_lines_ && !in_runtime() && !ty->noproto && !f->ty->noproto
                     && !ty->variadic && !f->ty->variadic && (f->link || f->ty->params.size() != ty->params.size())
                     && !tu_funcs_.contains(f) && same_register_classes(f->ty, ty)) {
@@ -678,7 +686,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
                     fatal(loc, "functions that differ only in their return type cannot be overloaded ('{}' and '{}')",
                           Types::display(f->ty->base), Types::display(ty->base));
                 }
-                set_defaults(f, params);
+                set_defaults(f, params, true);
                 if (!force_global_) f->hidden_in = nullptr;
                 if (tu_main_lines_ && !in_runtime()) {
                     tu_funcs_.insert(f);
@@ -696,7 +704,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
         TemplateDef* td = static_cast<TemplateDef*>(e->p);
         for (Func* f = td->plain; f; f = f->next_overload)
             if (same_signature(f->ty, ty) && !cv_differs(f)) {
-                set_defaults(f, params);
+                set_defaults(f, params, true);
                 if (tu_main_lines_) note_fn_view(f, name, loc);
                 return f;
             }
@@ -706,7 +714,7 @@ Func* Parser::declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& param
     Func* f = !decl_internal_ && !unit_hidden_funcs_.empty() ? unhide_func(name, ty, pcv) : nullptr;
     if (f && block_fn_decl_) {
         unit_hidden_funcs_[name].push_back(f);
-        return set_defaults(f, params), f;
+        return set_defaults(f, params, true), f;
     }
     if (f) set_defaults(f, params), tu_funcs_.insert(f), note_fn_view(f, name, loc);
     else if (f = make(); block_fn_decl_ && cxx() && !in_runtime() && !f->extern_c && !lib_set) {
@@ -3450,7 +3458,54 @@ static bool user_in(const Entry& o) {
     return false;
 }
 
+// Whether a type is one of the program's or made from one, as std::vector<P> is.
+bool Parser::names_user_type(Type* t, int depth) const {
+    if (!t || depth > 16) return true;
+    if (t->is_enum) {
+        const EnumDef* d = enum_def(Types::unqual(t));
+        return !d || !d->lib;
+    }
+    if (t->is_struct()) {
+        const StructDef* sd = t->sd;
+        if (!sd) return true;
+        const bool library = (sd->tmpl && sd->tmpl->runtime) || (sd->spec_of && sd->spec_of->runtime) || t->is_owning() || sd->str_view;
+        if (!library && (sd->tmpl || sd->spec_of || sd->user_class || sd->is_closure || !sd->complete)) return true;
+        for (const auto& [sym, a] : sd->bindings)
+            if ((a.ty && names_user_type(a.ty, depth + 1)) || (a.tt && !a.tt->runtime)) return true;
+        return sd->outer && names_user_type(sd->outer, depth + 1);
+    }
+    if (t->mem_of && names_user_type(t->mem_of, depth + 1)) return true;
+    for (Type* p : t->params)
+        if (names_user_type(p, depth + 1)) return true;
+    return t->base && names_user_type(t->base, depth + 1);
+}
+
+// While the parser reads ahead: the rest of the file may declare more functions that these arguments find.
+void Parser::ask_name(u32 sym, const Vec<Expr*>& args) {
+    if (std::ranges::none_of(args, [&](const Expr* a) { return names_user_type(a->ty); })) return;
+    const AdlSet& as = adl_set(args);
+    for (u32 n : as.nss)
+        if (n || as.global_user || in_runtime()) asks_in(sym, n);
+    if (!in_runtime()) asks_from(sym, cur_ns_);
+}
+// From a namespace outwards, to the nearest one that has the name.
+void Parser::asks_from(u32 sym, u32 ns) {
+    for (;; ns = nss_[ns].parent) {
+        asks_in(sym, ns);
+        if (!ns || lookup_in(ns, sym, false)) break;
+    }
+}
+// The rest of the file makes the names of one namespace visible in another one.
+void Parser::directive_ahead(u32 in, u32 target) {
+    for (const auto& [sym, nss] : asked_names_)
+        if (contains(nss, ns_effective(in)) && lookup_in(target, sym)) give_up();
+}
+void Parser::asks_in(u32 sym, u32 ns) {
+    if (Vec<u32>& in = asked_names_[sym]; !contains(in, ns_effective(ns))) in.push_back(ns_effective(ns));
+}
+
 void Parser::adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands) {
+    if (reading_ahead_) [[unlikely]] ask_name(sym, args);
     const void* seen_p = seen ? seen->p : nullptr;
     const AdlSet& as = adl_set(args);
     const Vec<u32>& nss = as.nss;
@@ -4235,6 +4290,8 @@ Expr* Parser::user_operator_impl(StringView op, Vec<Expr*> operands, SrcLoc loc,
     for (Expr* o : operands)
         if (o->ty->is_struct() && o->ty->sd->lazy) [[unlikely]]
             complete_lazy(o->ty);
+    // Before a memo can answer, which may be from before.
+    if (reading_ahead_) [[unlikely]] ask_name(sym, operands);
     NoUserOp nk;
     u64 nkey = cxx() ? no_user_op_key(sym, operands, nk, exact) : 0;
     if (!nkey) return user_operator_found(sym, std::move(operands), loc, exact);

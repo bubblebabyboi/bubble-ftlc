@@ -2136,12 +2136,16 @@ bool deserialize_unit(StringView in, Unit& u) {
 void link_summary(const Ftl::Program& prog, bool cxx, Unit& u) {
     auto add = [](String& to, StringView n) { to.append(n), to += '\n'; };
     for (const Ftl::Func* f : prog.funcs) {
-        if (f->runtime && !f->user_def && !f->referenced) continue;
+        bool referenced = f->referenced, body = f->body;
+        if (!prog.stale.empty()) [[unlikely]]
+            if (auto it = prog.stale.find(f); it != prog.stale.end())
+                referenced &= !(it->second & prog.stale_reference), body &= !(it->second & prog.stale_body);
+        if (f->runtime && !f->user_def && !referenced) continue;
         if (f->attrs & Ftl::FnAttr::Internal) continue;
-        bool def = f->body && (!f->runtime || f->user_def);
-        bool library_use = !def && f->runtime && f->referenced && (!cxx || f->c_linkage || f->extern_c);
+        bool def = body && (!f->runtime || f->user_def);
+        bool library_use = !def && f->runtime && referenced && (!cxx || f->c_linkage || f->extern_c);
         if (!def && !library_use
-            && (f->body || !(f->referenced || f->is_virtual) || (f->attrs & Ftl::FnAttr::Weak)))
+            && (body || !(referenced || f->is_virtual) || (f->attrs & Ftl::FnAttr::Weak)))
             continue;
         StringView n = Ftl::interner().name(f->name);
         if (f->extern_c)
@@ -2796,6 +2800,7 @@ void link_again(const Ftl::Program& prog, const Vec<Ftl::IR::UndefinedUse>& unde
         want(Ftl::interner().name(u.fn->name)), want(Ftl::Types::signature(u.fn));
     while (!work.empty()) lines(dropped_members[take_back(work)].second, want);
     if (args.empty()) return;
+    if (Ftl::header_pause) Ftl::give_up();
     Vec<char*> argv(main_argv, main_argv + main_argc);
     usize at = 1;
     while (at < argv.size() && StringView(argv[at]) != "--") ++at;
@@ -2852,6 +2857,17 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     bool hygiene = false;
     bool every_header = false;
     Ftl::unit_base_files.clear();
+    // The #includes in a program of several files that name one of its own, or that another file has read.
+    auto drop_shared = [&plan](TextScan& scan, StringView text) {
+        u32 line = 1;
+        usize at = 0;
+        erase_if(scan.includes, [&](usize i) {
+            line += u32(std::count(text.begin() + at, text.begin() + i, '\n'));
+            at = i;
+            return plan.target(line) >= 0
+                || std::ranges::binary_search(plan.other_reads, line, {}, &Pair<u32, u32>::first);
+        });
+    };
     if (front_units) {
         opt.isa = 0;
         for (const Unit& u : *units) mixed |= u.cxx != (*units)[0].cxx;
@@ -2862,10 +2878,10 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                     if (u.cxx == (c == 1)) by_lang.push_back(std::move(u));
             units->swap(by_lang);
         }
-        const Unit* first_c = nullptr;
+        const Unit& u0 = (*units)[KeepHeaders::first_unit];
+        const Unit* first_c = u0.cxx ? nullptr : &u0;
         for (const Unit& u : *units)
             if (!u.cxx && !first_c) first_c = &u;
-        const Unit& u0 = (*units)[0];
         opt.x87_long_double = static_cast<Options::Tri>(u0.x87_long_double), opt.zmm = u0.zmm;
         opt.macro_prefix_map = u0.macro_prefix_map;
         if (first_c) {
@@ -2915,14 +2931,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             parse_setup.unit_reads = &plan.unit_read_sets;
             parse_setup.exact_reads = &plan.unit_exact_reads;
             spliced = scan_text(src), spliced_known = true;
-            u32 line = 1;
-            usize at = 0;
-            erase_if(spliced.includes, [&](usize i) {
-                line += u32(std::count(src.begin() + at, src.begin() + i, '\n'));
-                at = i;
-                return plan.target(line) >= 0
-                    || std::ranges::binary_search(plan.other_reads, line, {}, &Pair<u32, u32>::first);
-            });
+            drop_shared(spliced, src);
         }
         Ftl::set_line_map(user_map);
         parse_setup.main_lines = &main_lines;
@@ -2995,6 +3004,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         String text = KeepHeaders::with_rest(src, rest);
         TextScan scan;
         if (spliced_known) scan = scan_text(text);
+        if (plan.share) drop_shared(scan, text);
         PreludeSelection now = prelude_selection(text, spliced_known ? &scan : nullptr, cxx);
         return now.headers == sel.headers && (now.all || every_header) == sel.all && now.scan.unsure == sel.scan.unsure
             && now.scan.scoped == sel.scan.scoped && now.scan.ticked == sel.scan.ticked;
@@ -3010,6 +3020,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         header_pause->same_choice = [](void* f, StringView rest) { return (*static_cast<decltype(same_choice)*>(f))(rest); };
         header_pause->choice_arg = &same_choice, header_pause->show_arg = &show;
         header_pause->library = nullptr;
+        header_pause->exact_uses = object != nullptr;
     }
     sel.all |= every_header;
     auto [img, img_size] = library_image();
@@ -3089,15 +3100,18 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     } line_marks_guard(&lx.line_marks);
     if (mixed && from_image) lex(src, lx, false, place_mixed_library, &mixed_lib);
     else lex(src, lx, false, from_image ? place_library_tokens : nullptr, &load);
+    usize pushed = 0, first_embeds = 0;
+    auto note_files = [&] {
+        for (; (opt.deps || object) && pushed < plan.pushed.size(); ++pushed) {
+            const u32 f = plan.pushed[pushed];
+            deps.push_back(plan.paths[f]);
+            if (opt.user_deps && plan.system[f]) system_deps.insert(plan.paths[f]);
+        }
+    };
     if (lex_options.files) {
         lex_options.files = nullptr;
-        if (opt.deps || object) {
-            for (u32 f : plan.pushed) {
-                deps.push_back(plan.paths[f]);
-                if (opt.user_deps && plan.system[f]) system_deps.insert(plan.paths[f]);
-            }
-            deps.insert(deps.end(), embed_deps.begin(), embed_deps.end());
-        }
+        note_files();
+        if (opt.deps || object) deps.insert(deps.end(), embed_deps.begin(), embed_deps.end()), first_embeds = embed_deps.size();
         diag_set_line_order(&plan.order);
     }
     auto write_deps = [&](String rule, Vec<String> includes, StringView named) {
@@ -3159,7 +3173,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     if constexpr (Ftl::target_fma_is_baseline) opt.isa |= Fma;
     target_isa_bits = opt.isa;
     target_attr_isa = Ftl::target_is_x64 ? target_attr_isa_x64 : nullptr;
-    load_dirs = front_units ? (*units)[0].include_dirs : opt.quote_dirs;
+    load_dirs = front_units ? (*units)[KeepHeaders::first_unit].include_dirs : opt.quote_dirs;
     load_unit_dirs.clear();
     if (units && units->size() > 1)
         for (const Unit& u : *units) load_unit_dirs.push_back(u.include_dirs);
@@ -3189,6 +3203,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         include_report(h_files, h_edges, user_map, cxx);
     }
     front_end_cache_group(false);
+    // The rest of a file whose headers were kept can include more.
+    if (resumed && (opt.deps || object)) {
+        deps.resize(deps.size() - first_embeds);
+        note_files();
+        deps.insert(deps.end(), embed_deps.begin(), embed_deps.end());
+    }
     auto t2 = stamp();
     Ftl::LoopStats l2 = loops();
     auto object_deps = [&] {
@@ -3214,11 +3234,14 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
                     u.headers.push_back(hex + canonical_path(h));
                 }
         link_summary(prog, cxx, u);
+        if (resumed) u.src = KeepHeaders::helper->text;
         String obj = Ftl::Backend::object_file(serialize_unit(u));
+        KeepHeaders::before_output();
         write_whole(object, obj);
         if (cache_session) cache_session->wrote('f', object, std::move(obj));
         if (opt.deps) object_deps();
         diag_summary();
+        KeepHeaders::leave_helper();
         return 0;
     }
     if constexpr (Ftl::target_has_host_names)
@@ -3383,9 +3406,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         return 0;
     }
     if (cache_session) cache_session->inputs_done();
-    KeepHeaders::before_output();
     String exe_bytes;
     if (cache_session) Ftl::output_copy = &exe_bytes;
+    Ftl::before_writing = KeepHeaders::before_output;
     exe.write(opt.output.c_str());
     Ftl::output_copy = nullptr;
     if (cache_session) cache_session->wrote('x', opt.output, std::move(exe_bytes));
@@ -3517,7 +3540,7 @@ StringView uncached_variable() {
     static constexpr StringView same_output[] = {"FTLC_CACHE=", "FTLC_CACHE_DIR=", "FTLC_CACHE_SIZE=",
         "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_MIN_PARALLEL_WORK=",
         "FTLC_VERIFY_IR=", "FTLC_RUN_CACHE_MAX=", "FTLC_DIFF_TIMEOUT=", "FTLC_REQUIRE_LEVEL=",
-        "FTLC_LINK_AGAIN=", "FTLC_KEEP_HEADERS=", "FTLC_RUN_MEMORY="};
+        "FTLC_LINK_AGAIN=", "FTLC_KEEP_HEADERS=", "FTLC_COMPILE_ON_SAVE=", "FTLC_RUN_MEMORY="};
     for (char** e = environ; *e; ++e) {
         StringView v(*e);
         if (v.starts_with("FTLC_") && none_of(same_output, [&](StringView a) { return v.starts_with(a); }))
@@ -3651,6 +3674,7 @@ int main_on_large_stack(int argc, char** argv) {
     if (helper) {
         // The color is part of the cache's key.
         diag_set_color(*helper_color == '1' ? ColorMode::Always : ColorMode::Never);
+        if (*helper_color) std::sscanf(helper_color + 1, "%d:%d", &KeepHeaders::unasked, &KeepHeaders::idle_before);
         unsetenv(KeepHeaders::helper_variable);
     }
     bool keyed = false, keep = false;
@@ -3901,6 +3925,7 @@ int compile_main(Options& opt) {
             if (!u.fresh) quiet.push_back(u.shown.empty() ? u.path : u.shown);
         Ftl::diag_set_quiet_files(std::move(quiet));
     }
+    if (Ftl::header_pause) KeepHeaders::pause_link(units, opt);
     return compile(opt, &units, nullptr);
 }
 

@@ -1033,7 +1033,7 @@ void Parser::member_template(Type* cls, TemplateDef* pre) {
             skip_to_class_body(td);
             skip_braces();
             expect(Tok::Semi);
-            primary->partials.push_back(td);
+            primary->partials.push_back(td), adds_to(primary);
             return;
         }
     bool abbreviated = false;
@@ -1984,7 +1984,7 @@ bool Parser::var_template_spec(TemplateDef* td) {
         if (!(tu_main_lines_ && any_of(primary->partials, [&](TemplateDef* p) {
                 return p->pos < tu_start_ && p->params.size() == td->params.size() && same_args_tokens(p, td);
             })))
-            primary->partials.push_back(td);
+            primary->partials.push_back(td), adds_to(primary);
         return var_template_body(td, j);
     }
 }
@@ -2310,13 +2310,13 @@ void Parser::template_decl(TemplateDef* pre) {
         for (TemplateDef*& p : primary->partials)
             if (!p->body_pos && p->params.size() == td->params.size() && same_args_tokens(p, td)) declared = &p;
         if (accept(Tok::Semi)) {
-            if (!declared) primary->partials.push_back(td);
+            if (!declared) primary->partials.push_back(td), adds_to(primary);
             return;
         }
         td->body_pos = pos_;
         skip_class_def(td);
         if (declared) *declared = td;
-        else primary->partials.push_back(td);
+        else primary->partials.push_back(td), adds_to(primary);
         if (!primary->pending.empty()) {
             Vec<Type*> still;
             for (Type* st : std::move(primary->pending)) {
@@ -10787,7 +10787,7 @@ void Parser::member_partial_of(TemplateDef* ct, TemplateDef* ps, usize args_at) 
                 if (sym == ps->name && (m->is_class || m->is_var)) add_member_partial(m, ps, inst);
         return;
     }
-    ct->member_partials.push_back(ps);
+    ct->member_partials.push_back(ps), adds_to(ct);
     for (auto& [key, inst] : ct->class_inst)
         if (inst && inst->is_struct() && inst->sd->tmpl == ct)
             for (auto& [sym, m] : inst->sd->nested_templates)

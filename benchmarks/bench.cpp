@@ -1,5 +1,7 @@
 // Compile times of GCC, Clang and any number of ftlcs on real code: docs/benchmarks.md, "Run it yourself".
 //   ftlc run -O2 benchmarks/bench.cpp DIRECTORY ROUNDS ftlc=PATH [bubble=PATH ...] [gcc=PATH,PATH++] [clang=PATH,PATH++] [only=NAME ...]
+// With edit=MS it adds a function to one file of each project, waits so many milliseconds, and times the build after that,
+// with the default settings of each ftlc. GCC and Clang compile the changed file and link, as make does.
 #include "../tests/tools.h"
 
 #include <atomic>
@@ -10,18 +12,19 @@ struct Project {
     std::string name, dir;  // the files and -I are relative to dir
     Args flags, files;      // "x/*.c" is every C file in x
     Args leave_out;         // file names a pattern should not take, or compilers that cannot build it ("!gcc")
+    std::string edit;       // the file that changes with edit=MS
 };
 static const std::vector<Project> projects = {
-    {"nlohmann", ".", {"-Ijson-3.11.3/single_include"}, {"json_app.cpp"}, {}},
-    {"sqlite", "sqlite-amalgamation-3460100", {"-DSQLITE_THREADSAFE=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-I."}, {"sqlite3.c", "shell.c"}, {}},
+    {"nlohmann", ".", {"-Ijson-3.11.3/single_include"}, {"json_app.cpp"}, {}, "json_app.cpp"},
+    {"sqlite", "sqlite-amalgamation-3460100", {"-DSQLITE_THREADSAFE=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-I."}, {"sqlite3.c", "shell.c"}, {}, "shell.c"},
     {"zstd", "zstd-1.5.6", {"-DZSTD_DISABLE_ASM", "-Ilib", "-Ilib/common", "-Iexamples"},
-     {"lib/common/*.c", "lib/compress/*.c", "lib/decompress/*.c", "examples/simple_compression.c"}, {}},
-    {"lua", "lua-5.4.7", {"-Isrc"}, {"src/*.c"}, {"luac.c"}},
-    {"zlib", "zlib-1.3.1", {"-DHAVE_UNISTD_H", "-I."}, {"*.c", "test/minigzip.c"}, {}},
-    {"cjson", "cJSON-1.7.18", {"-I."}, {"cJSON.c", "test.c"}, {}},
-    {"fmt", ".", {"-Ifmt-11.0.2/include"}, {"fmt_app.cpp", "fmt-11.0.2/src/format.cc"}, {"!clang"}},
-    {"tinyxml2", "tinyxml2-10.0.0", {"-I."}, {"tinyxml2.cpp", "xmltest.cpp"}, {}},
-    {"self", "bubble-ftlc", {"-DFTL_ARCH_A64", "-DFTL_OS_MACOS", "-Isrc", "-Ibuild/mac/gen"}, {"src/unity.cpp"}, {"!gcc"}},
+     {"lib/common/*.c", "lib/compress/*.c", "lib/decompress/*.c", "examples/simple_compression.c"}, {}, "lib/compress/zstd_compress.c"},
+    {"lua", "lua-5.4.7", {"-Isrc"}, {"src/*.c"}, {"luac.c"}, "src/lapi.c"},
+    {"zlib", "zlib-1.3.1", {"-DHAVE_UNISTD_H", "-I."}, {"*.c", "test/minigzip.c"}, {}, "trees.c"},
+    {"cjson", "cJSON-1.7.18", {"-I."}, {"cJSON.c", "test.c"}, {}, "cJSON.c"},
+    {"fmt", ".", {"-Ifmt-11.0.2/include"}, {"fmt_app.cpp", "fmt-11.0.2/src/format.cc"}, {"!clang"}, "fmt_app.cpp"},
+    {"tinyxml2", "tinyxml2-10.0.0", {"-I."}, {"tinyxml2.cpp", "xmltest.cpp"}, {}, "tinyxml2.cpp"},
+    {"self", "bubble-ftlc", {"-DFTL_ARCH_A64", "-DFTL_OS_MACOS", "-Isrc", "-Ibuild/mac/gen"}, {"src/unity.cpp"}, {"!gcc"}, "src/front/lint.cpp"},
 };
 
 struct Tool {
@@ -32,7 +35,8 @@ struct Tool {
 static bool is_cxx(const std::string& f) { return f.ends_with(".cpp") || f.ends_with(".cc"); }
 static bool has(const Args& a, const std::string& x) { return std::find(a.begin(), a.end(), x) != a.end(); }
 
-static double build(const Tool& t, const Project& p, const fs::path& top, const Args& files, const std::string& option) {
+static double build(const Tool& t, const Project& p, const fs::path& top, const Args& files, const std::string& option,
+                    const std::string& changed = "") {
     fs::path dir = top / p.dir, out = top / "out";
     Args flags{"-w", option};
     for (const std::string& f : p.flags) flags.push_back(f.starts_with("-I") ? "-I" + (dir / f.substr(2)).string() : f);
@@ -54,6 +58,7 @@ static double build(const Tool& t, const Project& p, const fs::path& top, const 
             for (size_t n = std::min<size_t>(files.size(), std::thread::hardware_concurrency()); n--;)
                 pool.emplace_back([&] {
                     for (size_t k; (k = next++) < files.size();) {
+                        if (!changed.empty() && files.size() > 1 && files[k] != changed) continue;
                         Args a{is_cxx(files[k]) ? t.cxx : t.c};
                         if (is_cxx(files[k])) a.push_back("-std=c++23");
                         append(a, flags), append(a, {"-c", files[k], "-o", link[k + 1]});
@@ -66,28 +71,68 @@ static double build(const Tool& t, const Project& p, const fs::path& top, const 
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
+struct Case {
+    const Project* p;
+    std::string option;
+    Args files;
+    std::map<std::string, std::vector<double>> ms;
+};
+
+// The changed file is as it was at the end, also when this is stopped and started again.
+static void after_edits(std::vector<Case>& cases, const std::vector<Tool>& tools, const fs::path& top, int rounds, int wait) {
+    constexpr const char* mark = "\n// bench edit\n";
+    std::mt19937 rng(11);
+    unsetenv("FTLC_NOCACHE"), unsetenv("CI"), unsetenv("SOURCE_DATE_EPOCH"), unsetenv("FTLC_KEEP_HEADERS");
+    int n = 0;
+    for (Case& c : cases) {
+        const std::string file = (top / c.p->dir / c.p->edit).string();
+        const std::string was = contents(file), text = was.substr(0, was.find(mark));
+        for (int r = -2; r < rounds; ++r) {
+            std::vector<const Tool*> turns;
+            for (const Tool& t : tools)
+                if (!has(c.p->leave_out, "!" + t.name)) turns.push_back(&t);
+            std::shuffle(turns.begin(), turns.end(), rng);
+            for (const Tool* t : turns) {
+                setenv("FTLC_CACHE_DIR", (top / "out" / ("c-" + t->name)).c_str(), 1);
+                // The files of the others exist before the first edit.
+                if (r == -2) build(*t, *c.p, top, c.files, c.option);
+                ++n;
+                std::ofstream(file) << text << mark << "int bench_edit_" << n << "(int a) { return a * " << n << "; }\n";
+                std::this_thread::sleep_for(std::chrono::milliseconds(wait));
+                if (double ms = build(*t, *c.p, top, c.files, c.option, file); r >= 0) c.ms[t->name].push_back(ms);
+                // Time to get ready for the next edit.
+                std::this_thread::sleep_for(std::chrono::milliseconds(r < 0 ? 1000 : 500));
+            }
+        }
+        std::ofstream(file) << text;
+        std::println(stderr, "{} {} done", c.p->name, c.option);
+    }
+}
+
 int main(int argc, char** argv) {
-    if (argc < 4) return std::println(stderr, "usage: bench DIRECTORY ROUNDS NAME=COMPILER[,C++ COMPILER] ... [only=PROJECT ...]"), 2;
+    if (argc < 4) return std::println(stderr, "usage: bench DIRECTORY ROUNDS NAME=COMPILER[,C++ COMPILER] ... [only=PROJECT ...] [edit=MS]"), 2;
     fs::path top = fs::absolute(argv[1]);
     int rounds = std::max(1, std::atoi(argv[2]));
     std::vector<Tool> tools;
     Args only;
+    int wait = -1;
     for (int k = 3; k < argc; ++k) {
         std::string a = argv[k];
         size_t eq = a.find('='), comma = a.find(',');
         if (eq == a.npos) return std::println(stderr, "{}: NAME=COMPILER expected", a), 2;
         if (a.starts_with("only=")) only.push_back(a.substr(5));
+        else if (a.starts_with("edit=")) wait = std::max(0, std::atoi(a.c_str() + 5));
         else tools.push_back({a.substr(0, eq), a.substr(eq + 1, comma - eq - 1), comma == a.npos ? "" : a.substr(comma + 1)});
     }
     clean_environment();
     fs::create_directories(top / "out");
-    struct Case {
-        const Project* p;
-        std::string option;
-        Args files;
-        std::map<std::string, std::vector<double>> ms;
-    };
     std::vector<Case> cases;
+    for (const std::string& name : only) {
+        if (std::ranges::any_of(projects, [&](const Project& p) { return p.name == name; })) continue;
+        std::print(stderr, "no project {}; there are", name);
+        for (const Project& p : projects) std::print(stderr, " {}", p.name);
+        return std::println(stderr, ""), 2;
+    }
     for (const Project& p : projects) {
         if (!only.empty() && !has(only, p.name)) continue;
         Args files;
@@ -107,7 +152,8 @@ int main(int argc, char** argv) {
     std::mt19937 rng(11);
     std::vector<Case*> order;
     for (Case& c : cases) order.push_back(&c);
-    for (int r = -1; r < rounds; ++r) {  // before the first round, one build with each ftlc to warm up
+    if (wait >= 0) after_edits(cases, tools, top, rounds, wait);
+    for (int r = -1; r < rounds && wait < 0; ++r) {  // before the first round, one build with each ftlc to warm up
         std::shuffle(order.begin(), order.end(), rng);
         for (Case* c : order) {
             std::vector<const Tool*> turns;

@@ -5,6 +5,9 @@
 // next compile of the file with the same options sends it the rest of the file. The helper forks, and the new process
 // goes on from there: src/front/header_pause.h.
 //
+// On a Mac the helper also watches the file, and starts to compile it when it is saved. The new process then waits before
+// it writes anything, until a command asks for just this text. When a header changes, another helper takes its place.
+//
 // The helper is only a shortcut. If anything is not as it was, the compile is done in the ordinary way, and a new helper
 // is started after it.
 
@@ -12,6 +15,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -21,6 +25,7 @@
 #if defined(__APPLE__) && !defined(__FTLC__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <sys/event.h>
 #include <sys/mman.h>
 #endif
 
@@ -28,8 +33,15 @@ namespace KeepHeaders {
 using namespace Ftl;
 
 constexpr int idle_seconds = 600, look_seconds = 15, max_helpers = 4;
-// Without --keep-headers: a compile this short is not worth a helper.
-constexpr double least_ms = 10;
+// How long one refusal counts. Several in a row count for as long as a helper waits.
+constexpr int refusal_seconds = 60;
+// So many saved versions in a row that nobody asked for, and the helper waits for the next command.
+constexpr int max_unasked = 8;
+// After a change to a header, a command that comes at once is not slowed down by a new helper.
+constexpr int quiet_ms = 50;
+constexpr usize max_watched = 64;
+// Without --keep-headers: a compile this short is not worth a helper, unless somebody is editing the file.
+constexpr double least_ms = 10, least_edited_ms = 3;
 constexpr usize max_memory = usize{512} << 20;
 constexpr const char* helper_variable = "FTLC_HEADER_HELPER";
 constexpr usize max_text = usize{64} << 20;
@@ -38,34 +50,173 @@ String socket_path;
 enum class Mode { Off, Auto, On };
 Mode mode = Mode::Off;
 bool trace = false, leave_one = false;
+// Whether the file was written after the output that this compile replaces, as when somebody edits it. In a build of many
+// files, most are not: a helper for each of them would take the processor from the build.
+bool edited = false, one_of_many = false;
+String output;
+int unasked = 0;
+// How long the helper before this one had been waiting for a command.
+int idle_before = 0;
 const auto started = std::chrono::steady_clock::now();
+// The file that changes from one compile to the next: the source, or for a program of several files the newest of them.
 const char* input = nullptr;
+bool link = false, from_sources = false;
+// In C++ the order of the files means more than in C: which definition of an inline function counts, what one file finds
+// of the others, when static objects are made. So a changing file that is not the last one is left to ordinary compiles.
+bool is_last = true, is_cxx = false;
+// In a helper for a link: the changing file without its source, and where the options of the first file are now.
+String same_fields;
+usize first_unit = 0;
 
 struct Helper : HeaderPause {
     Track::Recorder own;
-    String headers, text;
+    String headers, text, late_includes;
     int listener = -1;
     ino_t socket_id = 0;
 };
 Helper* helper = nullptr;
 
-// Where a helper that cannot serve this command line says so.
-String refusal() { return socket_path + ".no"; }
+// Where a helper that cannot serve this command line says so. The file has a byte for each time in a row.
+usize refusals = 0;
+constexpr usize max_refusals = 3;
+// What a process ends with that cannot compile this version of the file. When something else has changed it is not_now.
+constexpr int cannot_serve = 97;
+String mark_file(const char* kind) { return socket_path + (link ? "." + hash128(StringView(input)).hex().substr(0, 6) : String()) + kind; }
+String refusal() { return mark_file(".no"); }
+i64 age(const struct stat& st) { return i64(time(nullptr)) - i64(st.st_mtime); }
+usize recent_refusals(struct stat* st) {
+    if (lstat(refusal().c_str(), st) != 0) return 0;
+    const usize times = std::max<usize>(usize(st->st_size), 1);
+    return age(*st) < (times < max_refusals ? refusal_seconds : idle_seconds) ? times : 0;
+}
+void put_mark(const String& path, usize size) {
+    const int f = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    const String text(size, '.');
+    static_cast<void>(!write(f, text.data(), text.size()));
+    close(f);
+}
+// Whether a version of the file was one that cannot have what a helper read ahead.
+bool nothing_ahead() {
+    struct stat st;
+    return lstat(mark_file(".plain").c_str(), &st) == 0 && age(st) < idle_seconds;
+}
+void refuse(bool ahead) {
+    if (ahead) put_mark(mark_file(".plain"), 1);
+    else put_mark(refusal(), refusals + 1);
+}
+void start_helper();
+bool later(const timespec& a, const timespec& b) { return a.tv_sec != b.tv_sec ? a.tv_sec > b.tv_sec : a.tv_nsec > b.tv_nsec; }
 }
 
 namespace Ftl {
 void give_up() {
-    if (KeepHeaders::helper && !resumed) close(open(KeepHeaders::refusal().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600));
-    _exit(97);
+    using namespace KeepHeaders;
+    if (helper && !resumed) {
+        refuse(helper->reading);
+        // The next one reads nothing ahead.
+        if (helper->reading) KeepHeaders::start_helper();
+    }
+    _exit(cannot_serve);
 }
 }
 
 namespace KeepHeaders {
 bool ident(char c) { return is_ident_char(c); }
 
+// Whether the word at this place is the name of a directive, or could be.
+bool names_directive(StringView s, usize at) {
+    if (at && ident(s[at - 1])) return true;
+    usize k = at;
+    while (k && (s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
+    if (!k || s[k - 1] == '#' || s[k - 1] == ':' || s[k - 1] == '=' || s[k - 1] == '\\') return true;
+    if (s[k - 1] == '/') return k > 1 && s[k - 2] == '*';
+    if (s[k - 1] != '\n' && s[k - 1] != '\r') return false;
+    while (k && (s[k - 1] == '\n' || s[k - 1] == '\r')) --k;
+    return k && s[k - 1] == '\\';
+}
+
+bool has_directive(StringView s, StringView name) {
+    for (usize at = 0; (at = s.find(name, at)) != StringView::npos; at += name.size())
+        if (names_directive(s, at)) return true;
+    return false;
+}
+
+enum class Line : u8 { Other, Directive, Unclear };
+
+// Whether the word at this place names the directive of its line: # comes first, and no line or comment goes on before it.
+Line directive_line(StringView s, usize at) {
+    auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    if (!names_directive(s, at)) return Line::Other;
+    if (at && ident(s[at - 1])) return Line::Unclear;
+    while (at && blank(s[at - 1])) --at;
+    if (!at || s[at - 1] != '#') return Line::Unclear;
+    for (--at; at && blank(s[at - 1]); --at) {}
+    if (!at) return Line::Directive;
+    if (s[at - 1] == '/') return Line::Unclear;
+    if (s[at - 1] != '\n') return Line::Other;
+    if (at > 1 && s[at - 2] == '\r') --at;
+    return at > 1 && s[at - 2] == '\\' ? Line::Unclear : Line::Directive;
+}
+
+// The #includes in the rest of a file, in order. False when one of them is not a plain line with a name.
+bool find_late_includes(StringView s, String& found) {
+    constexpr StringView word = "include";
+    for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
+        const Line l = directive_line(s, at);
+        if (l == Line::Unclear) return false;
+        if (l == Line::Other) continue;
+        const usize q = s.find_first_not_of(" \t", at + word.size());
+        if (q == StringView::npos) return false;
+        if (s[q] != '"' && s[q] != '<') {
+            // A macro names the file. The line has to stay as it is, and the preprocessor gives up when it gets there: such a
+            // line is mostly in an #if that is not taken.
+            const usize e = std::min(s.find('\n', q), s.size());
+            const StringView name = s.substr(q, e - q);
+            if (name.find('\\') != StringView::npos || name.find("/*") != StringView::npos) return false;
+            found += '?', found += name, found += '\n';
+            continue;
+        }
+        const usize e = s.find(s[q] == '<' ? '>' : '"', q + 1);
+        if (e == StringView::npos || s.find('\n', q) < e) return false;
+        found += s.substr(q, e + 1 - q), found += '\n';
+    }
+    return true;
+}
+
+// Whether the rest of a file has only pragmas that do nothing but to the tokens after them.
+bool plain_pragmas(StringView s) {
+    constexpr StringView word = "pragma";
+    for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
+        const Line l = directive_line(s, at);
+        if (l == Line::Unclear) return false;
+        if (l == Line::Other) continue;
+        const StringView line = s.substr(at + word.size(), s.find('\n', at) - at - word.size());
+        if (line.contains('\\') || line.contains("/*")) return false;
+        String text;
+        for (char c : line)
+            if (c != ' ' && c != '\t') text += c;
+            else if (!text.empty() && text.back() != ' ') text += ' ';
+        if (std::ranges::none_of(std::initializer_list<StringView>{"GCC diagnostic ", "clang diagnostic ", "GCC visibility ", "GCC unroll ",
+                                                                  "pack(", "pack (", "warning(", "warning (", "region", "endregion", "mark"},
+                                 [&](StringView known) { return text.starts_with(known); }))
+            return false;
+    }
+    return true;
+}
+
 // The length of the part of a main file that ends with its last #include, or 0 when more than directives, comments and
 // blank lines come before that, or when the rest has something that this file leaves to an ordinary compile.
-usize header_part(StringView s) {
+// The end of a declaration that often stands between #includes and defines nothing, or 0: typedef int number;
+usize past_declaration(StringView s, usize at) {
+    usize e = at;
+    while (e < s.size() && ident(s[e])) ++e;
+    const StringView word = s.substr(at, e - at);
+    if (word != "typedef" && word != "using" && word != "extern" && word != "struct" && word != "class" && word != "union") return 0;
+    e = s.find_first_of(";{}#\"'\\=", e);
+    return e != StringView::npos && s[e] == ';' && !s.substr(at, e - at).contains("/*") && !s.substr(at, e - at).contains("//") ? e + 1 : 0;
+}
+
+usize header_part(StringView s, String* late = nullptr) {
     usize at = 0, end = 0;
     int depth = 0;
     bool pending = false;
@@ -90,6 +241,10 @@ usize header_part(StringView s) {
             at = e + 1;
             continue;
         }
+        if (const usize e = c == '#' ? 0 : past_declaration(s, at)) {
+            at = e;
+            continue;
+        }
         if (c != '#') break;
         usize k = at + 1;
         while (k < n && (s[k] == ' ' || s[k] == '\t')) ++k;
@@ -111,34 +266,95 @@ usize header_part(StringView s) {
     // Nothing to edit but the #includes: a file that puts a whole program together.
     if (!end || at >= n) return 0;
     StringView rest = s.substr(end);
-    for (StringView w : {"include", "__import", "__load", "__collect", "co_await", "co_yield", "co_return", "contract_assert",
-                         "pragma", "_Pragma", "#embed", "# embed", "__ftl_rest_", "__COUNTER__"})
+    String found;
+    if (!find_late_includes(rest, found) || !plain_pragmas(rest) || has_directive(rest, "embed")) return 0;
+    for (StringView w : {"__import", "__load", "__collect", "co_await", "co_yield", "co_return", "contract_assert",
+                         "_Pragma", "__ftl_rest_", "__COUNTER__"})
         if (rest.find(w) != StringView::npos) return 0;
+    if (late) *late = std::move(found);
     return end;
+}
+
+// Everything in an object file but its source, and the names that the source defines and needs.
+String other_fields(Unit u) {
+    u.src.clear(), u.defs.clear(), u.undefs.clear();
+    return serialize_unit(u);
+}
+
+// The source text of the changing file, from what is in it.
+bool source_in(const String& bytes, String& text) {
+    if (!link || from_sources) return text = bytes, true;
+    Unit u;
+    if (StringView o = Backend::object_unit_section(bytes); o.empty() || !deserialize_unit(o, u)) return false;
+    is_cxx = u.cxx;
+    if (helper && !same_fields.empty() && other_fields(u) != same_fields) return false;
+    text = std::move(u.src);
+    return true;
+}
+
+// Whether a text has `using namespace std` anywhere. A comment counts too: then the parser finds that there is none.
+bool names_std_directive(StringView s) {
+    constexpr StringView word = "namespace";
+    auto past_blanks = [&](usize k) {
+        while (k < s.size() && (s[k] == ' ' || s[k] == '\t' || s[k] == '\n' || s[k] == '\r')) ++k;
+        return k;
+    };
+    for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
+        usize from = at;
+        while (from && (s[from - 1] == ' ' || s[from - 1] == '\t' || s[from - 1] == '\n' || s[from - 1] == '\r')) --from;
+        const usize name = past_blanks(at + word.size());
+        if (s.substr(0, from).ends_with("using") && s.substr(name).starts_with("std") && (name + 3 >= s.size() || !ident(s[name + 3]))) return true;
+    }
+    return false;
 }
 
 // What the helper compiles: see src/front/header_pause.h.
 String paused_text(const String& s) {
-    const usize at = header_part(s);
+    const usize at = header_part(s, &helper->late_includes);
     if (!at) give_up();
     StringView rest = StringView(s).substr(at);
+    helper->rest_uses_std = names_std_directive(rest);
     helper->headers = s.substr(0, at);
     helper->text = s;
     helper->token_room = 16384 + rest.size() / 2;
     const usize room = 4096 + 4 * usize(std::ranges::count(rest, '\n')) + rest.size() / 16;
-    String out = helper->headers + "#if 0\n__ftl_rest_begin\n";
+    String out = helper->headers + "#if 1-1\n__ftl_rest_begin\n";
     out += rest;
     out += "\n__ftl_rest_pad\n";
     for (usize k = 0; k < room; ++k) out += "\"\"\n";
     return out + "__ftl_rest_end\n#endif\n";
 }
 
+// Puts the edited file of a link after all the others.
+void pause_link(Vec<Unit>& units, const Options& opt) {
+    usize k = 0;
+    while (k < opt.inputs.size() && opt.inputs[k] != input) ++k;
+    if (units.size() != opt.inputs.size() || k == units.size() || (units[0].cxx && k + 1 < units.size())) give_up();
+    // The checks are on for the whole program when any of the objects asks for them, and the next version may not.
+    if (!from_sources && Ftl::sanitize.checks) give_up();
+    for (const Unit& u : units)
+        if (u.cxx != units[0].cxx || u.member || u.link.debug || u.contracts) give_up();
+    header_pause->units = units.size(), header_pause->place = k, header_pause->moved = k + 1 < units.size();
+    first_unit = k ? 0 : units.size() - 1;
+    std::rotate(units.begin() + isize(k), units.begin() + isize(k) + 1, units.end());
+    same_fields = other_fields(units.back());
+    units.back().src = paused_text(units.back().src);
+}
+
+// The rest in the place of the old one. What comes after it stays on its lines.
 String with_rest(StringView paused, StringView rest) {
-    constexpr StringView begin = "\n__ftl_rest_begin\n", pad = "\n__ftl_rest_pad\n";
+    constexpr StringView begin = "\n__ftl_rest_begin\n", pad = "\n__ftl_rest_pad\n", line = "\"\"\n";
     usize a = paused.find(begin), b = paused.find(pad);
     if (a == StringView::npos || b == StringView::npos) give_up();
-    String out(paused.substr(0, a + begin.size()));
+    a += begin.size();
+    const isize more = std::ranges::count(rest, '\n') - std::ranges::count(paused.substr(a, max(a, b) - a), '\n');
+    String out(paused.substr(0, a));
     out += rest;
+    out += pad;
+    b += pad.size();
+    for (isize k = more; k < 0; ++k) out += line;
+    for (isize k = 0; k < more; ++k, b += line.size())
+        if (!paused.substr(b).starts_with(line)) give_up();
     out += paused.substr(b);
     return out;
 }
@@ -146,7 +362,7 @@ String with_rest(StringView paused, StringView rest) {
 // The text that messages quote. The headers may come after the rest, and stay on their lines.
 String whole_text(StringView paused, StringView rest) {
     constexpr StringView last = "\n__ftl_rest_end\n#endif\n";
-    const usize a = paused.find("#if 0\n__ftl_rest_begin\n"), b = paused.find(last, a);
+    const usize a = paused.find("#if 1-1\n__ftl_rest_begin\n"), b = paused.find(last, a);
     if (a == StringView::npos || b == StringView::npos) give_up();
     const usize end = b + last.size();
     const auto lines = std::ranges::count(paused.substr(a, end - a), '\n'), used = std::ranges::count(rest, '\n');
@@ -182,9 +398,13 @@ bool read_all(int fd, void* p, usize n) {
 struct Request {
     u64 size, dir_device, dir_file;
     u32 mask, version;
+    Hash128 whole;  // of the bytes of the changing file; the helper sets it
+    Hash128 file;   // of its name
 };
-constexpr u32 request_version = 2;
+constexpr u32 request_version = 5;
 struct Answer {
+    // done: 2 when the compile began before the command, and 3 when the command has to compile the file itself, but the
+    // helper stays: the file has an error, or the messages would come in another order.
     u32 done = 0, status = 0;
     u64 said = 0;
 };
@@ -203,8 +423,9 @@ sockaddr_un address(const String& path) {
 }
 
 // Every file the headers came from, and every name that was looked for, is as it was.
-bool inputs_hold(const Track::Recorder& r) {
-    for (const Track::Entry& e : r.entries) {
+bool inputs_hold(const Track::Recorder& r, usize from = 0) {
+    for (usize k = from; k < r.entries.size(); ++k) {
+        const Track::Entry& e = r.entries[k];
         if (e.path == input) continue;
         usize at = e.kind == Track::Read ? e.value.find('@') : String::npos;
         if (at != String::npos && StringView(Track::stat_sig(e.path.c_str(), false)) == StringView(e.value).substr(at + 1))
@@ -230,7 +451,7 @@ off_t said() {
     return fstat(2, &st) == 0 ? st.st_size : -1;
 }
 void forget_said() {
-    if (said() > 0 && ftruncate(2, 0) != 0) _exit(97);
+    if (said() > 0 && ftruncate(2, 0) != 0) _exit(cannot_serve);
     lseek(2, 0, SEEK_SET);
 }
 
@@ -252,12 +473,14 @@ Vec<u64> rehearse(HeaderPause& hp) {
     close(p[0]);
     int status = -1;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 97) give_up();
+    if (WIFEXITED(status) && WEXITSTATUS(status) == cannot_serve) give_up();
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) used.clear();
     forget_said();
     return used;
 }
-void report(HeaderPause& hp, const Vec<u64>& used) { write_all(hp.report_to, used.data(), used.size() * sizeof(u64)); }
+void report(HeaderPause& hp, const Vec<u64>& used) {
+    write_all(hp.report_to, used.data(), used.size() * sizeof(u64));
+}
 
 [[noreturn]] void leave() {
     struct stat st;
@@ -272,19 +495,38 @@ struct Worker {
     int to = -1, from = -1;
 };
 int go_ahead = -1, tell_done = -1;
+// What a new process says when all that is left is to write the output.
+constexpr u8 ready_to_write = 255;
 // Takes in what the last compile left in the cache.
 void (*after_compile)(void*) = nullptr;
 void* after_compile_arg = nullptr;
 
+struct Go {
+    u32 ok, mask;
+    u32 begun;  // the compile began before the command
+};
+// What only this process has looked at, after the fork: the one that waits cannot check it.
+Track::Recorder* own_inputs = nullptr;
+usize shared_inputs = 0;
+
 // A new process waits here until the one that started it knows that the outcome is good.
 void before_output() {
-    if (char ok = 0; go_ahead >= 0 && (!read_all(go_ahead, &ok, 1) || ok != 1)) _exit(97);
+    if (go_ahead < 0) return;
+    write_all(tell_done, &ready_to_write, 1);
+    Go go{};
+    if (!read_all(go_ahead, &go, sizeof go) || !go.ok) _exit(not_now);
+    umask(mode_t(go.mask));
+    if (own_inputs && ((go.begun && own_inputs->uncacheable) || !inputs_hold(*own_inputs, shared_inputs))) _exit(not_now);
     go_ahead = -1;
 }
 
+// An error that comes from reading ahead is none in an ordinary compile.
+void failed() {
+    if (helper && !resumed && helper->reading) give_up();
+}
 // The end of a process takes time: the answer need not wait for it.
 void done(int status) {
-    std::fflush(nullptr);
+    if (std::fflush(nullptr) != 0 || std::ferror(stderr)) status = not_now;
     if (u8 s = u8(status); tell_done >= 0) write_all(tell_done, &s, 1);
 }
 
@@ -317,8 +559,68 @@ void warm_memory() {
 void warm_memory() {}
 #endif
 
+void stop(Worker& w) {
+    if (!w.pid) return;
+    kill(w.pid, SIGKILL);
+    while (waitpid(w.pid, nullptr, 0) < 0 && errno == EINTR) {}
+    close(w.to), close(w.from), w = {};
+}
+
+// Says when the main file may have changed. Editors write into it, or put another file in its place.
+struct Watch {
+    int queue = -1;
+#if defined(__APPLE__) && !defined(__FTLC__)
+    // The main file, and then the headers.
+    Vec<const char*> names;
+    Vec<int> files;
+
+    void look(int fd) {
+        struct kevent e;
+        EV_SET(&e, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME, 0, nullptr);
+        kevent(queue, &e, 1, nullptr, 0, nullptr);
+    }
+    void look_at(usize k) {
+        if (files[k] >= 0) close(files[k]);
+        if ((files[k] = open(names[k], O_EVTONLY | O_CLOEXEC)) >= 0) look(files[k]);
+    }
+    void begin(const Track::Recorder& r) {
+        if (const char* v = std::getenv("FTLC_COMPILE_ON_SAVE"); v && std::strcmp(v, "0") == 0) return;
+        const String path = input;
+        const usize slash = path.rfind('/');
+        const int dir = open(slash == String::npos ? "." : path.substr(0, slash + 1).c_str(), O_EVTONLY | O_CLOEXEC);
+        if (dir < 0 || (queue = kqueue()) < 0) return;
+        look(dir);
+        names.push_back(input);
+        for (const Track::Entry& e : r.entries)
+            if (e.kind == Track::Read && e.path != input && names.size() < max_watched) names.push_back(e.path.c_str());
+        files.resize(names.size(), -1);
+        for (usize k = 0; k < names.size(); ++k) look_at(k);
+    }
+    // Whether it was more than the main file or another file next to it.
+    bool take() {
+        struct kevent e[8];
+        const timespec now{};
+        bool header = false;
+        for (int n = 8; n == 8;) {
+            n = kevent(queue, nullptr, 0, e, 8, &now);
+            for (int i = 0; i < n; ++i)
+                for (usize k = 1; k < files.size(); ++k)
+                    if (e[i].ident == uintptr_t(files[k])) {
+                        look_at(k), header = true;
+                        break;
+                    }
+        }
+        look_at(0);
+        return header;
+    }
+#else
+    void begin(const Track::Recorder&) {}
+    bool take() { return false; }
+#endif
+};
+
 // False in the new process, when there is a rest to compile.
-bool make_worker(Worker& w) {
+bool make_worker(Worker& w, const Worker& other) {
     Helper& h = *helper;
     int p[2], back[2];
     if (pipe(p) != 0 || pipe(back) != 0) leave();
@@ -330,19 +632,20 @@ bool make_worker(Worker& w) {
         return true;
     }
     close(p[1]), close(back[0]), close(h.listener);
+    if (other.pid) close(other.to), close(other.from);
     go_ahead = p[0], tell_done = back[1];
+    own_inputs = Track::recorder, shared_inputs = own_inputs->entries.size();
     warm_memory();
     Request q{};
     if (!read_all(p[0], &q, sizeof q)) _exit(0);
     h.text.resize(q.size);
     if (!read_all(p[0], h.text.data(), q.size)) _exit(0);
-    umask(mode_t(q.mask));
     use_all_jobs();
     h.rest = StringView(h.text).substr(h.headers.size());
     for (Track::Entry& e : Track::recorder->entries)
         if (e.kind == Track::Read && e.path == input) {
             String sig = Track::stat_sig(input, true);
-            e.value = hash128(h.text).hex() + (sig.empty() ? "" : "@" + sig);
+            e.value = q.whole.hex() + (sig.empty() ? "" : "@" + sig);
         }
     return false;
 }
@@ -350,7 +653,13 @@ bool make_worker(Worker& w) {
 void wait(HeaderPause&) {
     Helper& h = *helper;
     Track::Recorder& rec = *Track::recorder;
-    if (rec.uncacheable || said() != 0 || memory_used() > max_memory) give_up();
+    // A message that comes from reading ahead is none in an ordinary compile.
+    if (said() != 0) give_up();
+    h.reading = false;
+    if (rec.uncacheable || memory_used() > max_memory) give_up();
+    // Another part of the program reads the changing file too, as a header.
+    for (const Track::Entry& e : rec.entries)
+        if (e.again && e.kind == Track::Read && e.path == input) give_up();
     String made = socket_path + "." + std::to_string(getpid());
     sockaddr_un a = address(made);
     struct stat st;
@@ -361,19 +670,117 @@ void wait(HeaderPause&) {
         give_up();
     }
     h.socket_id = st.st_ino;
-    Worker next;
+    // `next` waits for a text; `ahead` compiles `saved`, which nobody has asked for yet.
+    Worker next, ahead;
+    String saved;
+    bool saved_same = false, saved_done = false, changed = false;
     Vec<pid_t> gone;
-    if (!make_worker(next)) return;
-    for (int idle = 0;;) {
-        pollfd p{h.listener, POLLIN, 0};
-        int ready = poll(&p, 1, look_seconds * 1000);
+    using Clock = std::chrono::steady_clock;
+    auto last = Clock::now() - std::chrono::seconds(idle_before);
+    const mode_t own_mask = umask(0);
+    umask(own_mask);
+    auto fits = [&](StringView text) {
+        String late;
+        return text.starts_with(h.headers) && header_part(text, &late) == h.headers.size() && late == h.late_includes;
+    };
+    auto send = [&](const Worker& w, const String& text, const Hash128& whole) {
+        const Request q{text.size(), 0, 0, u32(own_mask), request_version, whole, {}};
+        return write_all(w.to, &q, sizeof q) && write_all(w.to, text.data(), text.size());
+    };
+    // Has a process write its output, if a command still waits for it: what the process ends with.
+    constexpr int nobody_waits = -1;
+    auto finish = [&](Worker& w, int c, const Go& go) {
+        u8 end = 0;
+        bool answered = false;
+        for (pollfd p[] = {{c, POLLIN, 0}, {w.from, POLLIN, 0}};;) {
+            if (poll(p, 2, -1) < 0) {
+                if (errno == EINTR) continue;
+                leave();
+            }
+            // The command says no more, so it has ended.
+            if (p[0].revents) {
+                stop(w);
+                return nobody_waits;
+            }
+            if (!(answered = read_all(w.from, &end, 1)) || end != ready_to_write) break;
+            write_all(w.to, &go, sizeof go);
+            answered = read_all(w.from, &end, 1);
+            break;
+        }
+        int status = end;
+        if (answered) gone.push_back(w.pid);
+        else {
+            int how = -1;
+            while (waitpid(w.pid, &how, 0) < 0 && errno == EINTR) {}
+            status = WIFEXITED(how) ? WEXITSTATUS(how) : not_now;
+        }
+        close(w.to), close(w.from), w = {};
+        return status;
+    };
+    auto same_choice = [&](StringView text) { return h.same_choice(h.choice_arg, text.substr(h.headers.size())); };
+    auto forget_saved = [&] {
+        stop(ahead);
+        forget_said();
+    };
+    // False in a new process.
+    auto compile_saved = [&](bool first) {
+        String bytes, text;
+        if (unasked >= max_unasked || !read_regular_file(input, bytes) || !source_in(bytes, text) || (!first && text == (ahead.pid ? saved : h.text)))
+            return true;
+        forget_saved();
+        if (text.size() > max_text || (!first && text == h.text) || !fits(text)) return true;
+        if (!next.pid && !make_worker(next, ahead)) return false;
+        if (!send(next, text, hash128(bytes))) leave();
+        ahead = next, next = {}, saved = std::move(text), ++unasked;
+        saved_same = same_choice(saved), saved_done = false;
+        // The next copy is made when this one is done: making it takes time that a command may be waiting for.
+        return true;
+    };
+    auto other_headers = [&] {
+        String bytes, text;
+        return !inputs_hold(rec)
+            || (read_regular_file(input, bytes) && (!source_in(bytes, text) || (header_part(text) && !fits(text))));
+    };
+    if (!make_worker(next, ahead)) return;
+    Watch watch;
+    watch.begin(rec);
+    // A helper that follows another one has a text that nobody has compiled yet.
+    if (watch.queue >= 0 && !compile_saved(unasked > 0)) return;
+    for (;;) {
+        pollfd p[] = {{h.listener, POLLIN, 0}, {watch.queue, POLLIN, 0}, {ahead.pid && !saved_done ? ahead.from : -1, POLLIN, 0}};
+        int ready = poll(p, 3, changed ? quiet_ms : look_seconds * 1000);
         if (ready < 0 && errno != EINTR) leave();
-        if (ready <= 0) {
+        if (!ready && changed) {
+            changed = false;
+            if (!other_headers()) continue;
+            stop(next);
+            ++unasked;
+            idle_before = int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - last).count());
+            start_helper();
+            leave();
+        }
+        if (ready <= 0 || !p[0].revents) {
             // Another helper may have taken the place of this one.
-            if ((idle += look_seconds) >= idle_seconds || lstat(socket_path.c_str(), &st) != 0 || st.st_ino != h.socket_id) leave();
+            if (Clock::now() - last >= std::chrono::seconds(idle_seconds) || lstat(socket_path.c_str(), &st) != 0
+                || st.st_ino != h.socket_id) {
+                stop(ahead);
+                leave();
+            }
+            if (ready > 0 && p[2].revents) {
+                // Ready to write, or at its end after an error.
+                saved_done = true;
+                if (!next.pid && !make_worker(next, ahead)) return;
+                continue;
+            }
+            if (ready > 0 && p[1].revents) {
+                const bool header = watch.take();
+                changed = unasked < max_unasked && header && other_headers();
+                if (changed) forget_saved();
+                else if (!compile_saved(false)) return;
+            }
             continue;
         }
-        idle = 0;
+        last = Clock::now(), unasked = 0, changed = false;
         // make_room() goes by the time of the last use.
         utimensat(AT_FDCWD, socket_path.c_str(), nullptr, 0);
         int c = accept(h.listener, nullptr, nullptr);
@@ -383,50 +790,99 @@ void wait(HeaderPause&) {
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
         Request q{}, here{};
         Answer answer;
-        String words;
+        String words, bytes;
         name_directory(here);
-        if (read_all(c, &q, sizeof q) && q.version == request_version && q.size <= max_text
-            && q.dir_device == here.dir_device && q.dir_file == here.dir_file) {
-            h.text.resize(q.size);
-            if (read_all(c, h.text.data(), q.size) && h.text.starts_with(h.headers)
-                && header_part(h.text) == h.headers.size() && inputs_hold(rec)
-                && write_all(next.to, &q, sizeof q) && write_all(next.to, h.text.data(), q.size)) {
-                const bool same = h.same_choice(h.choice_arg, StringView(h.text).substr(h.headers.size()));
-                const char go = same;
-                write_all(next.to, &go, 1);
-                int status = -1;
-                u8 end = 0;
-                if (read_all(next.from, &end, 1)) gone.push_back(next.pid);
-                else {
-                    while (waitpid(next.pid, &status, 0) < 0 && errno == EINTR) {}
-                    end = WIFEXITED(status) ? u8(WEXITSTATUS(status)) : 97;
+        bool stay = false;
+        if (read_all(c, &q, sizeof q) && q.version == request_version && q.size <= max_text && q.dir_device == here.dir_device
+            && q.dir_file == here.dir_file && q.file == hash128(StringView(input))) {
+            bytes.resize(q.size);
+            if (read_all(c, bytes.data(), q.size) && source_in(bytes, h.text) && fits(h.text) && inputs_hold(rec)) {
+                const Hash128 whole = hash128(bytes);
+                int end = not_now;
+                // What was compiled when it was saved can be out of date where a new compile is not.
+                for (bool begun = ahead.pid && saved == h.text;; begun = false) {
+                    if (!begun) forget_saved();
+                    if (!begun && !next.pid && !make_worker(next, ahead)) {
+                        close(c);
+                        return;
+                    }
+                    Worker& w = begun ? ahead : next;
+                    if (!begun && !send(w, h.text, whole)) leave();
+                    end = finish(w, c, {begun ? saved_same : same_choice(h.text), q.mask, begun});
+                    if (end == 0 || !begun || end != not_now) {
+                        if (end == 0) answer.done = begun ? 2 : 1;
+                        break;
+                    }
                 }
-                words.resize(usize(max<off_t>(said(), 0)));
-                if (same && end <= 1 && pread(2, words.data(), words.size(), 0) == ssize_t(words.size()))
-                    answer = {1, end, words.size()};
+                const off_t n = said();
+                words.resize(usize(max<off_t>(n, 0)));
+                if (n < 0 || pread(2, words.data(), words.size(), 0) != ssize_t(words.size())) answer.done = 0;
+                // The messages of a link come in the order of the files. An error counts when the ordinary compile has it too.
+                if ((end == 0 && link && !words.empty()) || (end > 0 && end < cannot_serve)) answer.done = 3;
+                if (answer.done == 3) words.clear();
+                answer.said = words.size();
                 forget_said();
-                close(next.to), close(next.from), next = {};
+                if (end == 0) unlink(refusal().c_str());
+                if (end == cannot_serve) refuse(h.rehearse);
+                stay = end == nobody_waits;
             }
         }
         if (write_all(c, &answer, sizeof answer) && answer.done) write_all(c, words.data(), words.size());
         close(c);
-        if (!answer.done) leave();
+        if (!answer.done && !stay) {
+            stop(ahead);
+            leave();
+        }
         if (after_compile && !gone.empty()) {
             // The process still writes to the cache after it has answered.
             while (waitpid(gone.back(), nullptr, 0) < 0 && errno == EINTR) {}
             gone.pop_back();
             after_compile(after_compile_arg);
+            // What was made before does not know what is in the cache now.
+            if (next.pid) stop(next);
         }
         erase_if(gone, [](pid_t p) { return waitpid(p, nullptr, WNOHANG) != 0; });
-        if (!next.pid && !make_worker(next)) return;
+        if (!next.pid && !make_worker(next, ahead)) return;
     }
+}
+
+// The input that was written last, or nullptr.
+const char* newest(const Options& opt) {
+    const char* last = nullptr;
+    timespec at{};
+    for (const char* in : opt.inputs) {
+        struct stat st;
+        if (stat(in, &st) != 0) return nullptr;
+        const timespec t = st.st_mtim;
+        if (last && (t.tv_sec != at.tv_sec ? t.tv_sec < at.tv_sec : t.tv_nsec < at.tv_nsec)) continue;
+        last = in, at = t;
+    }
+    return last;
 }
 
 // Whether the options are ones a helper can serve.
 bool serves(const Options& opt) {
 #if defined(__APPLE__) || defined(__linux__)
-    return mode != Mode::Off && opt.inputs.size() == 1 && opt.libs.empty() && !opt.compile_only && !is_object_path(opt.input)
-        && input_lang(opt, opt.input) < Options::Lang::Asm && !opt.link.debug;
+    if (mode == Mode::Off || !opt.libs.empty() || opt.link.debug) return false;
+    // A helper has another standard output.
+    for (StringView out : {StringView(opt.output), StringView(opt.dep_file)})
+        if (out == "-" || (out.starts_with("/dev/") && out != "/dev/null")) return false;
+    // It can only be read once.
+    for (StringView in : opt.inputs)
+        if (in.starts_with("/dev/") || in.starts_with("/proc/")) return false;
+    if (opt.inputs.size() == 1) return !is_object_path(opt.input) && input_lang(opt, opt.input) < Options::Lang::Asm;
+    if (opt.compile_only || opt.assembly || opt.preprocess || opt.syntax_only || opt.deps || !link_want.empty()
+        || !opt.exports.empty() || opt.inputs.empty())
+        return false;
+    // Several sources in one command are read like the object files made of them.
+    from_sources = !is_object_path(opt.inputs[0]);
+    const Options::Lang lang = from_sources ? input_lang(opt, opt.inputs[0], 0) : Options::Lang::Asm;
+    for (usize k = 0; k < opt.inputs.size(); ++k)
+        if (const char* in = opt.inputs[k]; from_sources ? is_object_path(in) || input_lang(opt, in, k) != lang || lang >= Options::Lang::Asm
+                                                         : !StringView(in).ends_with(".o"))
+            return false;
+    is_cxx = from_sources && lang == Options::Lang::Cxx;
+    return link = true;
 #else
     return static_cast<void>(opt), false;
 #endif
@@ -452,13 +908,18 @@ void choose_mode(const Options& opt) {
 bool find_place(const Options& opt, const BuildCache::Config& cfg, const Hash128& key) {
     if (cfg.dir.empty()) return false;
     Hasher h;
-    h.field("ftlc kept headers 2").field(key.hex());
+    h.field("ftlc kept headers 3").field(key.hex());
     for (char** e = environ; *e; ++e)
-        if (StringView v = *e; v.starts_with("FTLC_") && !v.starts_with(helper_variable)) h.field(v);
+        // __TIME__ is in the time zone of the command.
+        if (StringView v = *e; (v.starts_with("FTLC_") && !v.starts_with(helper_variable)) || v.starts_with("TZ=")) h.field(v);
     String dir = cfg.dir + "/headers";
     // A socket cannot have a long name.
     socket_path = dir + "/" + h.finish().hex().substr(0, 16);
-    input = opt.input;
+    input = link ? newest(opt) : opt.input;
+    if (!input) return false;
+    is_last = input == opt.inputs.back();
+    one_of_many = opt.compile_only;
+    output = opt.output_set ? opt.output : opt.compile_only ? source_stem(input) + ".o" : String("a.out");
     if (socket_path.size() + 9 >= sizeof(sockaddr_un{}.sun_path)) return false;
     struct stat st;
     if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
@@ -471,9 +932,10 @@ void become_helper() {
     helper = new Helper;
     header_pause = helper;
     helper->wait = wait;
-    helper->rehearse = rehearse;
+    helper->rehearse = nothing_ahead() ? nullptr : rehearse;
     helper->report = report;
     at_resumed_end = done;
+    at_failed_end = failed;
     String name = temp_root() + "/ftlc-helper-XXXXXX";
     int fd = mkstemp(name.data());
     if (fd < 0) give_up();
@@ -481,6 +943,8 @@ void become_helper() {
     dup2(fd, 2), close(fd);
     signal(SIGPIPE, SIG_IGN);
     use_one_job();
+    struct stat st;
+    refusals = recent_refusals(&st);
     if (!Track::recorder) Track::recorder = &helper->own;
 }
 
@@ -488,9 +952,11 @@ void leave_helper();
 
 // Have a waiting helper compile the file: the status of the compile, or -1 if there is none that can.
 int compiled() {
-    String text;
-    leave_one = read_regular_file(input, text) && header_part(text);
+    String text, source;
+    leave_one = read_regular_file(input, text) && source_in(text, source) && (is_last || !is_cxx) && header_part(source);
     if (!leave_one) return -1;
+    struct stat in, out;
+    if (stat(input, &in) == 0 && stat(output.c_str(), &out) == 0) edited = later(in.st_mtim, out.st_mtim);
     at_failed_end = leave_helper;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0) return -1;
@@ -502,7 +968,7 @@ int compiled() {
         mode_t mask = umask(0);
         umask(mask);
         Request q{text.size(), 0, 0, u32(mask), request_version};
-        name_directory(q);
+        name_directory(q), q.file = hash128(StringView(input));
         if (!write_all(s, &q, sizeof q) || !write_all(s, text.data(), text.size()) || !read_all(s, &answer, sizeof answer))
             answer.done = 0;
         if (answer.done) {
@@ -513,8 +979,9 @@ int compiled() {
     close(s);
     signal(SIGPIPE, old_pipe);
     leave_one = !answer.done;
-    if (trace) std::fprintf(stderr, "ftlc: kept headers: %s\n", answer.done ? "used" : "none");
-    if (!answer.done) return -1;
+    static constexpr const char* outcome[] = {"none", "used", "used, compiled when it was saved", "not used, there are messages"};
+    if (trace) std::fprintf(stderr, "ftlc: kept headers: %s\n", outcome[min(answer.done, 3u)]);
+    if (!answer.done || answer.done > 2) return -1;
     std::fwrite(words.data(), 1, words.size(), stderr);
     return int(answer.status);
 }
@@ -550,17 +1017,45 @@ void make_room() {
     for (usize k = 0; k + max_helpers <= places.size(); ++k) dismiss(places[k].second);
 }
 
+// Whether another file got its helper just before, as when a script compiles one program after the other, or when many
+// files of a program have changed.
+bool one_after_another() {
+    const int f = open((socket_path.substr(0, socket_path.rfind('/')) + "/last").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (f < 0) return false;
+    // Commands that end at the same time ask one after the other.
+    flock(f, LOCK_EX);
+    i64 then = 0;
+    timespec now{};
+    clock_gettime(CLOCK_REALTIME, &now);
+    const i64 ms = i64(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+    const bool just = pread(f, &then, sizeof then, 0) == ssize_t(sizeof then) && std::abs(ms - then) < 2000;
+    if (!just) static_cast<void>(!pwrite(f, &ms, sizeof ms, 0));
+    close(f);
+    return just;
+}
+
 // After a compile, also one with errors: start a helper for the next one.
 void leave_helper() {
     if (!leave_one || resumed || helper) return;
     leave_one = false;
     struct stat st;
     if (mode == Mode::Auto
-        && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() < least_ms)
+        && ((one_of_many && !edited)
+            || std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count()
+                   < (edited ? least_edited_ms : least_ms)))
         return;
-    if (lstat(refusal().c_str(), &st) == 0 && i64(time(nullptr)) - i64(st.st_mtime) < idle_seconds) return;
+    // The next version of a file may be one that a helper can serve. After some that were not, it is left alone for a while.
+    struct stat source;
+    if (const usize n = recent_refusals(&st);
+        n >= max_refusals || (n && (stat(input, &source) != 0 || !later(source.st_mtim, st.st_mtim))))
+        return;
+    if (mode == Mode::Auto && (!edited || one_of_many) && one_after_another()) return;
     make_room();
-    String mark = String(helper_variable) + (diag_color() ? "=1" : "=0");
+    start_helper();
+}
+
+void start_helper() {
+    String mark = String(helper_variable) + (diag_color() ? "=1" : "=0") + std::to_string(unasked) + ":" + std::to_string(idle_before);
     Vec<char*> env;
     for (char** e = environ; *e; ++e) env.push_back(*e);
     env.push_back(mark.data()), env.push_back(nullptr);

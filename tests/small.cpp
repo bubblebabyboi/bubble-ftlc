@@ -2,12 +2,18 @@
 //   ftlc run -O2 tests/small.cpp same REF NEW [changes]    both write the same bytes, and the programs NEW makes work
 //   ftlc run -O2 tests/small.cpp speed REF NEW [rounds]    how long NEW takes next to REF; fails when it is clearly slower
 //   ftlc run -O2 tests/small.cpp edits NEW                 with --keep-headers, a changed program compiles as without it
+//   ftlc run -O2 tests/small.cpp meanings NEW              the same where the file changes what its headers do
+//   ftlc run -O2 tests/small.cpp links NEW                 the same for a link of several .o files, one of them changed
+//   ftlc run -O2 tests/small.cpp sources NEW               the same for several source files in one command
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
 #include "tools.h"
 
 #include <atomic>
 #include <cctype>
+#include <map>
 #include <mutex>
+#include <set>
+#include <sstream>
 #include <thread>
 
 static const fs::path programs = "tests/programs", work = "build/small";
@@ -110,12 +116,67 @@ static int same(const std::string& ref, const std::string& now, bool allow_chang
     return broken || (differ && !allow_changes);
 }
 
+// What an object file of ftlc says. It lists the names that the file defines and needs in the order in which the compiler
+// read them, which kept headers change; a link only looks names up. Names of ftlc's own library and numbered ones do not
+// count: no other file can have them.
+static std::string facts(const std::string& object) {
+    std::string r;
+    size_t at = object.find("ftlc-unit 1\n");
+    if (at == std::string::npos) return "not an object file of ftlc";
+    for (at += 12; at < object.size();) {
+        size_t space = object.find(' ', at), line = object.find('\n', at);
+        if (space == std::string::npos || line == std::string::npos || space > line || !std::isdigit(static_cast<unsigned char>(object[space + 1]))) break;
+        std::string name = object.substr(at, space - at), value = object.substr(line + 1, std::stoul(object.substr(space + 1, line - space - 1)));
+        at = line + 1 + value.size() + 1;
+        if (name == "defs" || name == "undefs") {
+            std::set<std::string> names;
+            for (size_t a = 0, b; a < value.size(); a = b + 1) {
+                b = std::min(value.find('\n', a), value.size());
+                std::string n = value.substr(a, b - a), end = n.ends_with(".guard") ? n.substr(0, n.size() - 6) : n;
+                size_t digits = end.find_last_not_of("0123456789");
+                bool numbered = (digits != end.npos && digits + 1 < end.size() && end[digits] == '.') || n.contains("__lambda") || n.contains('@');
+                if (!numbered && !n.starts_with("__") && !n.contains("__ftl_") && !n.contains("::__") && n != "string_view::npos") names.insert(n);
+            }
+            value.clear();
+            for (const std::string& n : names) value += n + "\n";
+        }
+        r += name + ":\n" + value + "\n";
+    }
+    return r;
+}
+
+// The lines of one text that another does not have.
+static std::string extra(const std::string& a, const std::string& b) {
+    std::set<std::string> other;
+    std::istringstream in_b(b), in_a(a);
+    for (std::string line; std::getline(in_b, line);) other.insert(line);
+    std::string r;
+    for (std::string line; std::getline(in_a, line);)
+        if (!other.contains(line)) r += "'" + line + "' ";
+    return r;
+}
+
+// The threads of a program can print in any order.
+static std::string sorted_lines(const std::string& text) {
+    std::vector<std::string> lines;
+    for (size_t a = 0, b; a < text.size(); a = b + 1) b = std::min(text.find('\n', a), text.size()), lines.push_back(text.substr(a, b - a) + '\n');
+    std::ranges::sort(lines);
+    std::string all;
+    for (const std::string& l : lines) all += l;
+    return all;
+}
+
+using Changes = std::vector<std::pair<std::string, std::string>>;
+
 // Compiles programs again and again with small changes, with a helper that keeps their headers and without one: the same
-// messages, the same status, and programs that do the same.
+// messages, the same status, and programs that do the same, or object files that say the same.
 static int edits(const std::string& ftlc) {
     struct Job {
         std::string name, file;
         Args options;
+        bool object = false;
+        const Changes* changes = nullptr;
+        bool header = false;  // the changes are to a header
     };
     std::vector<Job> jobs;
     for (const char* o : {"-O0", "-O3"}) {
@@ -125,7 +186,142 @@ static int edits(const std::string& ftlc) {
         for (const char* p : {"algorithms.cpp", "containers.cpp", "print_threads.cpp", "hello.c", "charconv.cpp", "ranges.cpp"})
             if (fs::exists(fs::path("src/tools/train") / p)) jobs.push_back({p, fs::path("src/tools/train") / p, {o, "-Wall"}});
     }
-    static const std::vector<std::pair<std::string, std::string>> changes = {
+    jobs.push_back({"json -c", "tests/programs/json/app.cpp", {"-O0", "-c", "-I", fs::absolute("tests/programs/json").string()}, true});
+    jobs.push_back({"tinyxml2 -c", "tests/programs/tinyxml2/tinyxml2.cpp", {"-O3", "-c", "-I", fs::absolute("tests/programs/tinyxml2").string()}, true});
+    jobs.push_back({"lua -c", "tests/programs/lua/lapi.c", {"-O3", "-c", "-I", fs::absolute("tests/programs/lua").string()}, true});
+    // Names that are keywords in C++ or in a later C, and words that are directives elsewhere.
+    static const Changes in_words = {
+        {"names", "int class = 3, new = 4;\nint main(void) { int template = 5, namespace = 6; return printf(\"%d\\n\", class + new + template + namespace) < 0; }\n"},
+        {"bool", "typedef int bool;\nenum { false, true };\nint main(void) { bool nullptr = true + 7; return printf(\"%d %d\\n\", nullptr, (int)sizeof(bool)) < 0; }\n"},
+        {"complex", "int main(void) { double complex z = 1.5; thread_local static int using = 2; return printf(\"%g %d\\n\", creal(z), using) < 0; }\n"},
+        {"comments", "/* include the pragma\n * include */\nint main(void) { return printf(\"include %d\\n\", 4) < 0; } // pragma\n"},
+        {"a late header", "int main(void) { return printf(\"%d\\n\", 5) < 0; }\n#include <limits.h>\nint most = INT_MAX;\n"},
+        {"names again", "int main(void) { int typename = 5, constexpr = 6; return printf(\"%d\\n\", typename + constexpr) < 0; }\n"},
+    };
+    const fs::path words = fs::absolute(work / "words");
+    fs::create_directories(words);
+    std::ofstream(words / "words.c") << "#include <stdio.h>\n#include <complex.h>\n#include <threads.h>\n";
+    std::ofstream(words / "names.c") << "#include <stdio.h>\n";
+    for (const char* std : {"-std=c17", "-std=c23"}) {
+        jobs.push_back({"words.c", (words / "words.c").string(), {"-O0", std}, false, &in_words});
+        jobs.push_back({"names.c", (words / "names.c").string(), {"-O0", std}, false, &in_words});
+    }
+    // Each version uses other functions of a header, which need functions of other files. An object may only name what its
+    // own version uses: a link takes files out of a library by these names.
+    const fs::path parts = fs::absolute(work / "parts");
+    fs::create_directories(parts);
+    // Files that the rest of a program includes, all of them in each version.
+    std::ofstream(parts / "table.h") << "1, 20,\n300 + BY,\n";
+    std::ofstream(parts / "cases.h") << "case 1: return 10;\ncase 2: return BY;\n";
+    std::ofstream(parts / "late.h") <<
+        "#ifndef LATE_H\n#define LATE_H\n#include <limits.h>\n#include \"deep.h\"\n#ifdef __cplusplus\n#include <map>\n#include <string>\n"
+        "struct Late { std::map<std::string, int> m; int at(const char* k) { if (!m.count(k)) throw 5; return m[k]; } };\n"
+        "static inline int caught(void) { try { return Late().at(\"a\"); } catch (int e) { return e; } }\n#else\nstatic inline int caught(void) { return 5; }\n#endif\n"
+        "static inline int late(int x) { return deep(x) * BY + (INT_MAX > 0); }\nstatic inline int late_line(void) { return __LINE__; }\n#endif\n";
+    std::ofstream(parts / "deep.h") << "#pragma once\nstatic inline int deep(int x) { return x + 1; }\n";
+    for (const char* f : {"late.c", "late.cpp"})
+        std::ofstream(parts / f) << "typedef int number;\n#include <stdio.h>\nstruct Later;\nextern int far_away(number, struct Later*);\n#include <stddef.h>\n";
+    std::ofstream(parts / "extra.h") << "static int extra(void) { return 44; }\n";
+    const std::string table = "int t[] = {\n#include \"table.h\"\n};\n", late = "#include \"late.h\"\n#ifdef _WIN32\n#include <windows.h>\n#endif\n#ifdef EXTRA\n#include EXTRA\n#endif\n",
+                      cases = "int pick(int x) {\n  switch (x) {\n#include \"cases.h\"\n  }\n  return BY + x;\n}\n#include <string.h>\n",
+                      show = "int main(void) { number n = 4; return printf(\"%d %d %d %d %d %d %d %d\\n\", t[2], late(n), late_line(), caught(), pick(1), pick(2), (int)strlen(\"abc\"), __LINE__) < 0; }\n";
+    const Changes in_late = {
+        {"files in the middle", "#define BY 3\n" + table + late + cases + show},
+        {"more lines before them", "#define BY 5\nint one(void) { return 1; }\n\n\nint two(void) { return BY; }\n" + table + "int three;\n" + late + cases + show},
+        {"fewer lines", "#define BY 7\n" + table + late + cases + show},
+        {"an unknown name after them", "#define BY 7\n" + table + late + cases + "int f(void) { return no_such_name; }\n" + show},
+        {"an unknown name in them", "#define BY missing\n" + table + late + cases + show},
+        {"a warning after them", "#define BY 9\n" + table + late + cases + "int f(void) { int x; int y = 2; return x; }\n" + show},
+        {"one in a comment", "#define BY 11\n" + table + "/*\n" + late + "*/\n" + cases + "int main(void) { return printf(\"%d %d\\n\", t[2], pick(3)) < 0; }\n"},
+        {"one that a macro names", "#define BY 13\n#define EXTRA \"extra.h\"\n" + table + late + cases + "int more(void) { return extra(); }\n" + show},
+        {"one that is missing", "#define BY 12\n#define _WIN32 1\n" + table + late + cases + show},
+        {"none left out", "#define BY 13\n" + table + late + cases + show},
+        {"another order", "#define BY 14\n" + late + table + cases + show},
+        {"the same order", "#define BY 15\n" + late + table + cases + show},
+        {"one twice", "#define BY 16\n" + late + table + "int more[] = {\n#include \"table.h\"\n};\n" + cases + show},
+        {"one twice again", "#define BY 17\n" + late + table + "int more[] = {\n#include \"table.h\"\n0};\n" + cases + show},
+    };
+    std::ofstream(parts / "quiet.h") << "#define QUIET _Pragma(\"GCC diagnostic push\") _Pragma(\"GCC diagnostic ignored \\\"-Wunused-variable\\\"\")\n"
+                                        "#define LOUD _Pragma(\"GCC diagnostic pop\")\n";
+    // Pragmas go by the place of a token among all others: here the header has as many as come before a pragma below.
+    std::string many;
+    for (int k = 0; k < 1000; ++k) many += "enum { E" + std::to_string(k) + " = " + std::to_string(k) + " };\n";
+    std::ofstream(parts / "quiet2.h") << many << "QUIET\nstatic inline int in_header(void) { int hidden = 1; return 2; }\nLOUD\n";
+    for (const char* f : {"pragmas.c", "pragmas.cpp"}) std::ofstream(parts / f) << "#include <stdio.h>\n#include \"quiet.h\"\n#include \"quiet2.h\"\n";
+    const std::string unused = "(void) { int x = 1; return 2; }\n", ignore = "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n",
+                      sizes = "struct P { char c; int i; };\n#pragma pack(pop)\nstruct Q { char c; int i; };\nint main(void) { return printf(\"%d %d %d\\n\", (int)sizeof(struct P), (int)sizeof(struct Q), in_header()) < 0; }\n";
+    std::string long_text;
+    for (int k = 0; k < 1000; ++k) long_text += "enum { L" + std::to_string(k) + " = " + std::to_string(k) + " };\n";
+    static const Changes in_pragmas = {
+        {"a pack", "#pragma pack(push, 1)\n" + sizes},
+        {"another pack", "#pragma  pack (push, 2)\nint f" + unused + sizes},
+        {"a warning left out", "#pragma pack(push, 1)\n#pragma GCC diagnostic push\n" + ignore + "int f" + unused + "#pragma GCC diagnostic pop\nint g" + unused + sizes},
+        {"from a macro of a header", "#pragma pack(push, 1)\nint e" + unused + "QUIET\nint f" + unused + "LOUD\nint g" + unused + sizes},
+        {"left out to the end", "#pragma pack(push, 1)\nint e" + unused + ignore + "int f" + unused + "int g" + unused + sizes},
+        {"an error instead", "#pragma pack(push, 1)\n#pragma GCC diagnostic error \"-Wunused-variable\"\nint f" + unused + sizes},
+        {"in other files", "#pragma pack(push, 4)\n#pragma GCC visibility push(default)\nint f" + unused + "#pragma GCC visibility pop\n#pragma warning (disable : 4001)\n" + sizes},
+        {"a loop", "#pragma pack(push, 1)\nint f(int* a, int n) { int s = 0;\n#pragma GCC unroll 4\n  for (int i = 0; i < n; i++) s += a[i]; return s; }\n" + sizes},
+        {"a message", "#pragma pack(push, 1)\n#pragma message(\"said\")\n" + sizes},
+        {"in a comment", "#pragma pack(push, 1)\n/* #pragma message(\"said\") */ // a pragma\n" + sizes},
+        {"in the middle of a line", "#pragma pack(push, 1)\n/* one\n*/ #pragma GCC diagnostic ignored \"-Wunused-variable\"\nint f" + unused + sizes},
+        {"on two lines", "#pragma pack(push, 1)\n#pragma GCC diagnostic \\\n ignored \"-Wunused-variable\"\nint f" + unused + sizes},
+        {"after many lines", "#pragma pack(push, 1)\n" + long_text + "int e" + unused + ignore + "int f" + unused + sizes},
+        {"after many lines again", "#pragma pack(push, 1)\n" + long_text + "int e" + unused + "int h" + unused + ignore + "int f" + unused + sizes},
+        {"none", "int f" + unused + "struct P { char c; };\nstruct Q { int i; };\nint main(void) { return printf(\"%d\\n\", (int)sizeof(struct P)) < 0; }\n"},
+    };
+    for (const char* o : {"-O0", "-O3"})
+        for (const char* f : {"pragmas.c", "pragmas.cpp"}) jobs.push_back({f, (parts / f).string(), {o, "-Wall", "-I", parts.string()}, false, &in_pragmas});
+    for (const char* o : {"-O0", "-O3"})
+        for (const char* f : {"late.c", "late.cpp"}) {
+            jobs.push_back({f, (parts / f).string(), {o, "-Wall", "-I", parts.string()}, false, &in_late});
+            jobs.push_back({f + std::string(" -c"), (parts / f).string(), {o, "-c", "-MD", "-I", parts.string()}, true, &in_late});
+        }
+    std::ofstream(parts / "parts.h") <<
+        "#include <stdio.h>\n#include <string.h>\n#ifdef __cplusplus\n#include <string>\n#include <vector>\nextern \"C\" {\n#endif\n"
+        "int far_a(int); int far_b(int); int far_c(int);\n"
+        "static inline int near_a(int x) { return far_a(x) + 1; }\nstatic inline int near_b(int x) { return near_a(x) + far_b(x); }\n"
+        "#ifdef __cplusplus\n}\ntemplate <class T> T deep(T x) { auto l = [&](int y) { return far_c(y) + x; }; return T(l(int(x))); }\n"
+        "struct V { virtual int go() { return far_c(1); } virtual ~V() {} };\nstruct W : V { int go() override { return far_b(2); } };\n"
+        "template <class T> struct Box { static int count; T v; int get() { return far_a(int(v)); } };\ntemplate <class T> int Box<T>::count = 3;\n#endif\n";
+    for (const char* f : {"parts.c", "parts.cpp"}) std::ofstream(parts / f) << "#include \"parts.h\"\nint base(int x) { return x; }\n";
+    static const Changes in_c = {
+        {"everything", "int far_c(int x) { return near_b(x); }\nint u(void) { char b[9]; strcpy(b, \"a\"); return printf(\"%d\", far_c(1)); }\n"},
+        {"near_a", "int u(void) { return near_a(1); }\n"},
+        {"near_b", "int u(void) { return near_b(1); }\n"},
+        {"nothing", "int u(void) { return 0; }\n"},
+        {"far_c defined here", "int far_c(int x) { return x; }\nint u(void) { return far_c(1); }\n"},
+        {"far_c moved away", "int u(void) { return 2; }\n"},
+        {"a copy", "struct S { int v[99]; }; int u(struct S* a, struct S* b) { *a = *b; return (int)strlen((char*)a); }\n"},
+        {"nothing again", "int u(void) { return 3; }\n"},
+    }, in_cpp = {
+        {"everything", "int u() { W w; V* v = &w; Box<int> b{1}; std::vector<std::string> s(3); char c[9]; strcpy(c, \"a\");\n"
+                       "  return near_b(1) + int(deep(2.5)) + v->go() + b.get() + Box<long>::count + int(s.size()) + printf(\"%s\", c); }\n"},
+        {"near_b", "int u() { return near_b(1); }\n"},
+        {"deep", "int u() { return deep(2.5) > 1; }\n"},
+        {"nothing", "int u() { return 0; }\n"},
+        {"W", "int u() { W w; V* v = &w; return v->go(); }\n"},
+        {"V", "int u() { V v; return v.go(); }\n"},
+        {"Box", "int u() { Box<int> b{1}; return b.get() + Box<long>::count; }\n"},
+        {"only the size", "int u() { return sizeof(deep(2.5)) + sizeof(near_a(1)); }\n"},
+        {"far_c defined here", "extern \"C\" int far_c(int x) { return x; }\n"},
+        {"far_c moved away", "int u() { return 2; }\n"},
+    };
+    for (const char* o : {"-O0", "-O3"}) {
+        jobs.push_back({"parts.c -c", (parts / "parts.c").string(), {o, "-c", "-I", parts.string()}, true, &in_c});
+        jobs.push_back({"parts.cpp -c", (parts / "parts.cpp").string(), {o, "-c", "-I", parts.string()}, true, &in_cpp});
+    }
+    std::ofstream(parts / "own.cpp") << "#include <string>\n#include <vector>\n#include \"own.h\"\nint main() { std::vector<std::string> v(3, name()); return printf(\"%s\\n\", v[2].c_str()) < 0; }\n";
+    static const Changes in_header = {
+        {"the first", "inline std::string name() { return \"first\"; }\n"},
+        {"another text", "inline std::string name() { return \"second\"; }\n"},
+        {"a mistake", "inline std::string name() { return missing; }\n"},
+        {"without the mistake", "inline std::string name() { return \"third\"; }\n"},
+        {"a template", "template <class T> T twice(T x) { return x + x; }\ninline std::string name() { return twice(std::string(\"four\")); }\n"},
+        {"one more header", "#include <algorithm>\ninline std::string name() { std::string s = \"fifth\"; std::ranges::sort(s); return s; }\n"},
+        {"the first again", "inline std::string name() { return \"first\"; }\n"},
+    };
+    for (const char* o : {"-O0", "-O3"}) jobs.push_back({"own.h", (parts / "own.cpp").string(), {o}, false, &in_header, true});
+    static const Changes common = {
         {"as it was", ""},
         {"a function", "\nint added(int a) { return a * 3 + 1; }\n"},
         {"a syntax error", "\nint broken( { return 1; }\n"},
@@ -140,35 +336,49 @@ static int edits(const std::string& ftlc) {
     };
     constexpr std::string_view note = "ftlc: kept headers: ";
     std::atomic<size_t> next = 0;
-    int wrong = 0, used = 0, total = 0;
+    std::map<std::string, std::pair<int, int>> by_name;
+    int wrong = 0, used = 0, total = 0, others_used = 0, others = 0, on_save = 0, errors = 0, after_header = 0, header_changes = 0;
     std::mutex mu;
     auto worker = [&] {
         for (size_t k; (k = next++) < jobs.size();) {
             const Job& j = jobs[k];
+            const Changes& changes = j.changes ? *j.changes : common;
             fs::path dir = fs::absolute(work / "edits" / std::to_string(k));
             fs::remove_all(dir), fs::create_directories(dir);
             std::string file = (dir / fs::path(j.file).filename()).string(), original = contents(j.file);
             std::string cache = "FTLC_CACHE_DIR=" + (work / "edits" / std::to_string(k) / "c").string();
+            // Half of the jobs without compiling at the time of saving.
+            const char* saving = (k + k / 8) % 2 && !j.header ? "FTLC_COMPILE_ON_SAVE=0" : "FTLC_COMPILE_ON_SAVE=1";
+            if (j.header) std::ofstream(file) << original;
             for (size_t n = 0; n < changes.size(); ++n) {
-                std::ofstream(file) << original << changes[n].second;
+                if (j.header) std::ofstream(dir / "own.h") << changes[n].second;
+                else std::ofstream(file) << original << changes[n].second;
+                // Time for another helper, which reads the new header.
+                if (j.header && n % 2 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(700));
                 std::string out = (dir / "program").string(), said[2], printed[2];
                 Result r[2];
-                for (int with : {0, 1}) {
+                // The compile without a helper gives the other one time to begin when the file is saved. Every second change
+                // is asked for at once.
+                for (int with : {int(n % 2), int(1 - n % 2)}) {
                     fs::remove(out);
-                    Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc};
+                    Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", saving, "FTLC_NOCACHE=1", ftlc};
                     append(a, j.options), append(a, {file, "-o", out});
                     r[with] = run(a, "", "", (dir / "said").string());
                     said[with] = contents(dir / "said");
                     // A new program takes long to start on a Mac: run two of them.
-                    if (r[with].ok() && (n == 1 || n + 1 == changes.size())) {
+                    if (j.object) printed[with] = r[with].ok() ? facts(contents(out)) : "";
+                    else if (r[with].ok() && (n == 1 || n + 1 == changes.size() || j.header)) {
                         Result p = run({out}, "", (dir / "printed").string());
-                        printed[with] = std::to_string(p.status) + contents(dir / "printed");
+                        printed[with] = std::to_string(p.status) + '\n' + sorted_lines(contents(dir / "printed"));
                     }
                 }
-                bool by_helper = false;
+                bool by_helper = false, saved = false, told = false;
                 if (size_t at = said[1].find(note); at != std::string::npos) {
                     size_t end = said[1].find('\n', at);
-                    by_helper = said[1].substr(at + note.size(), end - at - note.size()) == "used";
+                    const std::string how = said[1].substr(at + note.size(), end - at - note.size());
+                    by_helper = how.starts_with("used"), saved = how != "used" && by_helper;
+                    // With an error the ordinary compile has the last word, and the helper stays.
+                    told = how.starts_with("not used");
                     said[1].erase(at, end + 1 - at);
                 }
                 // Without a helper, an open comment is reported at the header that comes after it.
@@ -176,10 +386,19 @@ static int edits(const std::string& ftlc) {
                     && printed[0] == printed[1];
                 {
                     std::lock_guard lock(mu);
-                    wrong += !good, total += n > 0, used += n > 0 && by_helper;
+                    wrong += !good, on_save += saved, errors += told && !good ? 0 : told;
+                    by_helper |= told;
+                    by_name[j.name].first += n > 0 && by_helper, by_name[j.name].second += n > 0;
+                    // Versions that use other functions can need an ordinary compile now and then.
+                    if (j.header) header_changes += n > 0, after_header += n > 0 && by_helper;
+                    else if (!j.changes) total += n > 0, used += n > 0 && by_helper;
+                    else others += n > 0, others_used += n > 0 && by_helper;
                     if (!good)
                         std::println("FAIL {} {} with {}: status {} and {}\n--- without\n{}--- with\n{}", j.name, j.options[0],
-                                     changes[n].first, r[0].status, r[1].status, said[0].substr(0, 600), said[1].substr(0, 600));
+                                     changes[n].first, r[0].status, r[1].status, (said[0] + printed[0]).substr(0, 600), (said[1] + printed[1]).substr(0, 600));
+                    if (!good && j.object)
+                        for (int with : {0, 1})
+                            std::println("  only in the object file {} kept headers: {}", with ? "with" : "without", extra(printed[with], printed[!with]).substr(0, 600));
                 }
                 if (!by_helper) std::this_thread::sleep_for(std::chrono::milliseconds(700));
             }
@@ -191,8 +410,446 @@ static int edits(const std::string& ftlc) {
         std::vector<std::jthread> pool;
         for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;) pool.emplace_back(worker);
     }
-    std::println("{} changed programs, {} compiled from kept headers, {} wrong", total, used, wrong);
-    return wrong || used * 10 < total * 8;
+#if defined(__APPLE__)
+    // With the default settings: a build of many files starts no helper, a compile of a file that somebody edits does, and
+    // of many programs one after the other only the first gets one.
+    {
+        const fs::path dir = fs::absolute(work / "edits" / "m");
+        fs::remove_all(dir), fs::create_directories(dir);
+        const std::string file = (dir / "app.cpp").string(), app = contents("tests/programs/json/app.cpp"), cache = fs::relative(dir / "c").string();
+        auto helpers = [&](const char* when, size_t expected, bool edit) {
+            if (edit) std::ofstream(file) << app << "\nint " << when[0] << ";\n";
+            Args a{"/usr/bin/env", "-u", "CI", "-u", "FTLC_NOCACHE", "-u", "SOURCE_DATE_EPOCH", "FTLC_CACHE_DIR=" + cache, ftlc, "-O0", "-w", file, "-I",
+                   fs::absolute("tests/programs/json").string()};
+            append(a, {"-c", "-o", file + ".o"});
+            const bool ok = run(a, "", "", (dir / "said").string()).ok();
+            size_t n = 0;
+            for (int wait = 0; wait < (expected ? 40 : 10) && n <= expected && (!expected || n < expected); ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50)), n = 0;
+                if (fs::exists(dir / "c" / "headers"))
+                    for (const auto& e : fs::directory_iterator(dir / "c" / "headers")) n += e.is_socket();
+            }
+            if (!ok || n != expected) ++wrong, std::println("FAIL helpers {}: {} instead of {}\n{}", when, n, expected, contents(dir / "said").substr(0, 300));
+        };
+        helpers("after the first compile", 0, true);
+        helpers("built again without a change", 0, false);
+        helpers("edited", 1, true);
+        // One helper in two seconds: after a change to many files only the first one that is compiled gets one.
+        std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+        {
+            std::vector<std::jthread> pool;
+            for (int k = 0; k < 6; ++k)
+                pool.emplace_back([&, k] {
+                    const std::string one = (dir / ("many" + std::to_string(k) + ".cpp")).string();
+                    std::ofstream(one + ".o") << "old";
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    std::ofstream(one) << app;
+                    run({"/usr/bin/env", "-u", "CI", "-u", "FTLC_NOCACHE", "-u", "SOURCE_DATE_EPOCH", "FTLC_CACHE_DIR=" + cache, ftlc, "-O0", "-w", "-c", one, "-o", one + ".o", "-I",
+                         fs::absolute("tests/programs/json").string()});
+                });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        size_t many = 0;
+        for (const auto& e : fs::directory_iterator(dir / "c" / "headers")) many += e.is_socket();
+        if (many != 2) ++wrong, std::println("FAIL helpers after six changed files: {} instead of 2", many);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        bool built = true;
+        for (int k = 0; k < 4; ++k)
+            built &= run({"/usr/bin/env", "-u", "CI", "-u", "FTLC_NOCACHE", "-u", "SOURCE_DATE_EPOCH", "FTLC_CACHE_DIR=" + cache, ftlc, "-O0", "-w", file, "-I",
+                 fs::absolute("tests/programs/json").string(), "-DAPP_NUMBER=" + std::to_string(k), "-o", (dir / ("app" + std::to_string(k))).string()}).ok();
+        size_t n = 0;
+        // Some more time after the first one is there, for others that should not come.
+        for (int wait = 0, more = 0; wait < 100 && more < 10; ++wait, more += n > 2) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50)), n = 0;
+            for (const auto& e : fs::directory_iterator(dir / "c" / "headers")) n += e.is_socket();
+        }
+        // Two are from before. On a busy machine these take longer than two seconds, and a second one gets a helper.
+        if (!built || n < 3 || n > 4) ++wrong, std::println("FAIL helpers after four programs: {} instead of 3{}", n, built ? "" : ", and one does not compile");
+        fs::remove_all(dir / "c");
+    }
+#endif
+    for (const auto& [name, n] : by_name) std::print("{} {}/{}, ", name, n.first, n.second);
+    std::println("by a helper");
+    std::println("{} changed programs, {} compiled from kept headers, {} of them since they were saved, and {} more with an error; {} wrong", total + others,
+                 used + others_used - errors, on_save, errors, wrong);
+    std::println("{} changes to a header, {} of them read before the compile", header_changes, after_header);
+    return wrong || used * 10 < total * 8 || others_used * 2 < others;
+}
+
+// Programs where the main file changes what the functions of a header do: an ordinary compile reads those at the end of the
+// file, and a helper reads some of them before it has the file.
+static int meanings(const std::string& ftlc) {
+    struct Case {
+        std::string name, header, main;
+        const char* file = "m.cpp";
+    };
+    const std::string io = "#include <stdio.h>\n#include \"h.h\"\n";
+    const std::string p = "struct P { int x; };\n", list = p + "template <class T> struct List { T v; void show() { print(v); } };\nstruct Scene { List<P> items; };\n";
+    const std::string show = "int main() { Scene s{{{3}}}; s.items.show(); }\n";
+    const std::string trait = "#include <stdio.h>\n" + p + "template <class T> struct Name { static const char* get() { return \"any\"; } };\ntemplate <class T> constexpr int number = 1;\n"
+                              "template <class T> struct List { T v; void show() { printf(\"%s %d\\n\", Name<T>::get(), number<T>); } };\nstruct Scene { List<P> items; List<P*> more; };\n";
+    const std::string owner = "#include <memory>\nstruct W { struct Impl; std::unique_ptr<Impl> p; W(); ~W(); };\n";
+    const std::vector<Case> cases = {
+        {"operator new", "inline int* make() { return new int(5); }\ninline void drop(int* p) { delete p; }\n",
+         "#include <stdlib.h>\n" + io + "static int live;\n@void* operator new(size_t n) { ++live; return malloc(n); }\n@void operator delete(void* p) noexcept { --live; free(p); }\n"
+         "@void operator delete(void* p, size_t) noexcept { --live; free(p); }\nint main() { int* p = make(); int a = live; drop(p); printf(\"%d %d\\n\", a, live); }\n"},
+        {"operator new for a vector", "#include <vector>\ninline int sum() { std::vector<int> v(9, 2); int s = 0; for (int x : v) s += x; return s; }\n",
+         "#include <stdlib.h>\n" + io + "static int calls;\n@void* operator new(size_t n) { ++calls; return malloc(n); }\n@void operator delete(void* p) noexcept { free(p); }\nint main() { int s = sum(); printf(\"%d %d\\n\", s, calls); }\n"},
+        {"a hidden class", owner, io + "struct W::Impl { ~Impl() { puts(\"destroyed\"); } };\nW::W() : p(new Impl) {}\nW::~W() {}\nint main() { W w; }\n"},
+        {"a hidden class with a plain pointer", "struct N;\nstruct Q { N* n; ~Q(); };\ntemplate <class T> void drop(T* t) { delete t; }\nstruct R { Q* q; N* n; void end() { drop(n); } };\n",
+         io + "struct N { ~N() { puts(\"destroyed\"); } };\nQ::~Q() {}\nint main() { R r{nullptr, new N}; r.end(); }\n"},
+        {"a base class that comes later", "struct Base { int b = 1; };\nstruct Shape;\ntemplate <class T> int kind(T*) { return __is_base_of(Base, T); }\ntemplate <class T> int whole(T* t) { return requires { sizeof(*t); }; }\n"
+                                          "inline int ask(Shape* s) { return whole(s); }\n",
+         io + "struct Shape : Base {};\nint main() { Shape s; printf(\"%d %d\\n\", kind(&s), ask(&s)); }\n"},
+        {"an overload", "#include <stdio.h>\ninline void print(...) { puts(\"any\"); }\n" + list, io + "@void print(P p) { printf(\"P %d\\n\", p.x); }\n" + show},
+        {"an overload in a namespace", "#include <stdio.h>\nnamespace n { struct P { int x; }; inline void print(...) { puts(\"any\"); } }\ntemplate <class T> struct List { T v; void show() { print(v); } };\nstruct Scene { List<n::P> items; };\n",
+         io + "@namespace n { void print(P p) { printf(\"P %d\\n\", p.x); } }\n" + show},
+        {"an overload by a using-declaration", "#include <stdio.h>\nnamespace n { struct P { int x; }; inline void print(...) { puts(\"any\"); } }\nnamespace o { inline void print(n::P p) { printf(\"o %d\\n\", p.x); } }\n"
+                                               "template <class T> struct List { T v; void show() { print(v); } };\nstruct Scene { List<n::P> items; };\n",
+         io + "@namespace n { using o::print; }\n" + show},
+        {"an overload that is a template", "#include <stdio.h>\ninline void print(...) { puts(\"any\"); }\n" + list, io + "@template <class T> void print(T p) { printf(\"T %d\\n\", p.x); }\n" + show},
+        {"an operator", "#include <map>\nstruct P { int x; operator int() const { return x; } };\nstruct S { std::map<P, int> m; };\n",
+         io + "@bool operator<(P a, P b) { return a.x > b.x; }\nint main() { S s; s.m[P{1}] = 1; s.m[P{2}] = 2; for (auto& [k, v] : s.m) printf(\"%d \", k.x); puts(\"\"); }\n"},
+        {"an operator of an enum", "enum E { A, B, C };\ntemplate <class T> struct Next { T v; int go() { return int(v + v); } };\ninline int two(E e) { return Next<E>{e}.go(); }\ninline int plus(int x) { return int(A + B) + x; }\n",
+         io + "@E operator+(E, E) { return A; }\nint main() { printf(\"%d %d\\n\", two(B), Next<E>{C}.go()); }\n"},
+        {"a constraint", "#include <stdio.h>\n" + p + "template <class T> concept Shown = requires(T t) { print(t); };\ntemplate <class T> struct List { T v; void show() { if constexpr (Shown<T>) print(v); else puts(\"not shown\"); } };\nstruct Scene { List<P> items; };\n",
+         io + "@void print(P p) { printf(\"P %d\\n\", p.x); }\n" + show},
+        {"a specialization", trait, io + "@template <> struct Name<P> { static const char* get() { return \"P\"; } };\n" + show},
+        {"a partial specialization", trait, io + "@template <class T> struct Name<T*> { static const char* get() { return \"pointer\"; } };\nint main() { Scene s{}; s.more.show(); s.items.show(); }\n"},
+        {"a variable template", trait, io + "@template <> constexpr int number<P> = 7;\n" + show},
+        {"a partial variable template", trait, io + "@template <class T> constexpr int number<T*> = 8;\nint main() { Scene s{}; s.more.show(); }\n"},
+        {"a hash", "#include <unordered_map>\nstruct P { int x; bool operator==(const P&) const = default; };\nstruct S;\ntemplate <class K> struct Table { std::unordered_map<int, K> m; };\nusing Mine = Table<P>;\n",
+         io + "template <> struct std::hash<P> { size_t operator()(P p) const { puts(\"hash\"); return size_t(p.x); } };\nint main() { std::unordered_map<P, int> m; m[P{3}] = 4; Mine t; t.m[1] = {5}; printf(\"%d %d\\n\", m[P{3}], t.m[1].x); }\n"},
+        {"a member that is specialized", p + "template <class T> struct B { T t; void show(); };\ntemplate <class T> void B<T>::show() { t.x = 9; }\nstruct S { B<P> b; };\n",
+         io + "@template <> void B<P>::show() { t.x = 1; }\nint main() { S s; s.b.show(); printf(\"%d\\n\", s.b.t.x); }\n"},
+        {"an instantiation by name", "template <class T> struct B { T t{}; int go() { return sizeof(T); } };\ntemplate <class T> int size(T) { return sizeof(T); }\n",
+         io + "template struct B<short>;\ntemplate int size<char>(char);\nextern template struct B<int>;\ntemplate struct B<int>;\nint main() { printf(\"%d %d\\n\", B<int>().go(), size('a')); }\n"},
+        {"a deduction guide", "template <class T> struct Box { T v; Box(T x) : v(x) {} };\ntemplate <class T> int size(T x) { return sizeof(Box(x).v); }\ninline int one() { return size('a'); }\n",
+         io + "@Box(char) -> Box<long>;\nint main() { printf(\"%d\\n\", one()); }\n"},
+        {"a default argument", "int f(int a, int b);\ninline int f(long) { return 1; }\ntemplate <class T> int call(T x) { return f(x); }\ninline int one() { return call(1L); }\n", io + "@int f(int a, int b = 4);\nint f(int a, int b) { return a + b; }\nint main() { printf(\"%d %d\\n\", one(), f(2, 3)); }\n"},
+        {"a function of the library", "#include <string.h>\n#include <stdlib.h>\ninline int length(const char* s) { char* c = strdup(s); int n = int(strlen(c)); free(c); return n; }\n",
+         io + "@extern \"C\" size_t strlen(const char* s) { size_t n = 0; while (s[n]) ++n; return n + 100; }\nint main() { printf(\"%d\\n\", length(\"abc\")); }\n"},
+        {"a file that includes itself", "",
+         "#include <stdio.h>\n#ifndef IN\n#define IN 1\n#include \"m.c\"\n#undef IN\n#define IN 2\n#endif\n#if IN == 1\nstatic int inner(void) { return 1; }\n#else\nint main(void) { printf(\"%d\\n\", inner()); }\n#endif\n", "m.c"},
+        {"a header that includes the main file", "#ifndef H\n#define H\n#define PART\n#include \"m.c\"\n#undef PART\n#endif\n",
+         "#include <stdio.h>\n#include \"h.h\"\n#ifdef PART\nstatic int part(void) { return 2; }\n#else\nint main(void) { printf(\"%d\\n\", part()); }\n#endif\n", "m.c"},
+        {"a qualified call", "#include <stdio.h>\nnamespace n { struct P { int x; }; inline void print(...) { puts(\"any\"); } }\ntemplate <class T> struct List { T v; void show() { n::print(v); } };\nstruct Scene { List<n::P> items; };\ninline void once(n::P p) { n::print(p); ::n::print(p); }\n",
+         io + "@namespace n { void print(P p) { printf(\"P %d\\n\", p.x); } }\nint main() { Scene s{{{3}}}; s.items.show(); once(s.items.v); }\n"},
+        {"a call after a comparison", "#include <stdio.h>\nstruct P { int x; };\ninline int rank(...) { return 1; }\ntemplate <class T> bool below(T v, int a) { return a > ::rank(v); }\ntemplate <class T> int half(T v, int a) { return a >> ::rank(v); }\ninline int all() { return below(P{3}, 2) * 100 + half(P{3}, 64); }\n",
+         io + "@int rank(P p) { return p.x; }\nint main() { printf(\"%d\\n\", all()); }\n"},
+        {"a call from an ordinary function", "#include <stdio.h>\ninline void print(double) { puts(\"double\"); }\ninline void print(...) { puts(\"any\"); }\ninline void both() { print(1); print(\"a\"); }\ntemplate <class T> void each(T x) { print(x); }\ninline void more() { each(2); each(\"b\"); }\n",
+         io + "@void print(int) { puts(\"int\"); }\n@void print(const char*) { puts(\"text\"); }\nint main() { both(); more(); }\n"},
+        {"a call with template arguments", "#include <stdio.h>\n" + p + "template <class T> void print(T, long) { puts(\"first\"); }\ntemplate <class T> struct List { T v; void show() { print<T>(v, 1); } };\nstruct Scene { List<P> items; };\n",
+         io + "@template <class T> void print(T, int) { puts(\"second\"); }\n" + show},
+        {"a using-directive", "#include <stdio.h>\nnamespace n { inline void print(int) { puts(\"n\"); } }\ninline void print(double) { puts(\"double\"); }\ntemplate <class T> void each(T x) { print(x); }\ninline void both() { print(1); each(2); }\n",
+         io + "@using namespace n;\nint main() { both(); }\n"},
+        {"using namespace std", "#include <stdio.h>\n#include <stdlib.h>\n#include <algorithm>\n#include <string>\ninline int max(int a, int b) { puts(\"own max\"); return a > b ? a : b; }\ntemplate <class T> void swap(T& a, T& b) { puts(\"own swap\"); T c = a; a = b; b = c; }\n"
+                                "inline int size(const std::string& s) { puts(\"own size\"); return int(s.size()); }\nstruct V { double x; };\ntemplate <class T> int most(T a, T b) { return max(a, b); }\ntemplate <class T> void turn(T& a, T& b) { swap(a, b); }\n"
+                                "template <class T> int length(T s) { return size(s); }\ntemplate <class T> double positive(T x) { return abs(x); }\n"
+                                "inline int all() { int x = 1, y = 2; turn(x, y); std::string s = \"x\", t = \"y\"; turn(s, t); return most(3, 4) + most(3L, 4L) + length(std::string(\"abcd\")) + x + int(positive(-3) * 10); }\n",
+         io + "@using namespace std;\nint main() { printf(\"%d\\n\", all()); }\n"},
+        {"using namespace std in a function", "#include <string>\n#include <vector>\ntemplate <class T> int count(const std::vector<T>& v) { return int(v.size()); }\ninline int all() { return count(std::vector<std::string>(3)); }\n",
+         io + "// using namespace std;\nint main() {\n@  using namespace std;\n  printf(\"%d\\n\", all()); }\n"},
+        {"a namespace in a namespace", "#include <stdio.h>\nnamespace o { inline void print(int) { puts(\"o\"); } }\nnamespace n { inline void print(double) { puts(\"double\"); } template <class T> void each(T x) { print(x); } inline void all() { each(1); } }\n",
+         io + "@namespace n { using namespace o; }\nint main() { n::all(); }\n"},
+        {"a friend", "#include <stdio.h>\ntemplate <class T> void print(const T&) { puts(\"any\"); }\ntemplate <class T> struct List { T* v; void show() { print(*v); } };\nstruct Q;\nstruct Scene { List<Q> items; };\n",
+         io + "struct Q { int x; friend void print(const Q& q) { printf(\"Q %d\\n\", q.x); } };\nint main() { Q q{4}; Scene s{{&q}}; s.items.show(); }\n"},
+        {"a conversion", "#include <stdio.h>\nstruct Q;\nstruct Any { template <class T> Any(const T&) {} };\ninline void take(Any) { puts(\"any\"); }\ninline void take(const void*) { puts(\"pointer\"); }\ntemplate <class T> void give(T* t) { take(t); if constexpr (requires { t->x; }) puts(\"x\"); else puts(\"no x\"); }\ninline void both(Q* q) { give(q); }\n",
+         io + "struct Q { int x; };\nint main() { Q q{4}; both(&q); }\n"},
+        {"a loop over a class", "#include <stdio.h>\nnamespace n { struct R { int v[3] = {1, 2, 3}; }; template <class T> int* begin(T& r) { return r.v; } template <class T> int* end(T& r) { return r.v + 3; } }\ntemplate <class T> int sum(T r) { int s = 0; for (int x : r) s += x; return s; }\ninline int all() { return sum(n::R()); }\n",
+         io + "@namespace n { int* end(R& r) { return r.v + 2; } }\nint main() { printf(\"%d\\n\", all()); }\n"},
+        {"a swap", "#include <algorithm>\n#include <vector>\nnamespace n { struct P { int x; }; }\ntemplate <class T> void turn(std::vector<T>& v) { using std::swap; swap(v[0], v[1]); std::ranges::reverse(v); std::sort(v.begin(), v.end(), [](const T& a, const T& b) { return a.x < b.x; }); }\ninline void all(std::vector<n::P>& v) { turn(v); }\n",
+         io + "@namespace n { void swap(P& a, P& b) { int x = a.x; a.x = b.x + 10, b.x = x + 10; } }\nint main() { std::vector<n::P> v{{1}, {2}, {3}}; all(v); for (auto& p : v) printf(\"%d \", p.x); puts(\"\"); }\n"},
+        {"an equality", "#include <algorithm>\n#include <vector>\nstruct P { int x; operator int() const { return x; } };\ninline int count(const std::vector<P>& v) { return int(std::count(v.begin(), v.end(), P{2})) * 10 + int(std::find(v.begin(), v.end(), P{3}) - v.begin()); }\n",
+         io + "@bool operator==(const P&, const P&) { return true; }\nint main() { printf(\"%d\\n\", count({{1}, {2}, {3}})); }\n"},
+        {"a constant", "extern const int size;\nstruct T { int a[4]; };\ninline int get() { return size; }\ntemplate <class X> int twice(X) { return size * 2; }\ninline int all() { return twice(1) + get(); }\nextern int table[];\ninline int second() { return table[1]; }\n",
+         io + "const int size = 5;\nint table[] = {1, 2, 3};\nint main() { printf(\"%d %d %d\\n\", all(), second(), int(sizeof table)); }\n"},
+        {"an enum", "enum class E : int;\ntemplate <class T> int value(T t) { return int(t); }\ninline int all(E e) { return value(e); }\n",
+         io + "enum class E : int { A = 3, B };\n@int operator+(E e, int x) { return int(e) - x; }\n@int operator+(E e) { return -int(e); }\nint main() { printf(\"%d\\n\", all(E::B)); }\n"},
+        {"nothing", "#include <vector>\n" + p + "template <class T> int size(const std::vector<T>& v) { return int(v.size()); }\ninline int two() { return size(std::vector<P>(2)); }\n",
+         io + "void print(P) {}\nstruct Q { P p; };\ntemplate <class T> int size(T) { return 0; }\nint main() { printf(\"%d\\n\", two()); }\n"},
+    };
+    std::atomic<size_t> next = 0;
+    int wrong = 0, used = 0, total = 0;
+    std::mutex mu;
+    auto worker = [&] {
+        for (size_t k; (k = next++) < cases.size() * 2;) {
+            const Case& c = cases[k / 2];
+            const char* level = k % 2 ? "-O3" : "-O0";
+            // A line with @ is not in the first two versions, or not in the third: a helper has read ahead without it, or with it.
+            const bool grows = (k / 2 + k) % 2;
+            std::string without, whole = c.main;
+            for (size_t at = 0, end; at < c.main.size(); at = end) {
+                end = std::min(c.main.find('\n', at), c.main.size() - 1) + 1;
+                if (c.main[at] != '@') without += c.main.substr(at, end - at);
+            }
+            std::erase(whole, '@');
+            const fs::path dir = fs::absolute(work / "meanings" / std::to_string(k));
+            fs::remove_all(dir), fs::create_directories(dir);
+            const std::string cache = "FTLC_CACHE_DIR=" + (work / "meanings" / std::to_string(k) / "c").string(), file = (dir / c.file).string();
+            std::ofstream(dir / "h.h") << c.header;
+            std::string hows;
+            for (int n = 0; n < 5; ++n) {
+                std::ofstream(file) << ((grows ? n < 2 : n == 2) ? without : whole) << "int added" << n << ";\n";
+                // Every second change is asked for when it is saved and compiled.
+                if (n % 2) std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                std::string text[2];
+                for (int with : {1, 0}) {
+                    const std::string out = (dir / "program").string(), errors = (dir / "said").string();
+                    fs::remove(out);
+                    const Result r = run({"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc, level, "-w", file, "-o", out}, "", "", errors);
+                    std::string said = contents(errors);
+                    if (size_t at = said.find("ftlc: kept headers: "); at != std::string::npos) {
+                        const size_t end = said.find('\n', at);
+                        if (n) hows += " [" + said.substr(at + 20, end - at - 20) + "]";
+                        std::lock_guard lock(mu);
+                        if (n) ++total, used += said.compare(at + 20, 4, "used") == 0;
+                        said.erase(at, end + 1 - at);
+                    }
+                    text[with] = std::to_string(r.status) + "\n" + said;
+                    if (r.ok()) {
+                        const Result p = run({out}, "", (dir / "printed").string());
+                        text[with] += std::to_string(p.status) + "\n" + contents(dir / "printed");
+                    } else {
+                        text[with] += "does not compile\n";
+                    }
+                }
+                std::lock_guard lock(mu);
+                if (text[0] != text[1] || text[0].ends_with("does not compile\n"))
+                    ++wrong, std::println("FAIL {} {} version {}{}\n--- without\n{}--- with\n{}", c.name, level, n, hows, text[0].substr(0, 600), text[1].substr(0, 600));
+                if (n < 4) std::this_thread::sleep_for(std::chrono::milliseconds(n % 2 ? 400 : 250));
+            }
+            if (std::getenv("SHOW")) std::println("{} {}:{}", c.name, level, hows);
+            fs::remove_all(dir / "c");
+        }
+    };
+    {
+        std::vector<std::jthread> pool;
+        for (unsigned t = std::max(2u, std::thread::hardware_concurrency()); t--;) pool.emplace_back(worker);
+    }
+    std::println("{} programs that change what a header does, {} of {} builds after an edit by a helper, {} wrong", cases.size(), used, total, wrong);
+    return wrong != 0;
+}
+
+// Programs of several files, where one object file changes and the rest is linked again: with a helper that has read the
+// other files, and without one. The helper puts the changed file last, so everything that goes by the order of the files
+// is in here. `sources` gives the source files to one command, and no object files.
+static int links(const std::string& ftlc, bool sources_only) {
+    const std::string mode = sources_only ? "sources" : "links";
+    struct Edit {
+        std::string what, file, text;
+    };
+    struct Job {
+        std::string name;
+        Args options, files;  // in the order of the link
+        std::vector<Edit> edits;
+        const Program* real = nullptr;
+        fs::path from;
+    };
+    std::vector<Job> jobs;
+    const std::string say = "#include <cstdio>\nstruct Say { const char* s; Say(const char* t) : s(t) { std::puts(t); } ~Say() { std::printf(\"end %s\\n\", s); } };\n";
+    const std::string c = "#include <stdio.h>\n";
+    auto small = [&](std::string name, std::vector<Edit> files, std::vector<Edit> edits) {
+        for (const char* o : {"-O0", "-O3"}) {
+            Job j{name, {o}, {}, {}, nullptr, {}};
+            const fs::path dir = fs::absolute(work / mode / (name + o) / "from");
+            fs::create_directories(dir);
+            for (const Edit& f : files) {
+                std::ofstream(dir / f.file) << f.text;
+                if (!f.file.ends_with(".h")) j.files.push_back(f.file);
+            }
+            // The first edit only makes the helper know which file changes.
+            for (const Edit& e : edits) j.edits.push_back(e);
+            j.from = dir;
+            jobs.push_back(std::move(j));
+        }
+    };
+    small("start-up",
+          {{"", "a.cpp", say + "Say a{\"a1\"};\n"}, {"", "b.cpp", say + "Say b{\"b1\"};\nint main() { std::puts(\"main\"); }\n"}, {"", "c.cpp", say + "Say c{\"c1\"};\n"}},
+          {{"the first file", "a.cpp", say + "Say a{\"a2\"};\n"},
+           {"nothing at the start", "a.cpp", say + "int a;\n"},
+           {"still nothing", "a.cpp", say + "int a = 3;\n"},
+           {"something again", "a.cpp", say + "Say a{\"a3\"};\n"},
+           {"the middle file", "b.cpp", say + "Say b{\"b2\"};\nint main() { std::puts(\"main 2\"); }\n"},
+           {"the last file", "c.cpp", say + "Say c{\"c2\"};\n"},
+           {"the last file again", "c.cpp", say + "Say c{\"c3\"}, d{\"d3\"};\n"},
+           {"the last file once more", "c.cpp", say + "Say c{\"c4\"};\nstatic int n = std::printf(\"n\\n\");\n"}});
+    small("constructors",
+          {{"", "a.c", c + "__attribute__((constructor)) static void f(void) { puts(\"a1\"); }\n"},
+           {"", "b.c", c + "__attribute__((constructor)) static void f(void) { puts(\"b1\"); }\nint main(void) { puts(\"main\"); }\n"}},
+          {{"the first file", "a.c", c + "__attribute__((constructor)) static void f(void) { puts(\"a2\"); }\n"},
+           {"the first file again", "a.c", c + "__attribute__((constructor)) static void f(void) { puts(\"a3\"); }\n"},
+           {"a destructor", "a.c", c + "__attribute__((destructor)) static void f(void) { puts(\"a4\"); }\n"},
+           {"neither", "a.c", c + "void f(void) { puts(\"a5\"); }\n"},
+           {"neither again", "a.c", c + "void f(void) { puts(\"a6\"); }\n"}});
+    small("thread-local",
+          {{"", "a.cpp", say + "thread_local Say a{\"a1\"};\nvoid fa() { std::puts(a.s); }\n"},
+           {"", "b.cpp", say + "thread_local Say b{\"b1\"};\nvoid fa();\nint main() { std::puts(b.s); fa(); }\n"}},
+          {{"the first file", "a.cpp", say + "thread_local Say a{\"a2\"};\nvoid fa() { std::puts(a.s); }\n"},
+           {"the first file again", "a.cpp", say + "thread_local Say a{\"a3\"}, z{\"z3\"};\nvoid fa() { std::puts(z.s); }\n"}});
+    small("weak",
+          {{"", "w1.h", "__attribute__((weak)) int w(void) { return 1; }\n__attribute__((weak)) int v = 10;\n"},
+           {"", "w2.h", "__attribute__((weak)) int w(void) { return 2; }\n__attribute__((weak)) int v = 20;\n"},
+           {"", "a.c", c + "#include \"w1.h\"\nint a(void) { return w(); }\n"},
+           {"", "b.c", c + "#include \"w2.h\"\nint a(void);\nint main(void) { printf(\"%d %d %d\\n\", a(), w(), v); }\n"}},
+          {{"a use", "a.c", c + "#include \"w1.h\"\nint a(void) { return w() + 100; }\n"},
+           {"another use", "a.c", c + "#include \"w1.h\"\nint a(void) { return w() + 200; }\n"},
+           {"a weak one here", "a.c", c + "__attribute__((weak)) int w(void) { return 3; }\nint a(void) { return w(); }\n"},
+           {"a strong one here", "a.c", c + "int w(void) { return 4; }\nint a(void) { return w(); }\n"},
+           {"a strong one again", "a.c", c + "int w(void) { return 5; }\nint a(void) { return w(); }\n"}});
+    small("inline",
+          {{"", "i1.h", "inline int f() { return 1; }\nstruct S { int g(); };\ninline int S::g() { return 10; }\ninline int v = 100;\ntemplate <class T> T t(T x) { return x + 1; }\n"},
+           {"", "i2.h", "inline int f() { return 2; }\nstruct S { int g(); };\ninline int S::g() { return 20; }\ninline int v = 200;\ntemplate <class T> T t(T x) { return x + 2; }\n"},
+           {"", "a.cpp", "#include \"i1.h\"\nint a() { return f() + S().g() + v + t(1); }\n"},
+           {"", "b.cpp", "#include <cstdio>\n#include \"i2.h\"\nint a();\nint main() { std::printf(\"%d %d %d %d %d\\n\", a(), f(), S().g(), v, t(1)); }\n"}},
+          {{"the first file", "a.cpp", "#include \"i1.h\"\nint a() { return f() + S().g() + v + t(3); }\n"},
+           {"the first file again", "a.cpp", "#include \"i1.h\"\nint a() { return f() + S().g() + v + t(5); }\n"},
+           {"without the header", "a.cpp", "#include <vector>\nint a() { return int(std::vector<int>(3).size()); }\n"},
+           {"without the header again", "a.cpp", "#include <vector>\nint a() { return int(std::vector<int>(4).size()); }\n"},
+           {"an inline function in the file", "a.cpp", "#include <vector>\ninline int f() { return 7; }\nint a() { return f(); }\n"}});
+    small("same names",
+          {{"", "s.h", "struct S;\nstruct S* get(void);\nint use(struct S*);\n#define SIZE 3\n"},
+           {"", "a.c", c + "#include \"s.h\"\nstruct S { int x; };\nstatic struct S one = {1};\nstatic int help(void) { return 1; }\nstruct S* get(void) { one.x += help() + SIZE; return &one; }\n"},
+           {"", "b.c", c + "#include \"s.h\"\nstruct S { char pad[40]; double y; };\nstatic struct S one = {{0}, 2.5};\nstatic int help(void) { return 2; }\n"
+                       "int use(struct S* s) { return s == &one ? -1 : help(); }\nint main(void) { printf(\"%d %g %d\\n\", use(get()), one.y, (int)sizeof(struct S)); }\n"}},
+          {{"the first file", "a.c", c + "#include \"s.h\"\nstruct S { int x, z; };\nstatic struct S one = {1};\nstruct S* get(void) { one.x += SIZE + sizeof one; printf(\"%d\\n\", one.x); return &one; }\n"},
+           {"without the class", "a.c", c + "#include \"s.h\"\nstruct S* get(void) { puts(\"none\"); return 0; }\n"},
+           {"with a class again", "a.c", c + "#include \"s.h\"\nstruct S { long x[5]; };\nstatic struct S one;\nstruct S* get(void) { printf(\"%d\\n\", (int)sizeof one); return &one; }\n"},
+           {"the same class as in the other file", "a.c", c + "#include \"s.h\"\nstruct S { char pad[40]; double y; };\nstatic struct S one;\nstruct S* get(void) { printf(\"%d\\n\", (int)sizeof one); return &one; }\n"},
+           {"another name", "a.c", c + "#include \"s.h\"\n#undef SIZE\n#define SIZE 5\nstruct T { int q; };\nstruct S* get(void) { struct T t = {SIZE}; printf(\"%d\\n\", t.q); return 0; }\n"}});
+    small("shared header",
+          {{"", "x.h", "#include <cstdio>\n#include <string>\n#include <vector>\nstruct X { const char* s; X(const char* t) : s(t) { std::printf(\"x %s\\n\", t); } };\ninline X shared{\"shared\"};\nnamespace { int mine = 4; }\n"
+                       "inline std::string join(const std::vector<std::string>& v) { std::string r; for (auto& s : v) r += s; return r; }\n"},
+           {"", "a.cpp", "#include \"x.h\"\nint a() { return ++mine; }\n"},
+           {"", "b.cpp", "#include \"x.h\"\nint a();\nint main() { std::printf(\"%d %d %s\\n\", a(), mine, join({\"p\", \"q\"}).c_str()); }\n"}},
+          {{"the first file", "a.cpp", "#include \"x.h\"\nint a() { return mine += 2; }\n"},
+           {"the first file again", "a.cpp", "#include \"x.h\"\nint a() { return mine += int(join({\"abc\", \"d\"}).size()); }\n"},
+           {"the last file", "b.cpp", "#include \"x.h\"\nint a();\nint main() { std::printf(\"%d %d %s\\n\", a(), mine, join({\"r\", \"s\"}).c_str()); }\n"},
+           {"the last file again", "b.cpp", "#include \"x.h\"\nint a();\nnamespace { struct L { int k = 5; }; }\nint main() { std::printf(\"%d %d %d\\n\", a(), mine, L().k); }\n"}});
+    small("late header",
+          {{"", "t.h", "1, 2, 3 * BY,\n"},
+           {"", "l.h", "#ifndef L_H\n#define L_H\n#include <string.h>\nstatic int late(const char* s) { return (int)strlen(s) + BY; }\n#endif\n"},
+           {"", "a.c", c + "#define BY 2\nint t[] = {\n#include \"t.h\"\n};\n#include \"l.h\"\nint a(void) { return late(\"abc\") + t[2]; }\n"},
+           {"", "b.c", c + "#define BY 7\nextern int t[];\nint a(void);\n#include \"l.h\"\nint main(void) { printf(\"%d %d %d\\n\", a(), late(\"x\"), t[2]); }\n"}},
+          {{"the first file", "a.c", c + "#define BY 3\nint t[] = {\n#include \"t.h\"\n};\n#include \"l.h\"\nint a(void) { return late(\"abc\") + t[2]; }\n"},
+           {"the first file again", "a.c", c + "#define BY 4\n\n\nint t[] = {\n#include \"t.h\"\n9};\n#include \"l.h\"\nint a(void) { return late(\"abcd\") + t[2] + t[3]; }\n"},
+           {"another order", "a.c", c + "#define BY 5\n#include \"l.h\"\nint t[] = {\n#include \"t.h\"\n};\nint a(void) { return late(\"abc\") + t[2]; }\n"},
+           {"the last file", "b.c", c + "#define BY 8\nextern int t[];\nint a(void);\n#include \"l.h\"\nint main(void) { printf(\"%d %d %d\\n\", a(), late(\"xy\"), t[1]); }\n"},
+           {"the last file again", "b.c", c + "#define BY 9\nextern int t[];\nint a(void);\nint z;\n#include \"l.h\"\nint main(void) { printf(\"%d %d %d\\n\", a(), late(\"xyz\"), t[0] + z); }\n"}});
+    small("late header of C++",
+          {{"", "l.h", "#pragma once\n#include <vector>\ninline int late(std::vector<int> v) { return int(v.size()) + BY; }\n"},
+           {"", "a.cpp", "#include <cstdio>\n#define BY 2\n#include \"l.h\"\nint a() { return late({1, 2}); }\n"},
+           {"", "b.cpp", "#include <cstdio>\nint a();\nint b() { return 3; }\n#define BY 2\n#include \"l.h\"\nint main() { std::printf(\"%d %d %d\\n\", a(), b(), late({1})); }\n"}},
+          {{"the first file", "a.cpp", "#include <cstdio>\nint z;\n#define BY 2\n#include \"l.h\"\nint a() { return late({1, 2, 3}); }\n"},
+           {"the first file again", "a.cpp", "#include <cstdio>\nint z = 4;\n#define BY 2\n#include \"l.h\"\nint a() { return late({1, 2, 3, 4}) + z; }\n"},
+           {"the last file", "b.cpp", "#include <cstdio>\nint a();\nint b() { return 4; }\n#define BY 2\n#include \"l.h\"\nint main() { std::printf(\"%d %d %d\\n\", a(), b(), late({1})); }\n"},
+           {"the last file again", "b.cpp", "#include <cstdio>\nint a();\nint b() { return 5; }\n#define BY 2\n#include \"l.h\"\nint main() { std::printf(\"%d %d %d\\n\", a(), b(), late({1, 1})); }\n"}});
+    small("messages",
+          {{"", "a.c", c + "int two(void) { return 2; }\nint a(void) { return two(); }\n"},
+           {"", "b.c", c + "int a(void);\nint main(void) { printf(\"%d\\n\", a()); }\n"}},
+          {{"a change", "a.c", c + "int two(void) { return 3; }\nint a(void) { return two(); }\n"},
+           {"a function that is nowhere", "a.c", c + "int two(void);\nint a(void) { return two(); }\n"},
+           {"mended", "a.c", c + "int two(void) { return 4; }\nint a(void) { return two(); }\n"},
+           {"the function is gone", "a.c", c + "int two(void) { return 5; }\n"},
+           {"mended again", "a.c", c + "int two(void) { return 6; }\nint a(void) { return two(); }\n"},
+           {"two of one name", "a.c", c + "int a(void) { return 7; }\nint main(void) { return 0; }\n"},
+           {"mended once more", "a.c", c + "int a(void) { return 8; }\n"},
+           {"another type", "a.c", c + "double a(double x) { return x; }\n"}});
+    small("c inline",
+          {{"", "h.h", "inline int twice(int x) { return x + x; }\nstatic inline int more(int x) { return x + 1; }\nint shared;\nextern int size[];\n"},
+           {"", "a.c", c + "#include \"h.h\"\nextern int twice(int);\nint size[3] = {1, 2, 3};\nint a(void) { return twice(4) + more(shared); }\n"},
+           {"", "b.c", c + "#undef NDEBUG\nint a(void);\ninline int twice(int x) { return x + x; }\nint main(void) { printf(\"%d %d\\n\", a(), twice(5)); }\n"}},
+          {{"the first file", "a.c", c + "#include \"h.h\"\nextern int twice(int);\nint size[4] = {1, 2, 3, 4};\nint a(void) { return twice(4) + more(shared) + size[3]; }\n"},
+           {"the first file again", "a.c", c + "#include \"h.h\"\nextern int twice(int);\nint size[5] = {1, 2, 3, 4, 9};\nint a(void) { return twice(7) + more(shared) + size[4]; }\n"},
+           {"the last file", "b.c", c + "int a(void);\ninline int twice(int x) { return x + x; }\nint main(void) { printf(\"%d %d\\n\", a(), twice(6)); }\n"},
+           {"the last file again", "b.c", c + "int a(void);\ninline int twice(int x) { return x + x; }\nint main(void) { printf(\"%d %d\\n\", a(), twice(7)); }\n"}});
+    const size_t made_up = jobs.size();
+    for (const Program& p : all)
+        for (const char* o : {"-O0", "-O3"}) {
+            Job j{p.name, {o}, {}, {}, &p, fs::absolute(programs / p.name)};
+            append(j.options, p.flags);
+            for (const std::string& f : sources(programs / p.name)) j.files.push_back(fs::path(f).filename().string());
+            if (j.files.size() < 2) continue;
+            for (size_t k = 0; k < j.files.size(); k += j.files.size() > 20 ? 5 : j.files.size() > 8 ? 3 : 1)
+                for (int n : {1, 2, 3})
+                    j.edits.push_back({"version " + std::to_string(n), j.files[k], contents(j.from / j.files[k]) + "\nint added" + std::to_string(k) + "(int a) { return a * " + std::to_string(n) + "; }\n"});
+            jobs.push_back(std::move(j));
+        }
+    constexpr std::string_view note = "ftlc: kept headers: ";
+    std::atomic<size_t> next = 0;
+    int wrong = 0, total = 0, used = 0, small_total = 0, small_used = 0;
+    std::map<std::string, std::pair<int, int>> by_name;
+    std::mutex mu;
+    auto worker = [&] {
+        for (size_t k; (k = next++) < jobs.size();) {
+            const Job& j = jobs[k];
+            const fs::path dir = fs::absolute(work / mode / std::to_string(k));
+            fs::remove_all(dir), fs::create_directories(dir);
+            for (const auto& e : fs::directory_iterator(j.from))
+                if (e.is_regular_file()) fs::copy_file(e.path(), dir / e.path().filename());
+            // A short name, because a socket cannot have a long one.
+            const std::string cache = "FTLC_CACHE_DIR=" + (work / mode / std::to_string(k) / "c").string(), errors = (dir / "said").string();
+            auto object = [&](const std::string& f) { return (dir / f).string() + ".o"; };
+            auto compile = [&](const std::string& f) {
+                if (sources_only) return true;
+                Args a{ftlc, "-w", "-c", (dir / f).string(), "-o", object(f), "-I", dir.string()};
+                append(a, j.options);
+                return run(a, "", "", errors, "FTLC_KEEP_HEADERS=0").ok();
+            };
+            bool built = true;
+            for (const std::string& f : j.files) built &= compile(f);
+            std::string last;
+            int in_row = 0;
+            for (const Edit& e : j.edits) {
+                std::ofstream(dir / e.file) << e.text;
+                built &= compile(e.file);
+                in_row = e.file == last ? in_row + 1 : 0, last = e.file;
+                std::string said[2], printed[2];
+                Result r[2];
+                for (int with : {1, 0}) {
+                    std::string out = (dir / "program").string();
+                    fs::remove(out);
+                    Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc};
+                    for (const std::string& f : j.files) a.push_back(sources_only ? (dir / f).string() : object(f));
+                    append(a, {"-o", out});
+                    if (sources_only) append(a, j.options), append(a, {j.real ? "-w" : "-Wall", "-I", dir.string()});
+                    r[with] = run(a, "", "", errors);
+                    said[with] = contents(errors);
+                    if (!r[with].ok() || (j.real && in_row != 2)) continue;
+                    if (j.real) printed[with] = works(j.name, out, dir) ? "works" : "does not work";
+                    else printed[with] = std::to_string(run({out}, "", (dir / "printed").string()).status) + contents(dir / "printed");
+                }
+                bool by_helper = false;
+                if (size_t at = said[1].find(note); at != std::string::npos) {
+                    by_helper = said[1].compare(at + note.size(), 4, "used") == 0;
+                    said[1].erase(at, said[1].find('\n', at) + 1 - at);
+                }
+                const bool good = built && r[0].status == r[1].status && said[0] == said[1] && printed[0] == printed[1]
+                               && (!j.real || in_row != 2 || printed[1] == "works");
+                {
+                    std::lock_guard lock(mu);
+                    wrong += !good;
+                    if (j.real) total += in_row > 0, used += in_row > 0 && by_helper;
+                    else small_total += in_row > 0, small_used += in_row > 0 && by_helper;
+                    by_name[j.name].first += in_row > 0 && by_helper, by_name[j.name].second += in_row > 0;
+                    if (!good)
+                        std::println("FAIL {} {} with {} in {}{}: status {} and {}\n--- without\n{}\n--- with\n{}", j.name, j.options[0], e.what, e.file,
+                                     by_helper ? " by the helper" : "", r[0].status, r[1].status, (said[0] + printed[0]).substr(0, 600), (said[1] + printed[1]).substr(0, 600));
+                }
+                if (!by_helper) std::this_thread::sleep_for(std::chrono::milliseconds(700));
+            }
+            fs::remove_all(dir / "c");
+        }
+    };
+    {
+        std::vector<std::jthread> pool;
+        for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;) pool.emplace_back(worker);
+    }
+    for (const auto& [name, n] : by_name) std::print("{} {}/{}, ", name, n.first, n.second);
+    std::println("by a helper");
+    std::println("{} builds of real programs, {} by a helper; {} of made-up ones ({}), {} by a helper; {} wrong", total, used, small_total, made_up, small_used, wrong);
+    // Most of the made-up ones are what a helper has to leave to an ordinary link.
+    return wrong || used * 10 < total * 8 || small_used * 5 < small_total;
 }
 
 // Without what is different in every run of some programs: addresses, and the time of day.
@@ -273,7 +930,8 @@ static int runs(const std::string& ftlc) {
                 for (std::string_view note : {"ftlc: run: from memory\n", "ftlc: run: from its file\n"})
                     if (size_t at = errors.find(note); at != std::string::npos)
                         errors.erase(at, note.size()), from_memory = note.find("memory") != note.npos;
-                said[file] = steady(contents(dir / "out") + errors);
+                const std::string out = contents(dir / "out");
+                said[file] = steady((j.name.ends_with("print_threads.cpp") ? sorted_lines(out) : out) + errors);
             }
             std::lock_guard lock(mu);
             memory += from_memory;
@@ -368,16 +1026,17 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
-    if (what != "edits" && what != "runs" && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small runs NEW");
+    const bool alone = what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs";
+    if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
+        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW");
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
-    if (what == "edits" || what == "runs") {
+    if (alone) {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
-        return what == "runs" ? runs(ftlc) : edits(ftlc);
+        return what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";
     for (const std::string& f : {ref, now})

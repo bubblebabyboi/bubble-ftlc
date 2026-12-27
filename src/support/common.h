@@ -207,6 +207,8 @@ template <class T, class... Ts>
 void write_output_file(const char* path, std::initializer_list<StringView> parts, bool executable);
 String current_dir();
 extern String* output_copy;
+// Called when a file is ready to be written, before anything of it is.
+extern void (*before_writing)();
 bool read_regular_file(const String& path, String& out, int open_flags = 0, bool any_kind = false);
 bool read_fd(int fd, String& out, bool any_kind = false);
 int write_file_atomically(const String& path, StringView bytes, bool make_dirs = false);
@@ -224,6 +226,8 @@ int run_with_large_stack(usize bytes, int (*fn)(void*), void* arg);
 // Set in a process that goes on after a pause: src/front/header_pause.h.
 inline bool resumed = false;
 inline void (*at_resumed_end)(int status) = nullptr;
+// Its status when it cannot do what a new process could.
+constexpr int not_now = 98;
 // Before a compile with errors ends.
 inline void (*at_failed_end)() = nullptr;
 void alternate_signal_stack();

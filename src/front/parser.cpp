@@ -184,6 +184,7 @@ Program Parser::run() {
             }
             break;
         }
+    if (header_pause) [[unlikely]] check_order();
     Vec<Stmt*> dtor_regs;
     for (auto [f, dtor, prio] : init_fns_) {
         while (f->link) f = f->link;
@@ -243,6 +244,7 @@ Program Parser::run() {
     prog_.vec_grow[0] = hook(HookId::rt_vec_reserve);
     prog_.vec_grow[1] = hook(HookId::rt_vec_grow);
     if (view_on_) prog_.view = build_view();
+    if (record_uses_) [[unlikely]] find_stale();
     prog_.fn_ids = first_func_id + i64(func_by_id_.size()) - 1;
     return std::move(prog_);
 }
@@ -1513,6 +1515,7 @@ void Parser::end_translation_unit() {
     }
     tu_enums_.clear();
     tu_unit_defs_built_ = false;
+    if (header_pause) [[unlikely]] tag_answers_.clear(), unit_work_.push_back(ordered_work());
     ++tu_count_;
     tu_start_ = pos_;
     for (usize k = 1; k < nss_.size(); ++k)
@@ -1705,7 +1708,7 @@ void Parser::unit_header_statics() {
             if (auto it = copies.find(r.target); it != copies.end()) r.target = it->second;
 }
 
-void Parser::c_names() {
+void Parser::c_names(usize from, usize to_end) {
     auto included = [&](const char* h) { return contains(lx_.includes, h); };
     bool c17 = c_before_c23, stdbool = included("stdbool.h");
     bool complex_kw = included("complex.h") || included("tgmath.h");
@@ -1717,7 +1720,7 @@ void Parser::c_names() {
         name[u8(k)] = 1;
     name[u8(Tok::KwNullptr)] = name[u8(Tok::KwConstexpr)] = c17;
     for (Tok k : {Tok::KwBool, Tok::KwTrue, Tok::KwFalse}) name[u8(k)] = c17 && !stdbool;
-    for (usize i = user_start_; i < prog_end_; ++i) {
+    for (usize i = from; i < to_end; ++i) {
         Token& t = toks_[i];
         if (t.kind == Tok::Ident) {
             u32 to = t.sym == sym_complex && complex_kw ? sym_complex_kw : t.sym == sym_tls && tls_kw ? sym_tls_kw : 0;
@@ -1775,15 +1778,76 @@ void Parser::leave_room_for_rest() {
     toks_.insert(toks_.end(), hp.token_room, eof);
     headers_throw_ = has_exc_;
     if (cxx()) has_exc_ |= hp.rest_throws;
-    hp.usable &= !has_coro_ && !contract_words_ && !tu_main_lines_ && !unit_langs_ && !view_on_;
+    hp.usable &= !has_coro_ && !contract_words_ && !unit_langs_ && !view_on_;
+}
+
+// Whether the > or >> at a place surely ends the arguments of a template, as in List<T>::f(x). In a > ::f(x) it does not,
+// and where it could be either the answer is no.
+static bool ends_template_args(const Vec<Token>& toks, usize at) {
+    int open = 0;
+    for (usize k = at; k; --k) {
+        switch (toks[k].kind) {
+            case Tok::Gt: ++open; break;
+            case Tok::Shr: open += 2; break;
+            case Tok::Lt:
+                if (--open <= 0) return !open && toks[k - 1].kind == Tok::Ident;
+                break;
+            case Tok::Ident:
+            case Tok::ColonColon:
+            case Tok::KwConst: break;
+            default: return false;
+        }
+    }
+    return false;
+}
+
+// What a function of the headers can find in the rest of the file, when an ordinary compile reads its body at the end.
+void Parser::asks_ahead(const Func* f) {
+    ahead_user_ |= !f->runtime || (f->cls && names_user_type(f->cls)) || (f->inst_of && names_user_type(f->ty));
+    if (f->runtime || !f->lazy || !(f->inst_of || (f->cls && f->cls->is_struct() && (f->cls->sd->tmpl || in_class_instance(f->cls))))) return;
+    // An instance calls functions by name: those of the nearest namespace that has any.
+    int d = 0;
+    const u32 from = f->cls && f->cls->is_struct() ? f->cls->sd->ns : f->ns;
+    for (usize k = f->lazy->pos; toks_[k].kind != Tok::Eof; ++k) {
+        if (toks_[k].kind == Tok::LBrace) ++d;
+        else if (toks_[k].kind == Tok::RBrace && --d <= 0) break;
+        else if (!d && toks_[k].kind == Tok::Semi) break;
+        if (toks_[k].kind != Tok::Ident || (toks_[k + 1].kind != Tok::LParen && toks_[k + 1].kind != Tok::Lt)) continue;
+        usize first = k;
+        while (toks_[first - 1].kind == Tok::ColonColon && toks_[first - 2].kind == Tok::Ident) first -= 2;
+        const bool global = toks_[first - 1].kind == Tok::ColonColon;
+        if (first == k && !global) {
+            asks_from(toks_[k].sym, from);
+            continue;
+        }
+        if (global && ends_template_args(toks_, first - 2)) continue;
+        // n::f(x): in that namespace. A class has all of its functions already.
+        const Entry* in = nullptr;
+        for (u32 n = global ? 0 : from; first < k && !in; n = nss_[n].parent) {
+            in = lookup_in(n, toks_[first].sym);
+            if (!n) break;
+        }
+        for (usize q = first + 2; q < k && in && in->kind == EntryKind::Namespace; q += 2) in = lookup_in(u32(in->value), toks_[q].sym);
+        if (first == k) asks_in(toks_[k].sym, 0);
+        else if (in && in->kind == EntryKind::Namespace) asks_in(toks_[k].sym, u32(in->value));
+    }
 }
 
 void Parser::read_queued() {
     while (!lazy_queue_.empty()) {
         Func* f = lazy_queue_.back();
         lazy_queue_.pop_back();
+        if (reading_ahead_ && cxx() && !f->body) asks_ahead(f);
         if (!f->body) parse_lazy(f);
     }
+}
+
+// A name that no other file can have: a local variable's, or one that is reserved for the compiler and its library.
+static bool made_up(StringView n) {
+    if (n.starts_with("__") || n.contains("::__") || n.ends_with(".dispatch")) return true;
+    if (n.ends_with(".guard")) n.remove_suffix(6);
+    const usize digits = n.find_last_not_of("0123456789");
+    return digits != StringView::npos && digits + 1 < n.size() && n[digits] == '.';
 }
 
 // How much there is so far that runs when the program starts or ends.
@@ -1795,13 +1859,47 @@ usize Parser::start_up_work() const {
     return n;
 }
 
+// How much there is that goes by the order of the files, for a link.
+usize Parser::ordered_work() const {
+    return start_up_work() + static_objs_.size() + prog_.section_vars.size() + (tls_lazy_ ? tls_lazy_->body->list().size() : 0);
+}
+
+// The file that a paused link has moved to the end, when both it and a file it was moved past do something at the start
+// or the end of the program.
+void Parser::check_order() const {
+    const HeaderPause& hp = *header_pause;
+    if (!hp.moved || unit_work_.size() + 1 != hp.units) return;
+    const usize before = hp.place ? unit_work_[hp.place - 1] : 0;
+    if (unit_work_.back() != before && ordered_work() != unit_work_.back()) give_up();
+}
+
+// In a file that a paused link has moved to the end, a definition that another file has too, and the first one counts.
+// `first` is where the other one is.
+void Parser::first_one_counts(usize first) const {
+    const HeaderPause* hp = header_pause;
+    if (hp && hp->moved && tu_count_ + 1 == hp->units && (first == SIZE_MAX || tu_first_difference(first, pos_) != SIZE_MAX))
+        give_up();
+}
+
 // Read what the end of the file needs anyway. Then a copy of the process compiles the main file as it is now, and tells
 // which functions of the headers and the library it used: the next version of the file needs most of them again.
 void Parser::read_ahead() {
     HeaderPause& hp = *header_pause;
     lib_prefix_ = false;
-    read_queued();
     if (!hp.rehearse) return;
+    ahead_ = reading_ahead_ = hp.reading = true;
+    Override std_too(using_std_, using_std_ || hp.rest_uses_std);
+    read_queued();
+    if (hp.exact_uses) {
+        for (const Func* f : prog_.funcs) {
+            if (f->body) bodies_before_.insert(f);
+            if (f->referenced) referenced_before_.insert(f);
+        }
+        for (const Var* g : prog_.globals)
+            if (g) vars_before_.insert(g);
+        globals_before_ = prog_.globals.size();
+        record_uses_ = note_users_ = true;
+    }
     for (int round = 0; round < 3; ++round) {
         unread_.clear(), undeclared_.clear();
         for (Func* f : prog_.funcs)
@@ -1811,14 +1909,63 @@ void Parser::read_ahead() {
         Vec<u64> used = hp.rehearse(hp);
         if (hp.report_to >= 0) return;
         const usize work = start_up_work();
+        const bool recording = exchange(record_uses_, false);
         for (u64 u : used)
             if (u & 1) need_decl(u32(u >> 1));
-            else if (Func* f = reinterpret_cast<Func*>(usize(u)); !f->body && !f->queued) use(f);
+            else if (Func* f = reinterpret_cast<Func*>(usize(u)); !f->body && !f->queued) {
+                if (f->lazy) asked_.insert(f);
+                use(f);
+            }
+        record_uses_ = recording;
         read_queued();
         // The next version of the file may not use all of this, and then it must not run.
         if (start_up_work() != work) give_up();
         if (used.empty()) break;
     }
+}
+
+// At the end of a compile that continues a paused one, for an object: what only an older version of the file used. This
+// version has none of it, so the object must not name it.
+void Parser::find_stale() {
+    record_uses_ = false;
+    UnorderedSet<const Func*> recorded, alive, referenced, unevaluated;
+    UnorderedMap<const Func*, Vec<const Use*>> uses;
+    Vec<const Func*> work;
+    auto live = [&](const Func* f) {
+        if (alive.insert(f).second) work.push_back(f);
+    };
+    auto used = [&](const Use& u) {
+        if (u.kind != Use::Run) referenced.insert(u.f);
+        if (u.kind != Use::Unevaluated) live(u.f);
+        else unevaluated.insert(u.f);
+    };
+    for (const Use& u : uses_) {
+        recorded.insert(u.f);
+        if (u.by && bodies_ahead_.contains(u.by)) uses[u.by].push_back(&u);
+        else used(u);
+    }
+    // What was needed before anything was on record. And the functions that ftlc makes itself, which have no use on record.
+    for (const Func* f : referenced_before_) live(f);
+    for (const Func* f : bodies_ahead_)
+        if (!recorded.contains(f) && !asked_.contains(f)) live(f);
+    while (!work.empty())
+        if (auto it = uses.find(take_back(work)); it != uses.end())
+            for (const Use* u : it->second) used(*u);
+    bool bodies = false;
+    for (const Func* f : prog_.funcs) {
+        const bool body = bodies_ahead_.contains(f) && !alive.contains(f);
+        // Whether an ordinary compile reads such a body depends on more than is on record.
+        if (body && unevaluated.contains(f)) give_up();
+        const bool reference = f->referenced && !referenced_before_.contains(f) && !referenced.contains(f);
+        if (body || reference) prog_.stale[f] = u8(body ? Program::stale_body : 0) | u8(reference ? Program::stale_reference : 0);
+        bodies |= body;
+    }
+    // A body that is not needed any more may have opened a gate: what that let in cannot be told apart.
+    if (bodies && released_) give_up();
+    // Nothing says which version a variable came with.
+    for (auto [g, library] : vars_ahead_)
+        if (StringView n = interner().name(g->name); !made_up(n) && (library ? !n.contains("::") && (bodies || !g->referenced) : bodies))
+            give_up();
 }
 
 void Parser::report_used() {
@@ -1837,8 +1984,16 @@ bool Parser::take_rest() {
     HeaderPause& hp = *header_pause;
     if (pos_ != rest_at_ || !hp.usable || std_renamed_) give_up();
     read_ahead();
+    reading_ahead_ = false;
     if (hp.report_to < 0) hp.wait(hp);
     resumed = true;
+    if (record_uses_) {
+        for (const Func* f : prog_.funcs)
+            if (f->body && !bodies_before_.contains(f)) bodies_ahead_.insert(f);
+        // The library's variables have their places from the start.
+        for (usize k = 0; k < prog_.globals.size(); ++k)
+            if (const Var* g = prog_.globals[k]; g && !vars_before_.contains(g)) vars_ahead_.push_back({g, k < globals_before_});
+    }
     hp.show(hp.show_arg, hp.rest);
     Vec<Token> rest;
     lex_rest(hp, lx_, rest);
@@ -1852,18 +2007,39 @@ bool Parser::take_rest() {
         lx_.attrs[k].at += u32(rest_at_);
     }
     for (usize k = hosts; k < lx_.host_attrs.size(); ++k) lx_.host_attrs[k].at += u32(rest_at_);
-    bool throws = headers_throw_;
+    bool throws = headers_throw_, uses_std = false;
     if (cxx())
-        for (const Token& t : rest) {
+        for (usize k = 0; k < rest.size(); ++k) {
+            const Token& t = rest[k];
+            const Tok after = k + 1 < rest.size() ? rest[k + 1].kind : Tok::Eof, after2 = k + 2 < rest.size() ? rest[k + 2].kind : Tok::Eof;
+            uses_std |= t.kind == Tok::KwUsing && after == Tok::KwNamespace && after2 == Tok::Ident && rest[k + 2].sym == S_std;
+            // What was read ahead has used the templates as they were. Specializations, and instantiations by name:
+            const Tok last = k ? rest[k - 1].kind : Tok::Eof;
+            if (ahead_ && t.kind == Tok::KwTemplate && last != Tok::Dot && last != Tok::Arrow && last != Tok::ColonColon
+                && (after != Tok::Lt || after2 == Tok::Gt))
+                give_up();
+            if (ahead_ && (t.kind == Tok::KwStruct || t.kind == Tok::KwClass || (t.kind == Tok::Ident && t.sym == S_union)) && k
+                && rest[k - 1].kind == Tok::Gt && after == Tok::Ident && after2 == Tok::Lt)
+                give_up();
             if (t.kind != Tok::Ident) continue;
+            // The first `new` looks through the whole file for these.
+            if ((ahead_ || alloc_scan_done_) && t.sym == S_operator && after == Tok::Ident
+                && (rest[k + 1].sym == S_new || rest[k + 1].sym == S_delete))
+                give_up();
             throws |= t.sym == S_throw || t.sym == S_try || exc_library_word(t.sym);
             if (t.sym == sym_co_await_ || t.sym == sym_co_yield_ || t.sym == sym_co_return_
                 || t.sym - S_contract_assert <= S_pre - S_contract_assert)
                 give_up();
         }
-    if (throws != has_exc_) give_up();
+    if (throws != has_exc_ || (ahead_ && cxx() && uses_std != hp.rest_uses_std)) give_up();
     std::copy(rest.begin(), rest.end(), toks_.begin() + rest_at_);
     prog_end_ = rest_at_ + rest.size();
+    if (!cxx()) c_names(rest_at_, prog_end_);
+    if (tu_unit_defs_built_) {
+        find_unit_defs(rest_at_);
+        for (const TagAnswer& a : tag_answers_)
+            if ((a.pos == SIZE_MAX ? unit_defines_tag(a.name) : tu_unit_defines_same(a.name, a.pos)) != a.yes) give_up();
+    }
     return peek().kind != Tok::Eof;
 }
 

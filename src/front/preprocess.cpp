@@ -2752,6 +2752,7 @@ struct Preprocessor {
             error(loc, "#error {}", directive_text());
             skip_line();
         } else if (program_files && (d == "include" || d == "include_next")) {
+            if (header_pause && header_pause->in_rest) [[unlikely]] give_up();
             Vec<Token> raw;
             while (!at_line_end()) raw.push_back(in[i++]);
             Vec<Token> ex = expand_tokens(raw);
@@ -3772,6 +3773,7 @@ struct Preprocessor {
         next_rank(0);
     }
     usize unit_at = 0;
+    bool pause_at_end = false, paused = false;
     u32 cur_target = ~0u;
     bool saving_target = false;
     void begin_unit() {
@@ -3800,8 +3802,14 @@ struct Preprocessor {
         next_rank(in[0].line);
     }
     bool next_unit() {
-        if (!program_files || program_files->units.empty()) return false;
+        if (!program_files || program_files->units.empty() || paused) return false;
         if (!open_ifs.empty()) end_of_input_in_group(open_ifs.back());
+        if (pause_at_end && unit_at + 1 == program_files->units.size()) [[unlikely]] {
+            // The rest of this file is still to come, and needs its macros.
+            if (share) note_unit_reads();
+            paused = true;
+            return false;
+        }
         restore(unit_saved);
         next_counter = 0, pushed_macros.clear(), user_macros.clear(), poisoned.clear();
         if (share) note_unit_reads();

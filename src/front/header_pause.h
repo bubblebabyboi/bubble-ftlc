@@ -7,7 +7,7 @@
 // The paused compile reads the main file with its rest skipped:
 //
 //     #include "big.h"
-//     #if 0
+//     #if 1-1
 //     __ftl_rest_begin
 //     (the rest of the file as it was)
 //     __ftl_rest_pad
@@ -15,13 +15,20 @@
 //     __ftl_rest_end
 //     #endif
 //
-// So whatever the compiler decides from the words of the whole file, it decides as for the whole file. The rest given
+// So whatever the compiler decides from the words of the whole file, it decides as for the whole file. The #if is one
+// that only the preprocessor works out: before that, the files that the rest includes are found and read like all others,
+// and another rest has to include the same ones. The rest given
 // later takes the line numbers, the strings and the places in the token stream that it has in a compile without a pause.
 // Whatever could make a difference ends in give_up(): the caller then compiles in the ordinary way.
 //
 // Before it waits, the compiler reads the bodies of the functions that the headers use, which it otherwise does at the
 // end of the file, and of those that the main file uses as it is now. So the functions and the data of the program can
 // come in another order than in an ordinary compile.
+//
+// At the end of the file such a body could have found more: another overload, a specialization, the destructor of a class
+// that the headers only declare. The parser notes what it looks up while it reads ahead, and gives up when the rest
+// declares any of that. The caller can then pause after the headers without reading anything ahead: that takes longer, and
+// needs none of these rules.
 
 #pragma once
 
@@ -33,8 +40,11 @@ struct HeaderPause {
     // Waits until there is a rest to compile. It returns in a new process, once for each rest.
     void (*wait)(HeaderPause&) = nullptr;
     // Starts a copy of the process that compiles the rest the file has now, and returns what it reports. In the copy,
-    // it returns with `report_to` set.
+    // it returns with `report_to` set. Without this function nothing is read ahead.
     Vec<u64> (*rehearse)(HeaderPause&) = nullptr;
+    // Whether bodies are read ahead at the moment, and whether the rest of the file seems to have `using namespace std`:
+    // that counts for them too.
+    bool reading = false, rest_uses_std = false;
     int report_to = -1;
     void (*report)(HeaderPause&, const Vec<u64>&) = nullptr;
     // Whether the library parts chosen from the words of the whole file are the same with this rest. This takes a while:
@@ -50,12 +60,24 @@ struct HeaderPause {
 
     // What lex() leaves.
     u32 line = 0, last_line = 0;
-    usize tokens_before = 0;
+    usize tokens_before = 0, tokens_after = 0;
     struct Slots {
         usize at = 0, n = 0;
     } raw_strings, macro_strings, final_strings;
     bool rest_throws = false;
     bool usable = false;
+    // The files that the #includes of the main file name, and whether lex_rest() is at work, which looks them up here.
+    Vec<Pair<String, i32>> files;
+    bool in_rest = false;
+    static String name_of_file(StringView name, bool angle, bool next) {
+        return String(next ? "+" : "") + (angle ? '<' : '"') + String(name);
+    }
+    // The compile writes an object, which lists what the file uses: nothing in it may come from an older version.
+    bool exact_uses = false;
+    // A link of several files: the one that changes comes last, and `place` is where it stood. Whatever goes by the order
+    // of the files gives up when it is not the last one anyway.
+    usize units = 0, place = 0;
+    bool moved = false;
     Shared<void> state;
 };
 inline HeaderPause* header_pause = nullptr;

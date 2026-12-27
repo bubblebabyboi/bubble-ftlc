@@ -16,6 +16,7 @@ struct Entry {
     Kind kind;
     String path;
     String value;
+    bool again = false;  // read more than once
 };
 
 inline String stat_sig(const char* path, bool settled) {
@@ -52,7 +53,9 @@ inline void add(Kind k, StringView path, String value) {
     key += path;
     auto [it, fresh] = r->index.try_emplace(std::move(key), r->entries.size());
     if (fresh) r->entries.push_back({k, String(path), std::move(value)});
-    else if (r->entries[it->second].value != value && !r->uncacheable)
+    else r->entries[it->second].again = true;
+    if (fresh) return;
+    if (r->entries[it->second].value != value && !r->uncacheable)
         r->uncacheable = "an input changed while it was read";
 }
 

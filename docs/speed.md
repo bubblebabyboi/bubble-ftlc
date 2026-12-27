@@ -48,7 +48,10 @@ macOS examines a new executable file for malware the first time it starts. That 
 | hello.c | `-O0` | 112 ms | **24 ms** |
 
 Running json again without a change went from 127 to 8 ms when one run followed right after the other, and from 182 to
-26 ms with 0.6 s between them.
+26 ms with 0.6 s between them. That is because json needs an option (`-I`): with options, `ftlc run` writes the program's
+file again each time, so macOS examined it each time. Without options a second run was already fast.
+
+This works only in the build with Clang, not in an ftlc that ftlc built.
 
 ### Built with Clang and a profile
 
@@ -76,7 +79,7 @@ reused after an edit. [Internals](internals.md#the-runtime-memo) explains how it
 The first touch of a page of memory takes more than a microsecond on macOS, and a small compile did that about 1,500
 times on its main thread. A helper thread now does it first, and another reads in the parts of the compiler's own file
 that every compile needs. Single compiles take about 3% less time and about 4% more processor time. When eight
-compiles run at once there is no difference.
+compiles run at once there is no difference. This works only in the build with Clang.
 
 ### Runtime code looked up on several threads
 

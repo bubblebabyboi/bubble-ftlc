@@ -512,7 +512,7 @@ class Parser {
             for (usize i = user_start_; i < toks_.size(); ++i)
                 if (toks_[i].kind == Tok::Ident && toks_[i].sym == sym_tu_end_) unit_starts_.push_back(i + 1);
         }
-        if (!cxx || unit_langs_) c_names();
+        if (!cxx || unit_langs_) c_names(user_start_, prog_end_);
         for (i32& o : hook_off_) o = -1;
         auto_ret_ = arena().make<Type>();
         auto_ret_->kind = TypeKind::Void;
@@ -770,6 +770,16 @@ class Parser {
     void add_used_lib_cands(u32 f, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
     bool using_overloads(const Entry* e, Func* head, Vec<Expr*>& args, Vec<Func*>& cands);
     void add_template_cands(TemplateDef* first, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
+    bool names_user_type(Type* t, int depth = 0) const;
+    void ask_name(u32 sym, const Vec<Expr*>& args);
+    void asks_in(u32 sym, u32 ns);
+    void asks_from(u32 sym, u32 ns);
+    void directive_ahead(u32 in, u32 target);
+    void asks_ahead(const Func* f);
+    // The rest of the file adds to a template of the headers, which may have been used without that while reading ahead.
+    void adds_to(const TemplateDef* t) const {
+        if (resumed && ahead_ && t->pos < rest_at_ && !in_runtime()) [[unlikely]] give_up();
+    }
     void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands);
     struct AdlSet {
         Vec<Type*> tys;
@@ -858,7 +868,7 @@ class Parser {
     void add_hidden_params(Vec<Var*>& params, Type* self_cls, Type* ret);
     static bool same_signature(Type* a, Type* b) { return same_signature_from(a, 0, b, 0); }
     static bool same_signature_from(Type* a, usize ai, Type* b, usize bi);
-    void set_defaults(Func* f, Vec<Var*>& params);
+    void set_defaults(Func* f, Vec<Var*>& params, bool again = false);
     ParamCv param_cv(Type* fty, const Vec<Var*>& params);
     Expr* default_arg(Func* f, u32 pos, SrcLoc use);
     UnorderedMap<u32, Vec<Var*>> dflt_params_;
@@ -1880,7 +1890,7 @@ class Parser {
     ConvCtx conv_ctx_;
     [[noreturn]] void conversion_error(const Expr* e, const Type* to);
     String frame_desc(const Func* f, String* with);
-    bool w_unreach_ = false, w_perf_ = false, w_sign_ = false, w_unused_fn_ = false;
+    bool w_unreach_ = false, w_perf_ = false, w_sign_ = false, w_unused_fn_ = false, note_users_ = false;
     bool w_tlim_ = false, w_intdiv_ = false, w_reorder_ = false, w_uninit_ = false, w_thread_ = false;
     bool w_costly_stmt_ = false, w_pmove_ = false, w_rconv_ = false;
     void suggest_identifier(StringView name);
@@ -1948,6 +1958,7 @@ class Parser {
     void check_assign_in_condition();
     __attribute__((noinline)) void check_unreachable_after(usize at);
     __attribute__((noinline)) void note_user_of(Func* f);
+    void find_stale();
     void check_template_names();
     Vec<Pair<usize, Type*>> tmpl_at_;
     usize prog_end_ = 0;
@@ -2833,7 +2844,7 @@ class Parser {
     const Vec<u8>* tu_foreign_lines_ = parse_setup.foreign_lines;
     const Vec<u8>* unit_langs_ = parse_setup.unit_langs;
     Vec<usize> unit_starts_;
-    void c_names();
+    void c_names(usize from, usize to_end);
     usize user_end_ = 0;
     bool lib_cxx_ = false, units_started_ = false;
     usize c_lib_begin_ = 0, c_lib_end_ = 0;
@@ -3020,6 +3031,7 @@ class Parser {
             for (const TemplateDef* o : t->guides)
                 if (o->pos < tu_start_ && tu_first_difference(o->pos, g->pos, true) == SIZE_MAX) return;
         t->guides.push_back(g);
+        adds_to(t);
         if (tu_main_lines_) unit_edit(UnitEdit::Guide, 0, t, reinterpret_cast<u64>(g), toks_[g->pos].loc());
     }
     Type* tu_same_class(u32 key, u32 name, SrcLoc loc);
@@ -3027,6 +3039,18 @@ class Parser {
     void odr_differs(usize prev, usize k, u32 name, SrcLoc loc);
     bool class_redefined(Type* st, SrcLoc loc);
     void skip_class_body();
+    // What a paused compile was told about the classes of its last file, whose rest may define others.
+    struct TagAnswer {
+        u32 name;
+        usize pos;
+        bool yes;
+    };
+    Vec<TagAnswer> tag_answers_;
+    Vec<usize> unit_work_;
+    usize ordered_work() const;
+    void check_order() const;
+    void first_one_counts(usize first) const;
+    void find_unit_defs(usize from);
     bool unit_defines_tag(u32 name);
     bool tu_unit_defines_same(u32 name, usize pos);
     struct TuEnum {
@@ -3846,7 +3870,7 @@ class Parser {
     Func* trailing_fn_ = nullptr;
     u64 lookup_gen_ = 0;
     Vec<u8> op_sym_;
-    void note_overload_decl(u32 sym);
+    void note_overload_decl(u32 sym, bool parameter = false);
     void note_lookup_change();
     struct NoUserOp {
         u32 sym, ns, floor, flags, vis;
@@ -3980,6 +4004,21 @@ class Parser {
     usize start_up_work() const;
     Vec<Func*> unread_;
     Vec<u32> undeclared_;
+    // For HeaderPause::exact_uses: who uses what since the parser began to read ahead, and what there was before.
+    bool record_uses_ = false, reading_ahead_ = false, ahead_ = false, released_ = false;
+    // The functions that a body read ahead has looked for by the type of an argument or as part of a template, with the
+    // namespaces it looked in, and whether any body was more than the library's own.
+    UnorderedMap<u32, Vec<u32>> asked_names_;
+    bool ahead_user_ = false;
+    struct Use {
+        Func *by, *f;
+        enum Kind : u8 { Call, Run, Unevaluated } kind;  // Run: by the compiler. Unevaluated: as in sizeof(f()).
+    };
+    Vec<Use> uses_;
+    UnorderedSet<const Func*> bodies_before_, referenced_before_, bodies_ahead_, asked_;
+    UnorderedSet<const Var*> vars_before_;
+    Vec<Pair<const Var*, bool>> vars_ahead_;  // and whether it is one of the library's
+    usize globals_before_ = 0;
     void need_decl(u32 sym) const {
         if (sym < decl_pending_.size() && decl_pending_[sym]) const_cast<Parser*>(this)->declare_pending(sym);
     }

@@ -69,7 +69,7 @@ A person who edits leaves more time between two builds, and a Mac that has reste
 | nlohmann/json | `-O0` | `ftlc run` | 245 ms | **52.2 ms** | 4.7 |
 | hello.c | `-O0` | `ftlc run` | 169 ms | **26.5 ms** | 6.4 |
 
-The script that made the edits is not in this repository.
+The script that made these edits is not in this repository. The one for the table of builds after an edit is: see below.
 
 ## How the full compiles were measured
 
@@ -148,6 +148,9 @@ every core busy. Everything takes longer and the numbers are noisy, but the pict
    ftlc run -O2 benchmarks/bench.cpp <directory> 10 ftlc=/path/to/ftlc bubble=/path/to/other/ftlc \
        clang=/usr/bin/clang,/usr/bin/clang++ only=lua only=zlib
    ```
+
+   With `edit=300` it times builds after an edit instead: it adds a function to one file of each project, waits 300
+   milliseconds and builds again. It works in the directory of the codebases and puts the files back at the end.
 
 Without `only=` it does all nine. Close other programs first: on a busy machine the difference between FTLC and
 bubble-ftlc is hard to see. For quick checks while you change the compiler, see [Testing a change](testing.md).

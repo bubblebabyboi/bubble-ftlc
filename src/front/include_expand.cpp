@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "driver/include_report.cpp"
+#include "front/header_pause.h"
 #include "front/libimage.h"
 #include "support/parallel.h"
 #include "support/scan.h"
@@ -140,6 +141,7 @@ struct IncludeFiles {
     Vec<String> dirs;
     usize quote_dirs = 0;
     UnorderedMap<String, String> exists_cache{};
+    UnorderedMap<String, bool> links_cache;
     UnorderedMap<String, String> canon_cache{};
     String resolve_include(StringView name, bool angle, const String& dir, int from = -1, int* at = nullptr) {
         String n(name);
@@ -161,8 +163,15 @@ struct IncludeFiles {
         return it->second;
     }
     bool exists(const String& p) { return !id_of(p).empty(); }
+    // A hard link: only the file system knows that both names are one file, and it may be another file next time.
+    bool several_names(const String& p) {
+        auto [it, fresh] = links_cache.try_emplace(p);
+        struct stat st;
+        if (fresh && (it->second = stat(p.c_str(), &st) == 0 && st.st_nlink > 1)) Ftl::Track::uncacheable("a file with several names");
+        return it->second;
+    }
     String identity(const String& p) {
-        if (Ftl::Track::on()) return canonical(p);
+        if (Ftl::Track::on() && !several_names(p)) return canonical(p);
         const String& id = id_of(p);
         return id.empty() ? p : id;
     }
@@ -913,6 +922,9 @@ struct IncludePlan : Ftl::ProgramFiles {
                 int dir_at = -1;
                 String found;
                 i32 target = target_of(f, name, angle, next, c != StringView::npos, &dir_at, &found);
+                // The rest of a paused file is not there for a file that includes it.
+                if (Ftl::header_pause && !found.empty() && files->identity(found) == files->identity(paths[head_lines.size() - 1])) [[unlikely]]
+                    Ftl::give_up();
                 if (!found.empty() && !ids.contains(key(found, search_of[f])) && canon_ids.contains(files->identity(found))) {
                     if (share) other_reads.push_back({line, id_file[canon_ids.find(files->identity(found))->second]});
                     continue;
@@ -931,6 +943,8 @@ struct IncludePlan : Ftl::ProgramFiles {
                     target = i32(file);
                 }
                 includes.push_back({line, target});
+                if (Ftl::header_pause && f + 1 == head_lines.size()) [[unlikely]]
+                    Ftl::header_pause->files.push_back({Ftl::HeaderPause::name_of_file(name, angle, next), target});
             }
             line += u32(Ftl::count_byte(counted, e, '\n'));
         }
