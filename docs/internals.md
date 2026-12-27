@@ -69,7 +69,8 @@ helper makes the next copy. `src/front/header_pause.h` describes the part inside
 On a Mac the helper also watches the file (`Watch`, with `kqueue`). When it is saved, the waiting process gets the new
 text at once and compiles it, but stops in `before_output()`, before it writes anything. If a command then asks for
 exactly this text, it gets the go-ahead. If the file is saved again or the command brings another text, that process is
-stopped, and the next copy starts over.
+stopped, and the next copy starts over. If a header changed, the helper starts another one that reads the new header,
+and ends.
 
 What keeps it correct:
 

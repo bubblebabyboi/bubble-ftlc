@@ -3659,6 +3659,7 @@ int main_on_large_stack(int argc, char** argv) {
     if (helper) {
         // The color is part of the cache's key.
         diag_set_color(*helper_color == '1' ? ColorMode::Always : ColorMode::Never);
+        if (*helper_color) KeepHeaders::unasked = std::atoi(helper_color + 1);
         unsetenv(KeepHeaders::helper_variable);
     }
     bool keyed = false, keep = false;

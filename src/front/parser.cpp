@@ -1706,7 +1706,7 @@ void Parser::unit_header_statics() {
             if (auto it = copies.find(r.target); it != copies.end()) r.target = it->second;
 }
 
-void Parser::c_names() {
+void Parser::c_names(usize from, usize to_end) {
     auto included = [&](const char* h) { return contains(lx_.includes, h); };
     bool c17 = c_before_c23, stdbool = included("stdbool.h");
     bool complex_kw = included("complex.h") || included("tgmath.h");
@@ -1718,7 +1718,7 @@ void Parser::c_names() {
         name[u8(k)] = 1;
     name[u8(Tok::KwNullptr)] = name[u8(Tok::KwConstexpr)] = c17;
     for (Tok k : {Tok::KwBool, Tok::KwTrue, Tok::KwFalse}) name[u8(k)] = c17 && !stdbool;
-    for (usize i = user_start_; i < prog_end_; ++i) {
+    for (usize i = from; i < to_end; ++i) {
         Token& t = toks_[i];
         if (t.kind == Tok::Ident) {
             u32 to = t.sym == sym_complex && complex_kw ? sym_complex_kw : t.sym == sym_tls && tls_kw ? sym_tls_kw : 0;
@@ -1937,6 +1937,7 @@ bool Parser::take_rest() {
     if (throws != has_exc_) give_up();
     std::copy(rest.begin(), rest.end(), toks_.begin() + rest_at_);
     prog_end_ = rest_at_ + rest.size();
+    if (!cxx()) c_names(rest_at_, prog_end_);
     return peek().kind != Tok::Eof;
 }
 

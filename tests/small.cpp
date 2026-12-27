@@ -162,6 +162,7 @@ static int edits(const std::string& ftlc) {
         Args options;
         bool object = false;
         const Changes* changes = nullptr;
+        bool header = false;  // the changes are to a header
     };
     std::vector<Job> jobs;
     for (const char* o : {"-O0", "-O3"}) {
@@ -174,6 +175,23 @@ static int edits(const std::string& ftlc) {
     jobs.push_back({"json -c", "tests/programs/json/app.cpp", {"-O0", "-c", "-I", fs::absolute("tests/programs/json").string()}, true});
     jobs.push_back({"tinyxml2 -c", "tests/programs/tinyxml2/tinyxml2.cpp", {"-O3", "-c", "-I", fs::absolute("tests/programs/tinyxml2").string()}, true});
     jobs.push_back({"lua -c", "tests/programs/lua/lapi.c", {"-O3", "-c", "-I", fs::absolute("tests/programs/lua").string()}, true});
+    // Names that are keywords in C++ or in a later C, and words that are directives elsewhere.
+    static const Changes in_words = {
+        {"names", "int class = 3, new = 4;\nint main(void) { int template = 5, namespace = 6; return printf(\"%d\\n\", class + new + template + namespace) < 0; }\n"},
+        {"bool", "typedef int bool;\nenum { false, true };\nint main(void) { bool nullptr = true + 7; return printf(\"%d %d\\n\", nullptr, (int)sizeof(bool)) < 0; }\n"},
+        {"complex", "int main(void) { double complex z = 1.5; thread_local static int using = 2; return printf(\"%g %d\\n\", creal(z), using) < 0; }\n"},
+        {"comments", "/* include the pragma\n * include */\nint main(void) { return printf(\"include %d\\n\", 4) < 0; } // pragma\n"},
+        {"a late header", "int main(void) { return printf(\"%d\\n\", 5) < 0; }\n#include <limits.h>\nint most = INT_MAX;\n"},
+        {"names again", "int main(void) { int typename = 5, constexpr = 6; return printf(\"%d\\n\", typename + constexpr) < 0; }\n"},
+    };
+    const fs::path words = fs::absolute(work / "words");
+    fs::create_directories(words);
+    std::ofstream(words / "words.c") << "#include <stdio.h>\n#include <complex.h>\n#include <threads.h>\n";
+    std::ofstream(words / "names.c") << "#include <stdio.h>\n";
+    for (const char* std : {"-std=c17", "-std=c23"}) {
+        jobs.push_back({"words.c", (words / "words.c").string(), {"-O0", std}, false, &in_words});
+        jobs.push_back({"names.c", (words / "names.c").string(), {"-O0", std}, false, &in_words});
+    }
     // Each version uses other functions of a header, which need functions of other files. An object may only name what its
     // own version uses: a link takes files out of a library by these names.
     const fs::path parts = fs::absolute(work / "parts");
@@ -212,6 +230,17 @@ static int edits(const std::string& ftlc) {
         jobs.push_back({"parts.c -c", (parts / "parts.c").string(), {o, "-c", "-I", parts.string()}, true, &in_c});
         jobs.push_back({"parts.cpp -c", (parts / "parts.cpp").string(), {o, "-c", "-I", parts.string()}, true, &in_cpp});
     }
+    std::ofstream(parts / "own.cpp") << "#include <string>\n#include <vector>\n#include \"own.h\"\nint main() { std::vector<std::string> v(3, name()); return printf(\"%s\\n\", v[2].c_str()) < 0; }\n";
+    static const Changes in_header = {
+        {"the first", "inline std::string name() { return \"first\"; }\n"},
+        {"another text", "inline std::string name() { return \"second\"; }\n"},
+        {"a mistake", "inline std::string name() { return missing; }\n"},
+        {"without the mistake", "inline std::string name() { return \"third\"; }\n"},
+        {"a template", "template <class T> T twice(T x) { return x + x; }\ninline std::string name() { return twice(std::string(\"four\")); }\n"},
+        {"one more header", "#include <algorithm>\ninline std::string name() { std::string s = \"fifth\"; std::ranges::sort(s); return s; }\n"},
+        {"the first again", "inline std::string name() { return \"first\"; }\n"},
+    };
+    for (const char* o : {"-O0", "-O3"}) jobs.push_back({"own.h", (parts / "own.cpp").string(), {o}, false, &in_header, true});
     static const Changes common = {
         {"as it was", ""},
         {"a function", "\nint added(int a) { return a * 3 + 1; }\n"},
@@ -227,7 +256,7 @@ static int edits(const std::string& ftlc) {
     };
     constexpr std::string_view note = "ftlc: kept headers: ";
     std::atomic<size_t> next = 0;
-    int wrong = 0, used = 0, total = 0, others_used = 0, others = 0, on_save = 0;
+    int wrong = 0, used = 0, total = 0, others_used = 0, others = 0, on_save = 0, after_header = 0, header_changes = 0;
     std::mutex mu;
     auto worker = [&] {
         for (size_t k; (k = next++) < jobs.size();) {
@@ -237,21 +266,27 @@ static int edits(const std::string& ftlc) {
             fs::remove_all(dir), fs::create_directories(dir);
             std::string file = (dir / fs::path(j.file).filename()).string(), original = contents(j.file);
             std::string cache = "FTLC_CACHE_DIR=" + (work / "edits" / std::to_string(k) / "c").string();
+            // Half of the jobs without compiling at the time of saving.
+            const char* saving = (k + k / 8) % 2 && !j.header ? "FTLC_COMPILE_ON_SAVE=0" : "FTLC_COMPILE_ON_SAVE=1";
+            if (j.header) std::ofstream(file) << original;
             for (size_t n = 0; n < changes.size(); ++n) {
-                std::ofstream(file) << original << changes[n].second;
+                if (j.header) std::ofstream(dir / "own.h") << changes[n].second;
+                else std::ofstream(file) << original << changes[n].second;
+                // Time for another helper, which reads the new header.
+                if (j.header && n % 2 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(700));
                 std::string out = (dir / "program").string(), said[2], printed[2];
                 Result r[2];
                 // The compile without a helper gives the other one time to begin when the file is saved. Every second change
                 // is asked for at once.
                 for (int with : {int(n % 2), int(1 - n % 2)}) {
                     fs::remove(out);
-                    Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc};
+                    Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", saving, "FTLC_NOCACHE=1", ftlc};
                     append(a, j.options), append(a, {file, "-o", out});
                     r[with] = run(a, "", "", (dir / "said").string());
                     said[with] = contents(dir / "said");
                     // A new program takes long to start on a Mac: run two of them.
                     if (j.object) printed[with] = r[with].ok() ? facts(contents(out)) : "";
-                    else if (r[with].ok() && (n == 1 || n + 1 == changes.size())) {
+                    else if (r[with].ok() && (n == 1 || n + 1 == changes.size() || j.header)) {
                         Result p = run({out}, "", (dir / "printed").string());
                         printed[with] = std::to_string(p.status) + contents(dir / "printed");
                     }
@@ -270,7 +305,8 @@ static int edits(const std::string& ftlc) {
                     std::lock_guard lock(mu);
                     wrong += !good, on_save += saved;
                     // Versions that use other functions can need an ordinary compile now and then.
-                    if (!j.changes) total += n > 0, used += n > 0 && by_helper;
+                    if (j.header) header_changes += n > 0, after_header += n > 0 && by_helper;
+                    else if (!j.changes) total += n > 0, used += n > 0 && by_helper;
                     else others += n > 0, others_used += n > 0 && by_helper;
                     if (!good)
                         std::println("FAIL {} {} with {}: status {} and {}\n--- without\n{}--- with\n{}", j.name, j.options[0],
@@ -291,6 +327,7 @@ static int edits(const std::string& ftlc) {
     }
     std::println("{} changed programs, {} compiled from kept headers, {} of them since they were saved, {} wrong", total + others,
                  used + others_used, on_save, wrong);
+    std::println("{} changes to a header, {} of them read before the compile", header_changes, after_header);
     return wrong || used * 10 < total * 8 || others_used * 2 < others;
 }
 

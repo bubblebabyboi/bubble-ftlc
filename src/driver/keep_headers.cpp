@@ -6,7 +6,7 @@
 // goes on from there: src/front/header_pause.h.
 //
 // On a Mac the helper also watches the file, and starts to compile it when it is saved. The new process then waits before
-// it writes anything, until a command asks for just this text.
+// it writes anything, until a command asks for just this text. When a header changes, another helper takes its place.
 //
 // The helper is only a shortcut. If anything is not as it was, the compile is done in the ordinary way, and a new helper
 // is started after it.
@@ -34,6 +34,9 @@ using namespace Ftl;
 constexpr int idle_seconds = 600, look_seconds = 15, max_helpers = 4;
 // So many saved versions in a row that nobody asked for, and the helper waits for the next command.
 constexpr int max_unasked = 8;
+// After a change to a header, a command that comes at once is not slowed down by a new helper.
+constexpr int quiet_ms = 50;
+constexpr usize max_watched = 64;
 // Without --keep-headers: a compile this short is not worth a helper.
 constexpr double least_ms = 10;
 constexpr usize max_memory = usize{512} << 20;
@@ -44,6 +47,7 @@ String socket_path;
 enum class Mode { Off, Auto, On };
 Mode mode = Mode::Off;
 bool trace = false, leave_one = false;
+int unasked = 0;
 const auto started = std::chrono::steady_clock::now();
 const char* input = nullptr;
 
@@ -68,6 +72,21 @@ void give_up() {
 
 namespace KeepHeaders {
 bool ident(char c) { return is_ident_char(c); }
+
+// Whether the text has a directive with this name, or something that could be one.
+bool has_directive(StringView s, StringView name) {
+    for (usize at = 0; (at = s.find(name, at)) != StringView::npos; at += name.size()) {
+        if (at && ident(s[at - 1])) return true;
+        usize k = at;
+        while (k && (s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
+        if (!k || s[k - 1] == '#' || s[k - 1] == ':' || s[k - 1] == '/' || s[k - 1] == '=' || s[k - 1] == '\\') return true;
+        if (s[k - 1] == '\n' || s[k - 1] == '\r') {
+            while (k && (s[k - 1] == '\n' || s[k - 1] == '\r')) --k;
+            if (k && s[k - 1] == '\\') return true;
+        }
+    }
+    return false;
+}
 
 // The length of the part of a main file that ends with its last #include, or 0 when more than directives, comments and
 // blank lines come before that, or when the rest has something that this file leaves to an ordinary compile.
@@ -117,8 +136,9 @@ usize header_part(StringView s) {
     // Nothing to edit but the #includes: a file that puts a whole program together.
     if (!end || at >= n) return 0;
     StringView rest = s.substr(end);
-    for (StringView w : {"include", "__import", "__load", "__collect", "co_await", "co_yield", "co_return", "contract_assert",
-                         "pragma", "_Pragma", "#embed", "# embed", "__ftl_rest_", "__COUNTER__"})
+    if (has_directive(rest, "include") || has_directive(rest, "pragma")) return 0;
+    for (StringView w : {"__import", "__load", "__collect", "co_await", "co_yield", "co_return", "contract_assert",
+                         "_Pragma", "#embed", "# embed", "__ftl_rest_", "__COUNTER__"})
         if (rest.find(w) != StringView::npos) return 0;
     return end;
 }
@@ -265,6 +285,8 @@ Vec<u64> rehearse(HeaderPause& hp) {
 }
 void report(HeaderPause& hp, const Vec<u64>& used) { write_all(hp.report_to, used.data(), used.size() * sizeof(u64)); }
 
+void start_helper();
+
 [[noreturn]] void leave() {
     struct stat st;
     if (lstat(socket_path.c_str(), &st) == 0 && st.st_ino == helper->socket_id) unlink(socket_path.c_str());
@@ -340,33 +362,48 @@ void stop(Worker& w) {
 struct Watch {
     int queue = -1;
 #if defined(__APPLE__) && !defined(__FTLC__)
-    int file = -1;
+    // The main file, and then the headers.
+    Vec<const char*> names;
+    Vec<int> files;
 
     void look(int fd) {
         struct kevent e;
         EV_SET(&e, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME, 0, nullptr);
         kevent(queue, &e, 1, nullptr, 0, nullptr);
     }
-    void look_at_file() {
-        if (file >= 0) close(file);
-        if ((file = open(input, O_EVTONLY | O_CLOEXEC)) >= 0) look(file);
+    void look_at(usize k) {
+        if (files[k] >= 0) close(files[k]);
+        if ((files[k] = open(names[k], O_EVTONLY | O_CLOEXEC)) >= 0) look(files[k]);
     }
-    void begin() {
+    void begin(const Track::Recorder& r) {
         if (const char* v = std::getenv("FTLC_COMPILE_ON_SAVE"); v && std::strcmp(v, "0") == 0) return;
         const String path = input;
         const usize slash = path.rfind('/');
         const int dir = open(slash == String::npos ? "." : path.substr(0, slash + 1).c_str(), O_EVTONLY | O_CLOEXEC);
         if (dir < 0 || (queue = kqueue()) < 0) return;
-        look(dir), look_at_file();
+        look(dir);
+        names.push_back(input);
+        for (const Track::Entry& e : r.entries)
+            if (e.kind == Track::Read && e.path != input && names.size() < max_watched) names.push_back(e.path.c_str());
+        files.resize(names.size(), -1);
+        for (usize k = 0; k < names.size(); ++k) look_at(k);
     }
     void take() {
         struct kevent e[8];
         const timespec now{};
-        while (kevent(queue, nullptr, 0, e, 8, &now) == 8) {}
-        look_at_file();
+        for (int n = 8; n == 8;) {
+            n = kevent(queue, nullptr, 0, e, 8, &now);
+            for (int i = 0; i < n; ++i)
+                for (usize k = 1; k < files.size(); ++k)
+                    if (e[i].ident == uintptr_t(files[k])) {
+                        look_at(k);
+                        break;
+                    }
+        }
+        look_at(0);
     }
 #else
-    void begin() {}
+    void begin(const Track::Recorder&) {}
     void take() {}
 #endif
 };
@@ -418,8 +455,7 @@ void wait(HeaderPause&) {
     // `next` waits for a text; `ahead` compiles `saved`, which nobody has asked for yet.
     Worker next, ahead;
     String saved;
-    bool saved_same = false;
-    int unasked = 0;
+    bool saved_same = false, changed = false;
     Vec<pid_t> gone;
     using Clock = std::chrono::steady_clock;
     auto last = Clock::now();
@@ -436,24 +472,38 @@ void wait(HeaderPause&) {
         forget_said();
     };
     // False in a new process.
-    auto compile_saved = [&] {
+    auto compile_saved = [&](bool first) {
         String text;
-        if (unasked >= max_unasked || !read_regular_file(input, text) || text == (ahead.pid ? saved : h.text)) return true;
+        if (unasked >= max_unasked || !read_regular_file(input, text) || (!first && text == (ahead.pid ? saved : h.text)))
+            return true;
         forget_saved();
-        if (text.size() > max_text || text == h.text || !fits(text)) return true;
+        if (text.size() > max_text || (!first && text == h.text) || !fits(text)) return true;
         if (!send(next, text)) leave();
         ahead = next, next = {}, saved = std::move(text), ++unasked;
         saved_same = same_choice(saved);
         return make_worker(next, ahead);
     };
+    auto other_headers = [&] {
+        String text;
+        return !inputs_hold(rec) || (read_regular_file(input, text) && header_part(text) && !fits(text));
+    };
     if (!make_worker(next, ahead)) return;
     Watch watch;
-    watch.begin();
-    if (watch.queue >= 0 && !compile_saved()) return;
+    watch.begin(rec);
+    // A helper that follows another one has a text that nobody has compiled yet.
+    if (watch.queue >= 0 && !compile_saved(unasked > 0)) return;
     for (;;) {
         pollfd p[2] = {{h.listener, POLLIN, 0}, {watch.queue, POLLIN, 0}};
-        int ready = poll(p, watch.queue >= 0 ? 2 : 1, look_seconds * 1000);
+        int ready = poll(p, watch.queue >= 0 ? 2 : 1, changed ? quiet_ms : look_seconds * 1000);
         if (ready < 0 && errno != EINTR) leave();
+        if (!ready && changed) {
+            changed = false;
+            if (!other_headers()) continue;
+            stop(next);
+            ++unasked;
+            start_helper();
+            leave();
+        }
         if (ready <= 0 || !p[0].revents) {
             // Another helper may have taken the place of this one.
             if (Clock::now() - last >= std::chrono::seconds(idle_seconds) || lstat(socket_path.c_str(), &st) != 0
@@ -463,11 +513,13 @@ void wait(HeaderPause&) {
             }
             if (ready > 0 && p[1].revents) {
                 watch.take();
-                if (!compile_saved()) return;
+                changed = unasked < max_unasked && other_headers();
+                if (changed) forget_saved();
+                else if (!compile_saved(false)) return;
             }
             continue;
         }
-        last = Clock::now(), unasked = 0;
+        last = Clock::now(), unasked = 0, changed = false;
         // make_room() goes by the time of the last use.
         utimensat(AT_FDCWD, socket_path.c_str(), nullptr, 0);
         int c = accept(h.listener, nullptr, nullptr);
@@ -661,7 +713,11 @@ void leave_helper() {
         return;
     if (lstat(refusal().c_str(), &st) == 0 && i64(time(nullptr)) - i64(st.st_mtime) < idle_seconds) return;
     make_room();
-    String mark = String(helper_variable) + (diag_color() ? "=1" : "=0");
+    start_helper();
+}
+
+void start_helper() {
+    String mark = String(helper_variable) + (diag_color() ? "=1" : "=0") + std::to_string(unasked);
     Vec<char*> env;
     for (char** e = environ; *e; ++e) env.push_back(*e);
     env.push_back(mark.data()), env.push_back(nullptr);

@@ -512,7 +512,7 @@ class Parser {
             for (usize i = user_start_; i < toks_.size(); ++i)
                 if (toks_[i].kind == Tok::Ident && toks_[i].sym == sym_tu_end_) unit_starts_.push_back(i + 1);
         }
-        if (!cxx || unit_langs_) c_names();
+        if (!cxx || unit_langs_) c_names(user_start_, prog_end_);
         for (i32& o : hook_off_) o = -1;
         auto_ret_ = arena().make<Type>();
         auto_ret_->kind = TypeKind::Void;
@@ -2834,7 +2834,7 @@ class Parser {
     const Vec<u8>* tu_foreign_lines_ = parse_setup.foreign_lines;
     const Vec<u8>* unit_langs_ = parse_setup.unit_langs;
     Vec<usize> unit_starts_;
-    void c_names();
+    void c_names(usize from, usize to_end);
     usize user_end_ = 0;
     bool lib_cxx_ = false, units_started_ = false;
     usize c_lib_begin_ = 0, c_lib_end_ = 0;

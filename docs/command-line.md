@@ -91,7 +91,7 @@ compiles one source file, to a program or with `-c`, and takes at least 10 ms.
 
 The helper also starts to compile when you save the file, so part of the work is done, or all of it, when your command
 comes. It writes nothing until then. After 8 versions in a row that no command asked for, it stops doing this until the next
-command. `FTLC_COMPILE_ON_SAVE=0` turns it off.
+command. It also reads your headers again when you change one. `FTLC_COMPILE_ON_SAVE=0` turns both off.
 
 A helper ends after 10 minutes without a command, and there are at most 4. One takes 10 to 150 MB of memory,
 depending on the headers. A change to a header, to the options or to the
