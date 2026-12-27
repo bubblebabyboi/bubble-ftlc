@@ -1,0 +1,9 @@
+6765	3	-2	1024.0	1099511627776	2.5
+200	210	106	1	210,209,208,207,206,205,204,203
+EHT KCIUQ NWORB XOF	4
+   42|ab    |0003.142|ff|"a\
+b"	k	v	x
+P3
+2	4	6	end
+false	oops	2
+nil	ä€😀	3	integer	float	42

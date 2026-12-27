@@ -14,7 +14,7 @@ GCC and Clang compile each source file in its own process, up to ten at once, an
 FTLC and bubble-ftlc take all files in one command. No caches and no precompiled headers.
 The compilers took turns in random order. GCC cannot build FTLC on a Mac, and Clang 23 does not
 accept fmt 11.0.2, so those have no result. FTLC and bubble-ftlc wrote identical programs in all
-27 comparisons (these nine at -O0, -O3 and -Os). bench.py and bench.json in this directory are what was run.
+27 comparisons (these nine at -O0, -O3 and -Os). The runs were made with a script that bench.cpp in this directory replaces.
 
 MEDIAN TIME, from source to finished program (less is better)
 

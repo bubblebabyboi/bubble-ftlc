@@ -1,0 +1,57 @@
+# Testing a change
+
+The quick tests compile six small real programs. A full round of build, check and timing takes under a minute on a Mac,
+so you can run it after every edit. You need nothing but an `ftlc`: the test program is C++, and the code it compiles is
+in the repository.
+
+| Program | What it is | Version | License |
+|---|---|---|---|
+| `cjson` | cJSON and its test program, C | 1.7.18 | MIT |
+| `zlib` | zlib and `minigzip`, C | 1.3.1 | zlib |
+| `lua` | the Lua interpreter, C | 5.4.7 | MIT |
+| `tinyxml2` | a small program that uses TinyXML-2, C++ | 10.0.0 | zlib |
+| `json` | a small program that uses nlohmann/json, C++ templates | 3.11.3 | MIT |
+| `fmt` | a small program that uses {fmt}, C++ templates | 11.0.2 | MIT |
+
+They are in [`tests/programs`](../tests/programs), unchanged and with their licenses. The small programs that use the
+libraries (`app.cpp`) and the Lua script are ours.
+
+## The loop
+
+Build the compiler before your change once, then the one with it after every edit:
+
+```sh
+FTLC_ONLY=1 src/tools/macos_clang.sh build/before      # on master
+FTLC_ONLY=1 src/tools/macos_clang.sh build/after       # with your change
+
+before=build/before/stage2/ftlc after=build/after/stage2/ftlc
+ftlc run -O2 tests/small.cpp same $before $after
+ftlc run -O2 tests/small.cpp speed $before $after
+```
+
+`same` compiles the programs at `-O0`, `-O1`, `-O2`, `-O3` and `-Os`, and the programs in `src/tools/train` at `-O0` and
+`-O3`. It fails when
+
+- a program does not compile,
+- one of the six does not do its job when it runs (what they should print was made with Apple's Clang, not with ftlc),
+- a byte differs from what the first compiler wrote,
+- or the stored runtime code is not what the compiler would generate.
+
+`speed` runs both compilers in turns and prints a table. It fails when the second one is clearly slower: when the whole
+95% range is above 1.03. A number at the end sets how many rounds it does (15). Compare compilers that were built the
+same way.
+
+The small programs cannot show everything. Large functions, and groups of thousands of functions that call each other,
+only turn up in programs like SQLite. Before a pull request that changes how work is split over threads, also compare
+the output on the programs in [Benchmarks](benchmarks.md).
+
+## Pull requests
+
+Changes reach `master` through a pull request. The [`tests`](../.github/workflows/tests.yml) workflow builds the
+compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two. Merge when it
+passes. It runs once more on `master` after the merge.
+
+A change that is meant to alter the output, such as an update from upstream, needs the label `changes-output`. The
+programs then still have to compile and work, but the bytes may differ.
+
+Tools for this repository are written in C or C++ and need nothing installed.

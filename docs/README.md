@@ -18,5 +18,6 @@ compile time on Apple silicon Macs. The compiler's command is still called `ftlc
 - [What makes it faster](speed.md): each change, what it gained, and what did not help.
 - [Benchmarks](benchmarks.md): GCC, Clang, FTLC and bubble-ftlc on real code, and how to repeat them.
 - [Building](build.md): every way to build the compiler.
+- [Testing a change](testing.md): the quick tests, and what a pull request has to pass.
 - [Internals](internals.md): how a compile runs, and where the code for each step is.
 - [Changes](changes.md)

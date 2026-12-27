@@ -27,6 +27,10 @@ program and for ftlc itself. The build fails if a byte differs.
 
 The result is for the processor it was built on (`-mcpu=native`). Build it on the Mac that will use it.
 
+For a quick build while you work on the code, set `FTLC_ONLY=1`. The script then stops after step 2, which takes about
+10 seconds and needs no LLVM. The result, `build/mac/stage2/ftlc`, writes the same programs as the final one; it is just
+slower. See [Testing a change](testing.md).
+
 ## With ftlc only
 
 Without LLVM you can still build a working compiler for the Mac, just not as fast a one:

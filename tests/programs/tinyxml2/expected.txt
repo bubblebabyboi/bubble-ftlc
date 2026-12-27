@@ -1,0 +1,46 @@
+<?xml version="1.0"?>
+<!-- stock -->
+<shop open="true">
+    <item id="1" price="2.5">Tea &amp; milk</item>
+    <item id="2" price="10"><![CDATA[a < b]]></item>
+    <item id="3" price="0.75">odd &lt;one&gt;</item>
+    <item id="4" price="1">even</item>
+    <item id="5" price="1.25">odd &lt;one&gt;</item>
+    <item id="6" price="1.5">even</item>
+    <item id="7" price="1.75">odd &lt;one&gt;</item>
+    <item id="8" price="2">even</item>
+    <item id="9" price="2.25">odd &lt;one&gt;</item>
+    <item id="10" price="2.5">even</item>
+    <item id="11" price="2.75">odd &lt;one&gt;</item>
+    <item id="12" price="3">even</item>
+    <item id="13" price="3.25">odd &lt;one&gt;</item>
+    <item id="14" price="3.5">even</item>
+    <item id="15" price="3.75">odd &lt;one&gt;</item>
+    <item id="16" price="4">even</item>
+    <item id="17" price="4.25">odd &lt;one&gt;</item>
+    <item id="18" price="4.5">even</item>
+    <item id="19" price="4.75">odd &lt;one&gt;</item>
+    <item id="20" price="5">even</item>
+    <item id="21" price="5.25">odd &lt;one&gt;</item>
+    <item id="22" price="5.5">even</item>
+    <item id="23" price="5.75">odd &lt;one&gt;</item>
+    <item id="24" price="6">even</item>
+    <item id="25" price="6.25">odd &lt;one&gt;</item>
+    <item id="26" price="6.5">even</item>
+    <item id="27" price="6.75">odd &lt;one&gt;</item>
+    <item id="28" price="7">even</item>
+    <item id="29" price="7.25">odd &lt;one&gt;</item>
+    <item id="30" price="7.5">even</item>
+    <item id="31" price="7.75">odd &lt;one&gt;</item>
+    <item id="32" price="8">even</item>
+    <item id="33" price="8.25">odd &lt;one&gt;</item>
+    <item id="34" price="8.5">even</item>
+    <item id="35" price="8.75">odd &lt;one&gt;</item>
+    <item id="36" price="9">even</item>
+    <item id="37" price="9.25">odd &lt;one&gt;</item>
+    <item id="38" price="9.5">even</item>
+    <item id="39" price="9.75">odd &lt;one&gt;</item>
+</shop>
+<?xml version="1.0"?><!-- stock --><shop open="true"><item id="1" price="2.5">Tea &amp; milk</item><item id="2" price="10"><![CDATA[a < b]]></item><item id="3" price="0.75">odd &lt;one&gt;</item><item id="4" price="1">even</item><item id="5" price="1.25">odd &lt;one&gt;</item><item id="6" price="1.5">even</item><item id="7" price="1.75">odd &lt;one&gt;</item><item id="8" price="2">even</item><item id="9" price="2.25">odd &lt;one&gt;</item><item id="10" price="2.5">even</item><item id="11" price="2.75">odd &lt;one&gt;</item><item id="12" price="3">even</item><item id="13" price="3.25">odd &lt;one&gt;</item><item id="14" price="3.5">even</item><item id="15" price="3.75">odd &lt;one&gt;</item><item id="16" price="4">even</item><item id="17" price="4.25">odd &lt;one&gt;</item><item id="18" price="4.5">even</item><item id="19" price="4.75">odd &lt;one&gt;</item><item id="20" price="5">even</item><item id="21" price="5.25">odd &lt;one&gt;</item><item id="22" price="5.5">even</item><item id="23" price="5.75">odd &lt;one&gt;</item><item id="24" price="6">even</item><item id="25" price="6.25">odd &lt;one&gt;</item><item id="26" price="6.5">even</item><item id="27" price="6.75">odd &lt;one&gt;</item><item id="28" price="7">even</item><item id="29" price="7.25">odd &lt;one&gt;</item><item id="30" price="7.5">even</item><item id="31" price="7.75">odd &lt;one&gt;</item><item id="32" price="8">even</item><item id="33" price="8.25">odd &lt;one&gt;</item><item id="34" price="8.5">even</item><item id="35" price="8.75">odd &lt;one&gt;</item><item id="36" price="9">even</item><item id="37" price="9.25">odd &lt;one&gt;</item><item id="38" price="9.5">even</item><item id="39" price="9.75">odd &lt;one&gt;</item></shop>
+shop open=true;item id=1 price=2.5;item id=2 price=10;item id=3 price=0.75;item id=4 price=1;item id=5 price=1.25;item id=6 price=1.5;item id=7 price=1.75;item id=8 price=2;item id=9 price=2.25;item id=10 price=2.5;item id=11 price=2.75;item id=12 price=3;item id=13 price=3.25;item id=14 price=3.5;item id=15 price=3.75;item id=16 price=4;item id=17 price=4.25;item id=18 price=4.5;item id=19 price=4.75;item id=20 price=5;item id=21 price=5.25;item id=22 price=5.5;item id=23 price=5.75;item id=24 price=6;item id=25 price=6.25;item id=26 price=6.5;item id=27 price=6.75;item id=28 price=7;item id=29 price=7.25;item id=30 price=7.5;item id=31 price=7.75;item id=32 price=8;item id=33 price=8.25;item id=34 price=8.5;item id=35 price=8.75;item id=36 price=9;item id=37 price=9.25;item id=38 price=9.5;item id=39 price=9.75;
+12.50 39 XML_ERROR_MISMATCHED_ELEMENT

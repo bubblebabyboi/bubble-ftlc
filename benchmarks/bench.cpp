@@ -1,0 +1,132 @@
+// Compile times of GCC, Clang and any number of ftlcs on real code: docs/benchmarks.md, "Run it yourself".
+//   ftlc run -O2 benchmarks/bench.cpp DIRECTORY ROUNDS ftlc=PATH [bubble=PATH ...] [gcc=PATH,PATH++] [clang=PATH,PATH++] [only=NAME ...]
+#include "../tests/tools.h"
+
+#include <atomic>
+#include <map>
+#include <thread>
+
+struct Project {
+    std::string name, dir;  // the files and -I are relative to dir
+    Args flags, files;      // "x/*.c" is every C file in x
+    Args leave_out;         // file names a pattern should not take, or compilers that cannot build it ("!gcc")
+};
+static const std::vector<Project> projects = {
+    {"nlohmann", ".", {"-Ijson-3.11.3/single_include"}, {"json_app.cpp"}, {}},
+    {"sqlite", "sqlite-amalgamation-3460100", {"-DSQLITE_THREADSAFE=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-I."}, {"sqlite3.c", "shell.c"}, {}},
+    {"zstd", "zstd-1.5.6", {"-DZSTD_DISABLE_ASM", "-Ilib", "-Ilib/common", "-Iexamples"},
+     {"lib/common/*.c", "lib/compress/*.c", "lib/decompress/*.c", "examples/simple_compression.c"}, {}},
+    {"lua", "lua-5.4.7", {"-Isrc"}, {"src/*.c"}, {"luac.c"}},
+    {"zlib", "zlib-1.3.1", {"-DHAVE_UNISTD_H", "-I."}, {"*.c", "test/minigzip.c"}, {}},
+    {"cjson", "cJSON-1.7.18", {"-I."}, {"cJSON.c", "test.c"}, {}},
+    {"fmt", ".", {"-Ifmt-11.0.2/include"}, {"fmt_app.cpp", "fmt-11.0.2/src/format.cc"}, {"!clang"}},
+    {"tinyxml2", "tinyxml2-10.0.0", {"-I."}, {"tinyxml2.cpp", "xmltest.cpp"}, {}},
+    {"self", "bubble-ftlc", {"-DFTL_ARCH_A64", "-DFTL_OS_MACOS", "-Isrc", "-Ibuild/mac/gen"}, {"src/unity.cpp"}, {"!gcc"}},
+};
+
+struct Tool {
+    std::string name, c, cxx;  // an ftlc has no cxx: one command compiles C and C++ and links
+    bool ftlc() const { return cxx.empty(); }
+};
+
+static bool is_cxx(const std::string& f) { return f.ends_with(".cpp") || f.ends_with(".cc"); }
+static bool has(const Args& a, const std::string& x) { return std::find(a.begin(), a.end(), x) != a.end(); }
+
+static double build(const Tool& t, const Project& p, const fs::path& top, const Args& files, const std::string& option) {
+    fs::path dir = top / p.dir, out = top / "out";
+    Args flags{"-w", option};
+    for (const std::string& f : p.flags) flags.push_back(f.starts_with("-I") ? "-I" + (dir / f.substr(2)).string() : f);
+    std::string program = (out / (p.name + "-" + t.name)).string(), errors = program + ".errors";
+    auto must = [&](const Args& a) {
+        if (!run(a, "", "", errors).ok()) std::println(stderr, "{} {}:\n{}", t.name, p.name, contents(errors).substr(0, 800)), std::exit(1);
+    };
+    auto start = std::chrono::steady_clock::now();
+    if (t.ftlc()) {
+        Args a{t.c};
+        if (is_cxx(files[0])) a.push_back("-std=c++23");
+        append(a, flags), append(a, files), append(a, {"-o", program}), must(a);
+    } else {  // one process for each file, as make -j does, then a link
+        Args link{is_cxx(files[0]) ? t.cxx : t.c};
+        for (size_t k = 0; k < files.size(); ++k) link.push_back(program + std::to_string(k) + ".o");
+        std::atomic<size_t> next = 0;
+        {
+            std::vector<std::jthread> pool;
+            for (size_t n = std::min<size_t>(files.size(), std::thread::hardware_concurrency()); n--;)
+                pool.emplace_back([&] {
+                    for (size_t k; (k = next++) < files.size();) {
+                        Args a{is_cxx(files[k]) ? t.cxx : t.c};
+                        if (is_cxx(files[k])) a.push_back("-std=c++23");
+                        append(a, flags), append(a, {"-c", files[k], "-o", link[k + 1]});
+                        if (!run(a).ok()) std::println(stderr, "{} cannot compile {}", t.name, files[k]), std::_Exit(1);
+                    }
+                });
+        }
+        append(link, {"-o", program}), must(link);
+    }
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+int main(int argc, char** argv) {
+    if (argc < 4) return std::println(stderr, "usage: bench DIRECTORY ROUNDS NAME=COMPILER[,C++ COMPILER] ... [only=PROJECT ...]"), 2;
+    fs::path top = fs::absolute(argv[1]);
+    int rounds = std::max(1, std::atoi(argv[2]));
+    std::vector<Tool> tools;
+    Args only;
+    for (int k = 3; k < argc; ++k) {
+        std::string a = argv[k];
+        size_t eq = a.find('='), comma = a.find(',');
+        if (eq == a.npos) return std::println(stderr, "{}: NAME=COMPILER expected", a), 2;
+        if (a.starts_with("only=")) only.push_back(a.substr(5));
+        else tools.push_back({a.substr(0, eq), a.substr(eq + 1, comma - eq - 1), comma == a.npos ? "" : a.substr(comma + 1)});
+    }
+    clean_environment();
+    fs::create_directories(top / "out");
+    struct Case {
+        const Project* p;
+        std::string option;
+        Args files;
+        std::map<std::string, std::vector<double>> ms;
+    };
+    std::vector<Case> cases;
+    for (const Project& p : projects) {
+        if (!only.empty() && !has(only, p.name)) continue;
+        Args files;
+        for (const std::string& f : p.files) {
+            fs::path at = top / p.dir / f;
+            if (at.filename() != "*.c") {
+                files.push_back(at.string());
+                continue;
+            }
+            Args found;
+            for (const auto& e : fs::directory_iterator(at.parent_path()))
+                if (e.path().extension() == ".c" && !has(p.leave_out, e.path().filename().string())) found.push_back(e.path().string());
+            std::sort(found.begin(), found.end()), append(files, found);
+        }
+        for (const char* o : {"-O0", "-O3"}) cases.push_back({&p, o, files, {}});
+    }
+    std::mt19937 rng(11);
+    std::vector<Case*> order;
+    for (Case& c : cases) order.push_back(&c);
+    for (int r = -1; r < rounds; ++r) {  // before the first round, one build with each ftlc to warm up
+        std::shuffle(order.begin(), order.end(), rng);
+        for (Case* c : order) {
+            std::vector<const Tool*> turns;
+            for (const Tool& t : tools)
+                if (!has(c->p->leave_out, "!" + t.name) && (r >= 0 || t.ftlc())) turns.insert(turns.end(), r >= 0 && t.ftlc() ? 3 : 1, &t);
+            std::shuffle(turns.begin(), turns.end(), rng);
+            for (const Tool* t : turns)
+                if (double ms = build(*t, *c->p, top, c->files, c->option); r >= 0) c->ms[t->name].push_back(ms);
+        }
+        if (r >= 0) std::println(stderr, "round {} of {}", r + 1, rounds);
+    }
+    std::print("{:<16}", "median, ms");
+    for (const Tool& t : tools) std::print("{:>12}", t.name);
+    std::println("");
+    for (Case& c : cases) {
+        std::print("{:<16}", c.p->name + " " + c.option);
+        for (const Tool& t : tools)
+            if (auto& v = c.ms[t.name]; v.empty()) std::print("{:>12}", "-");
+            else std::print("{:>12.1f}", median(v));
+        std::println("");
+    }
+}
