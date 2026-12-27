@@ -214,7 +214,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
             if (o < 0 || e < 0) no_temp();
             lseek(in, 0, SEEK_SET);
             Res r;
-            r.status = spawn(av, in, o, e, timeout, exe.c_str());
+            r.status = spawn(av, in, o, e, timeout, RunImage::to_start(exe));
             r.out = read_whole_fd(o);
             r.err = read_whole_fd(e);
             close(o);
@@ -315,7 +315,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
             for (String& a : prog_args) av.push_back(a.data());
             av.push_back(nullptr);
             std::fflush(nullptr);
-            execv(exe.c_str(), av.data());
+            execv(RunImage::to_start(exe), av.data());
             fatal("cannot run '{}': {}", exe, std::strerror(errno));
         }
     }
@@ -328,7 +328,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
     if (s == 0) {
         Vec<String> av{script};
         for (const String& a : prog_args) av.push_back(a);
-        s = exit_status(spawn(av, -1, -1, -1, 0, exe.c_str()));
+        s = exit_status(spawn(av, -1, -1, -1, 0, RunImage::to_start(exe)));
     }
     unlink(exe.c_str());
     rmdir(dir.c_str());

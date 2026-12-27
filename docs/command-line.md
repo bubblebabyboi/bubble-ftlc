@@ -61,6 +61,19 @@ one, `-Werror` makes them errors. See [Errors, warnings and fixes](diagnostics.m
 
 Set `FTLC_NOCACHE=1` when you measure compile times, or you will be timing the cache.
 
+## ftlc run
+
+`ftlc run` compiles a program, keeps it in the cache directory, and starts it. When nothing changed, it does not compile
+again. The program gets the arguments, input, environment and exit status it would have on its own.
+
+**On a Mac it starts from memory.** macOS examines every new executable file for malware the first time it starts, which
+takes 100 ms or more, and a program you just compiled is always new. `ftlc run` loads the program into a process of its
+own instead, the way an interpreter would, so macOS does not examine the program's file. `FTLC_RUN_MEMORY=0` starts it
+from its file, with that check. Programs that link other libraries than the system's always start from their file. In
+Activity Monitor and in crash reports, a program started from memory can show as `ftlc`.
+
+This is only about `ftlc run` and `--diff-opt`. A program you compile with `-o` and start yourself is examined as usual.
+
 ## Kept headers
 
 After a compile, a helper process stays in memory with the headers of the file already read. When you change the file

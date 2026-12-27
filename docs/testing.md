@@ -48,6 +48,13 @@ ftlc run -O2 tests/small.cpp edits $after
 `edits` tests [kept headers](command-line.md#kept-headers). It changes programs in ten ways and compiles each version
 with a helper and without: messages and status must be the same, and the programs must print the same.
 
+```sh
+ftlc run -O2 tests/small.cpp runs $after
+```
+
+`runs` tests [`ftlc run`](command-line.md#ftlc-run). On a Mac it starts programs from memory; this runs each one that way
+and from its file, and compares output, messages and status. Some of the programs crash, abort or throw on purpose.
+
 The small programs cannot show everything. Large functions, and groups of thousands of functions that call each other,
 only turn up in programs like SQLite. Before a pull request that changes how work is split over threads, also compare
 the output on the programs in [Benchmarks](benchmarks.md).
@@ -55,8 +62,8 @@ the output on the programs in [Benchmarks](benchmarks.md).
 ## Pull requests
 
 Changes reach `master` through a pull request. The [`tests`](../.github/workflows/tests.yml) workflow builds the
-compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two, and `edits` on the new one. Merge when it
-passes. It runs once more on `master` after the merge.
+compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two, and `edits` and `runs` on the new one.
+Merge when it passes. It runs once more on `master` after the merge.
 
 A change that is meant to alter the output, such as an update from upstream, needs the label `changes-output`. The
 programs then still have to compile and work, but the bytes may differ.

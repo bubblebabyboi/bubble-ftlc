@@ -42,6 +42,16 @@ code is what the compiler would have generated, and it is used. If not, the func
 `FTLC_RTMEMO_VERIFY=1` generates the code anyway and stops if it differs from the stored code. Use it after changing
 the optimizer or the code generator.
 
+## Starting programs from memory
+
+For `ftlc run` on a Mac, `src/driver/run_image.cpp` does the work of the system's loader. ftlc replaces itself with a new
+ftlc that has the program's path in `FTLC_RUN_IMAGE`. That one maps the program's segments, adjusts its pointers, looks up
+its system functions, sets the memory protections and calls its start, before ftlc does anything else.
+
+It knows only what `src/os/macos/macho.cpp` writes. Anything else in the file, such as a second library, makes it start
+the file in the ordinary way. A change to what `macho.cpp` writes needs the same change here. `FTLC_RUN_MEMORY=trace`
+prints which way a program was started, and the `runs` test fails when one was not started from memory.
+
 ## Kept headers
 
 A helper (`src/driver/keep_headers.cpp`) compiles a file with everything after its last `#include` skipped, and stops
