@@ -1,9 +1,13 @@
 # What makes it faster
 
 Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs without giving up any optimization:
-**the programs it writes are identical, byte for byte, to upstream's.** Together the changes take about 12% off a
-compile; see [Benchmarks](benchmarks.md). Kept headers, below, are the one exception: they can change the order of
-functions and data.
+**the programs it writes are identical, byte for byte, to upstream's.** Kept headers, below, are the one exception: they
+can change the order of functions and data.
+
+Together the changes take about 13% off a full compile. After an edit, a program with large headers compiles 2 to 3
+times as fast as with upstream's compiler, and `ftlc run` is 5 to 7 times as fast. With longer pauses between the edits
+the gain can be smaller. [Benchmarks](benchmarks.md) has these numbers. The ones below are for one change at a time,
+measured when it was made.
 
 ## What we changed
 
@@ -13,7 +17,7 @@ Most of a small C++ compile is reading headers, and they rarely change. So a hel
 them, and the next compile of the file starts from there. [Kept headers](command-line.md#kept-headers) says when it is
 used, and [Internals](internals.md#kept-headers) how it works.
 
-Time to compile again after a small edit, on an Apple M4 (median of 15):
+Time to compile again after a small edit, on an Apple M4 (median of 15), with bubble-ftlc in both columns:
 
 | Program | Options | Ordinary | Headers kept |
 |---|---|---|---|
@@ -30,9 +34,10 @@ background.
 
 ### Programs started from memory
 
-macOS examines a new executable file the first time it starts. That took longer than the compile, so `ftlc run` now
-[starts the program from memory](command-line.md#ftlc-run). Time from the command to the end of the program after a
-small edit, on an Apple M4 (median of 12), with kept headers in both columns:
+macOS examines a new executable file for malware the first time it starts. That took longer than the compile, so
+`ftlc run` now [starts the program from memory](command-line.md#ftlc-run), and its file is not examined.
+`FTLC_RUN_MEMORY=0` turns that off. Time from the command to the end of the program after a small edit, on an Apple M4
+(median of 12), with kept headers in both columns:
 
 | Program | Options | From its file | From memory |
 |---|---|---|---|
@@ -42,7 +47,8 @@ small edit, on an Apple M4 (median of 12), with kept headers in both columns:
 | standard containers | `-O3` | 127 ms | **31 ms** |
 | hello.c | `-O0` | 112 ms | **24 ms** |
 
-Running json again without a change went from about 130 ms to 10 ms.
+Running json again without a change went from 127 to 8 ms when one run followed right after the other, and from 182 to
+26 ms with 0.6 s between them.
 
 ### Built with Clang and a profile
 

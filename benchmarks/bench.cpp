@@ -129,4 +129,26 @@ int main(int argc, char** argv) {
             else std::print("{:>12.1f}", median(v));
         std::println("");
     }
+    // Each compiler next to the first one: the average over the rows, and its 95% range.
+    for (size_t k = 1; k < tools.size(); ++k)
+        for (const std::string& o : {std::string("all"), std::string("-O0"), std::string("-O3")}) {
+            std::vector<std::vector<double>> logs;
+            for (Case& c : cases) {
+                const std::vector<double>&a = c.ms[tools[0].name], &b = c.ms[tools[k].name];
+                if (a.empty() || b.empty() || (o != "all" && o != c.option)) continue;
+                logs.emplace_back();
+                for (size_t n = 0; n < std::min(a.size(), b.size()); ++n) logs.back().push_back(std::log(b[n] / a[n]));
+            }
+            if (logs.empty()) continue;
+            Ratio r = ratio(logs, rng);
+            std::println("{} / {} {}: {:.3f} [{:.3f} - {:.3f}]", tools[k].name, tools[0].name, o, r.mid, r.low, r.high);
+        }
+    std::println("\nevery run, ms");
+    for (Case& c : cases)
+        for (const Tool& t : tools) {
+            if (c.ms[t.name].empty()) continue;
+            std::print("{:<16}{:<8}", c.p->name + " " + c.option, t.name);
+            for (double ms : c.ms[t.name]) std::print(" {:.1f}", ms);
+            std::println("");
+        }
 }

@@ -89,7 +89,7 @@ turns one source file into a program and takes at least 10 ms.
 | `--keep-headers=off`, `FTLC_KEEP_HEADERS=0` | never |
 | `FTLC_KEEP_HEADERS=trace` | also say after each compile whether a helper did it |
 
-A helper ends after 10 minutes without work, and there are at most 4. One takes 20 to 150 MB of memory,
+A helper ends after 10 minutes without work, and there are at most 4. One takes 10 to 150 MB of memory,
 depending on the headers. A change to a header, to the options or to the
 compiler is noticed, and the file is then compiled in the ordinary way.
 
