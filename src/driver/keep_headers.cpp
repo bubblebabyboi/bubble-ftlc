@@ -37,8 +37,8 @@ constexpr int max_unasked = 8;
 // After a change to a header, a command that comes at once is not slowed down by a new helper.
 constexpr int quiet_ms = 50;
 constexpr usize max_watched = 64;
-// Without --keep-headers: a compile this short is not worth a helper.
-constexpr double least_ms = 10;
+// Without --keep-headers: a compile this short is not worth a helper, unless somebody is editing the file.
+constexpr double least_ms = 10, least_edited_ms = 3;
 constexpr usize max_memory = usize{512} << 20;
 constexpr const char* helper_variable = "FTLC_HEADER_HELPER";
 constexpr usize max_text = usize{64} << 20;
@@ -47,6 +47,10 @@ String socket_path;
 enum class Mode { Off, Auto, On };
 Mode mode = Mode::Off;
 bool trace = false, leave_one = false;
+// Whether the file was written after the output that this compile replaces, as when somebody edits it. In a build of many
+// files, most are not: a helper for each of them would take the processor from the build.
+bool edited = false, one_of_many = false;
+String output;
 int unasked = 0;
 const auto started = std::chrono::steady_clock::now();
 // The file that changes from one compile to the next: the source, or for a program of several files the newest of them.
@@ -763,6 +767,8 @@ bool find_place(const Options& opt, const BuildCache::Config& cfg, const Hash128
     socket_path = dir + "/" + h.finish().hex().substr(0, 16);
     input = link ? newest(opt) : opt.input;
     if (!input) return false;
+    one_of_many = opt.compile_only;
+    output = opt.output_set ? opt.output : opt.compile_only ? source_stem(input) + ".o" : String("a.out");
     if (socket_path.size() + 9 >= sizeof(sockaddr_un{}.sun_path)) return false;
     struct stat st;
     if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;
@@ -795,6 +801,11 @@ int compiled() {
     String text, source;
     leave_one = read_regular_file(input, text) && source_in(text, source) && header_part(source);
     if (!leave_one) return -1;
+    struct stat in, out;
+    if (stat(input, &in) == 0 && stat(output.c_str(), &out) == 0) {
+        const timespec a = in.st_mtim, b = out.st_mtim;
+        edited = a.tv_sec != b.tv_sec ? a.tv_sec > b.tv_sec : a.tv_nsec > b.tv_nsec;
+    }
     at_failed_end = leave_helper;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0) return -1;
@@ -860,7 +871,9 @@ void leave_helper() {
     leave_one = false;
     struct stat st;
     if (mode == Mode::Auto
-        && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() < least_ms)
+        && ((one_of_many && !edited)
+            || std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count()
+                   < (edited ? least_edited_ms : least_ms)))
         return;
     if (lstat(refusal().c_str(), &st) == 0 && i64(time(nullptr)) - i64(st.st_mtime) < idle_seconds) return;
     make_room();

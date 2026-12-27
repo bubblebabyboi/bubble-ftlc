@@ -403,6 +403,30 @@ static int edits(const std::string& ftlc) {
         std::vector<std::jthread> pool;
         for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;) pool.emplace_back(worker);
     }
+#if defined(__APPLE__)
+    // With the default settings: a build of many files starts no helper, a compile of a file that somebody edits does.
+    {
+        const fs::path dir = fs::absolute(work / "edits" / "m");
+        fs::remove_all(dir), fs::create_directories(dir);
+        const std::string file = (dir / "app.cpp").string(), app = contents("tests/programs/json/app.cpp"), cache = fs::relative(dir / "c").string();
+        auto helpers = [&](const char* when, bool edit, size_t expected) {
+            if (edit) std::ofstream(file) << app << "\nint " << when[0] << ";\n";
+            const bool ok = run({"/usr/bin/env", "-u", "CI", "-u", "FTLC_NOCACHE", "-u", "SOURCE_DATE_EPOCH", "FTLC_CACHE_DIR=" + cache, ftlc, "-O0", "-w", "-c", file, "-o",
+                                 file + ".o", "-I", fs::absolute("tests/programs/json").string()}, "", "", (dir / "said").string()).ok();
+            size_t n = 0;
+            for (int wait = 0; wait < (expected ? 40 : 10) && n <= expected && (!expected || n < expected); ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50)), n = 0;
+                if (fs::exists(dir / "c" / "headers"))
+                    for (const auto& e : fs::directory_iterator(dir / "c" / "headers")) n += e.is_socket();
+            }
+            if (!ok || n != expected) ++wrong, std::println("FAIL helpers {}: {} instead of {}\n{}", when, n, expected, contents(dir / "said").substr(0, 300));
+        };
+        helpers("after the first compile", true, 0);
+        helpers("built again without a change", false, 0);
+        helpers("edited", true, 1);
+        fs::remove_all(dir / "c");
+    }
+#endif
     for (const auto& [name, n] : by_name) std::print("{} {}/{}, ", name, n.first, n.second);
     std::println("by a helper");
     std::println("{} changed programs, {} compiled from kept headers, {} of them since they were saved, {} wrong", total + others,
