@@ -810,7 +810,6 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     if (!out.tokens.empty() && out.tokens.back().kind == Tok::Eof) out.tokens.pop_back();
     usize base = out.tokens.size();
     out.tokens.reserve(base + in.size());
-    prefault(out.tokens.data() + base, in.size() * sizeof(Token));
     if (ProgramFiles* pf = lex_options.files; pf && !lazy_bodies) {
         auto* t = const_cast<Token*>(in.p);
         pf->tok_begin.assign(1, 0);

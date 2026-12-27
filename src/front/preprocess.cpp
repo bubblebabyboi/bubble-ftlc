@@ -3658,7 +3658,7 @@ struct Preprocessor {
                 Vec<Token> v;
                 if (twin != f && text.empty()) {
                     TokenSpan t = file_span(twin);
-                    u32 from = first_line_of(twin);
+                    u32 from = first_line_of(twin) + (twin < moved_by.size() ? moved_by[twin] : 0);
                     v.assign(t.p, t.p + t.n);
                     for (Token& x : v) x.line = x.line - from + line;
                 } else {
@@ -3678,6 +3678,8 @@ struct Preprocessor {
         usize n = program_files->tok_begin.size() - 1;
         return f < n ? program_files->first_line[f] : program_files->late_files[f - n].second;
     }
+    // How far the lines of a file's tokens were moved when it was first read, in place. Later reads copy them.
+    Vec<u32> moved_by;
     TokenSpan reading(u32 f) {
         TokenSpan s = file_span(f);
         if (program_files->units.empty()) return s;
@@ -3686,11 +3688,17 @@ struct Preprocessor {
         u32 end = f < n ? program_files->first_line[f + 1] : program_files->late_end[f - n];
         u32 base = program_files->next_line;
         program_files->next_line += end - first;
-        own.assign(s.p, s.p + s.n);
+        moved_by.resize(n, 0);
+        const bool in_place = f < n && !moved_by[f] && base != first && lx.plugins_used.empty();
+        const u32 by = base - first - (f < n ? moved_by[f] : 0);
+        if (in_place) moved_by[f] = by;
+        else own.assign(s.p, s.p + s.n);
+        Token* const to = in_place ? const_cast<Token*>(s.p) : own.data();
         static const u32 sym_support = interner().intern("__ftl_support");
         bool support = false;
-        for (Token& t : own) {
-            t.line += base - first;
+        for (Token* at_token = to; at_token != to + s.n; ++at_token) {
+            Token& t = *at_token;
+            t.line += by;
             if (t.kind == Tok::Ident && t.sym == sym_support) support = !support;
             if (t.kind == Tok::StrLit) {
                 String text = lx.strings[t.str];
@@ -3718,7 +3726,7 @@ struct Preprocessor {
         if (f == program_files->units[unit_at].root)
             std::fill(ml.begin() + base + (program_files->units[unit_at].main_line - first),
                       ml.end() - (share && !unit_langs ? 2 : 0), u8{1});
-        return TokenSpan(own);
+        return TokenSpan(to, s.n);
     }
     Vec<Pair<u32, SrcLoc>> copied_strings;
     void order_unit_strings(usize base, u32 strings_from) {
