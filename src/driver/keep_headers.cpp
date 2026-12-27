@@ -68,13 +68,25 @@ struct Helper : HeaderPause {
 };
 Helper* helper = nullptr;
 
-// Where a helper that cannot serve this command line says so.
+// Where a helper that cannot serve this command line says so. The file has a byte for each time in a row.
+usize refusals = 0;
+constexpr usize max_refusals = 3;
 String refusal() { return socket_path + (link ? "." + hash128(StringView(input)).hex().substr(0, 6) : String()) + ".no"; }
+usize recent_refusals(struct stat* st) {
+    return lstat(refusal().c_str(), st) == 0 && i64(time(nullptr)) - i64(st->st_mtime) < idle_seconds ? std::max<usize>(usize(st->st_size), 1) : 0;
+}
+bool later(const timespec& a, const timespec& b) { return a.tv_sec != b.tv_sec ? a.tv_sec > b.tv_sec : a.tv_nsec > b.tv_nsec; }
 }
 
 namespace Ftl {
 void give_up() {
-    if (KeepHeaders::helper && !resumed) close(open(KeepHeaders::refusal().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600));
+    if (KeepHeaders::helper && !resumed) {
+        // A copy of the helper that gives up and then the helper itself write the same.
+        int f = open(KeepHeaders::refusal().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        const String times(KeepHeaders::refusals + 1, '.');
+        static_cast<void>(!write(f, times.data(), times.size()));
+        close(f);
+    }
     _exit(97);
 }
 }
@@ -125,7 +137,16 @@ bool find_late_includes(StringView s, String& found) {
         if (l == Line::Unclear) return false;
         if (l == Line::Other) continue;
         const usize q = s.find_first_not_of(" \t", at + word.size());
-        if (q == StringView::npos || (s[q] != '"' && s[q] != '<')) return false;
+        if (q == StringView::npos) return false;
+        if (s[q] != '"' && s[q] != '<') {
+            // A macro names the file. The line has to stay as it is, and the preprocessor gives up when it gets there: such a
+            // line is mostly in an #if that is not taken.
+            const usize e = std::min(s.find('\n', q), s.size());
+            const StringView name = s.substr(q, e - q);
+            if (name.find('\\') != StringView::npos || name.find("/*") != StringView::npos) return false;
+            found += '?', found += name, found += '\n';
+            continue;
+        }
         const usize e = s.find(s[q] == '<' ? '>' : '"', q + 1);
         if (e == StringView::npos || s.find('\n', q) < e) return false;
         found += s.substr(q, e + 1 - q), found += '\n';
@@ -562,6 +583,7 @@ void wait(HeaderPause&) {
         give_up();
     }
     h.socket_id = st.st_ino;
+    unlink(refusal().c_str());
     // `next` waits for a text; `ahead` compiles `saved`, which nobody has asked for yet.
     Worker next, ahead;
     String saved;
@@ -791,6 +813,8 @@ void become_helper() {
     dup2(fd, 2), close(fd);
     signal(SIGPIPE, SIG_IGN);
     use_one_job();
+    struct stat st;
+    refusals = recent_refusals(&st);
     if (!Track::recorder) Track::recorder = &helper->own;
 }
 
@@ -802,10 +826,7 @@ int compiled() {
     leave_one = read_regular_file(input, text) && source_in(text, source) && header_part(source);
     if (!leave_one) return -1;
     struct stat in, out;
-    if (stat(input, &in) == 0 && stat(output.c_str(), &out) == 0) {
-        const timespec a = in.st_mtim, b = out.st_mtim;
-        edited = a.tv_sec != b.tv_sec ? a.tv_sec > b.tv_sec : a.tv_nsec > b.tv_nsec;
-    }
+    if (stat(input, &in) == 0 && stat(output.c_str(), &out) == 0) edited = later(in.st_mtim, out.st_mtim);
     at_failed_end = leave_helper;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0) return -1;
@@ -888,7 +909,11 @@ void leave_helper() {
             || std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count()
                    < (edited ? least_edited_ms : least_ms)))
         return;
-    if (lstat(refusal().c_str(), &st) == 0 && i64(time(nullptr)) - i64(st.st_mtime) < idle_seconds) return;
+    // The next version of a file may be one that a helper can serve. After some that were not, it is left alone for a while.
+    struct stat source;
+    if (const usize n = recent_refusals(&st);
+        n >= max_refusals || (n && (stat(input, &source) != 0 || !later(source.st_mtim, st.st_mtim))))
+        return;
     if (mode == Mode::Auto && !edited && one_after_another()) return;
     make_room();
     start_helper();

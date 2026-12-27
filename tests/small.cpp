@@ -219,7 +219,8 @@ static int edits(const std::string& ftlc) {
         "static inline int late(int x) { return deep(x) * BY + (INT_MAX > 0); }\nstatic inline int late_line(void) { return __LINE__; }\n#endif\n";
     std::ofstream(parts / "deep.h") << "#pragma once\nstatic inline int deep(int x) { return x + 1; }\n";
     for (const char* f : {"late.c", "late.cpp"}) std::ofstream(parts / f) << "#include <stdio.h>\n";
-    const std::string table = "int t[] = {\n#include \"table.h\"\n};\n", late = "#include \"late.h\"\n#ifdef _WIN32\n#include <windows.h>\n#endif\n",
+    std::ofstream(parts / "extra.h") << "static int extra(void) { return 44; }\n";
+    const std::string table = "int t[] = {\n#include \"table.h\"\n};\n", late = "#include \"late.h\"\n#ifdef _WIN32\n#include <windows.h>\n#endif\n#ifdef EXTRA\n#include EXTRA\n#endif\n",
                       cases = "int pick(int x) {\n  switch (x) {\n#include \"cases.h\"\n  }\n  return BY + x;\n}\n#include <string.h>\n",
                       show = "int main(void) { return printf(\"%d %d %d %d %d %d %d %d\\n\", t[2], late(4), late_line(), caught(), pick(1), pick(2), (int)strlen(\"abc\"), __LINE__) < 0; }\n";
     const Changes in_late = {
@@ -230,6 +231,7 @@ static int edits(const std::string& ftlc) {
         {"an unknown name in them", "#define BY missing\n" + table + late + cases + show},
         {"a warning after them", "#define BY 9\n" + table + late + cases + "int f(void) { int x; int y = 2; return x; }\n" + show},
         {"one in a comment", "#define BY 11\n" + table + "/*\n" + late + "*/\n" + cases + "int main(void) { return printf(\"%d %d\\n\", t[2], pick(3)) < 0; }\n"},
+        {"one that a macro names", "#define BY 13\n#define EXTRA \"extra.h\"\n" + table + late + cases + "int more(void) { return extra(); }\n" + show},
         {"one that is missing", "#define BY 12\n#define _WIN32 1\n" + table + late + cases + show},
         {"none left out", "#define BY 13\n" + table + late + cases + show},
         {"another order", "#define BY 14\n" + late + table + cases + show},

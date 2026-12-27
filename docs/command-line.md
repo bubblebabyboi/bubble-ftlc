@@ -114,7 +114,7 @@ when the same source must always give the same file. It is off when `CI`, `SOURC
 **These are always compiled in the ordinary way:**
 
 - a file with a coroutine or a contract, or with one of these after its first code: an `#embed`, an `#include` of a
-  macro, or a `#pragma` other than `GCC diagnostic`, `GCC visibility`, `GCC unroll`, `pack` and `warning`
+  macro (unless it is in an `#if` that is not taken), or a `#pragma` other than `GCC diagnostic`, `GCC visibility`, `GCC unroll`, `pack` and `warning`
 - a file that consists of `#include` lines only
 - several files with C and C++ mixed, with `-g`, `-l` or an archive, or with `.c` and `.o` files mixed
 - several files where the order matters and the changed one is not the last: code that runs before `main`, thread-local

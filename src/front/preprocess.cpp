@@ -2752,6 +2752,7 @@ struct Preprocessor {
             error(loc, "#error {}", directive_text());
             skip_line();
         } else if (program_files && (d == "include" || d == "include_next")) {
+            if (header_pause && header_pause->in_rest) [[unlikely]] give_up();
             Vec<Token> raw;
             while (!at_line_end()) raw.push_back(in[i++]);
             Vec<Token> ex = expand_tokens(raw);
