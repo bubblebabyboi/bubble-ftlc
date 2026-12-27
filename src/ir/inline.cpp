@@ -1967,9 +1967,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     Vec<u64> param_mem(n + 1, 0);
     Vec<u8> loopy(n + 1, 0);
     Vec<u8> float_leaf(n + 1, 0);
-    auto compute_float_leaf = [&](Function* f) {
+    auto find_float_leaf = [&](const Function* f) -> u8 {
         usize k = id(f);
-        if (size_of[k] > float_leaf_loop_limit) return;
+        if (size_of[k] > float_leaf_loop_limit) return float_leaf[k];
         u32 fops = 0;
         bool calls = false;
         for (const Inst* i : insts_of(*f)) {
@@ -1981,7 +1981,24 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             fops += fl ? 4 : 0;
             fops += i->op == Op::FAdd || i->op == Op::FSub || i->op == Op::FMul || i->op == Op::FDiv;
         }
-        float_leaf[k] = !calls && fops >= 4 && !has_cycle(*f);
+        return !calls && fops >= 4 && !has_cycle(*f);
+    };
+    auto compute_float_leaf = [&](const Function* f) { float_leaf[id(f)] = find_float_leaf(f); };
+    // One after another, as each reads what is known of the others. Of many, usually none changes: then the order does not matter.
+    auto compute_float_leaves = [&](const Vec<Function*>& scc, TaskQueue& helpers) {
+        constexpr usize many = 128, run = 64;
+        if (scc.size() >= many && helpers.threaded()) {
+            Atomic<bool> changes = false;
+            Vec<DeferredTask*> tasks;
+            for (usize from = 0; from < scc.size(); from += run)
+                tasks.push_back(helpers.defer([&, from] {
+                    for (usize k = from; k < min(from + run, scc.size()); ++k)
+                        if (find_float_leaf(scc[k]) != float_leaf[id(scc[k])]) changes.store(true, std::memory_order_relaxed);
+                }));
+            for (DeferredTask* t : tasks) helpers.wait(t);
+            if (!changes) return;
+        }
+        for (Function* f : scc) compute_float_leaf(f);
     };
     UnorderedSet<const Inst*> late_calls;
     Mutex late_mu;
@@ -2020,12 +2037,20 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         }
     };
     Vec<Vec<u32>> callee_ids(n);
+    // Members of call cycles that call themselves, before anything is inlined.
+    Vec<u8> in_cycle(n + 1, 0), calls_own(n + 1, 0);
+    for (auto& scc : sccs)
+        for (Function* f : scc) in_cycle[id(f)] = scc.size() > 1;
+    auto calls_itself = [](const Function* g) {
+        return any_inst(*g, [g](const Inst* i) { return i->op == Op::Call && i->callee == g; });
+    };
     Function* strlen_fn = nullptr;
     if (!vector_only)
         for (Function* f : all)
             if (is_strlen(f)) finish_function(strlen_fn = f, false);
     for_each_function(m, all, [&](Function& f, usize k) {
         if ((!vector_only || intrinsic[k] || forced(&f)) && &f != strlen_fn) finish_function(&f, false);
+        if (!vector_only && in_cycle[k]) calls_own[k] = calls_itself(&f);
         if (u32 p = calls.position(&f); p != ~u32{0})
             for (Function* g : calls.of_listed(p)) callee_ids[k].push_back(u32(id(g)));
     });
@@ -2063,9 +2088,6 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     UnorderedMap<u32, i64> dead_sites;
     Vec<Vec<u32>> dead_delta(sccs.size());
     Vec<u8> scc_changed(sccs.size(), 0);
-    auto calls_itself = [](const Function* g) {
-        return any_inst(*g, [g](const Inst* i) { return i->op == Op::Call && i->callee == g; });
-    };
     auto flat_entry = [&](const Vec<Function*>& scc, const UnorderedMap<const Function*, u32>& pos) -> Function* {
         Vec<u32> inside(scc.size(), 0);
         for (Function* f : scc) {
@@ -2114,8 +2136,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     Optional<GroupOrder> order;
     auto process = [&](usize s, TaskQueue& helpers) {
         const Vec<Function*>& scc = sccs[s];
-        if (!vector_only)
-            for (Function* f : scc) compute_float_leaf(f);
+        if (!vector_only) compute_float_leaves(scc, helpers);
         UnorderedMap<const Function*, u32> member_pos;
         Vec<u32> member_size;
         bool split = !vector_only && scc.size() >= split_scc;
@@ -2123,7 +2144,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         if (scc.size() > 1)
             for (Function* g : scc) member_pos.emplace(g, u32(member_pos.size()));
         if (members)
-            for (Function* g : scc) member_size.push_back(calls_itself(g) ? 0 : size_of[id(g)]);
+            for (Function* g : scc) member_size.push_back(calls_own[id(g)] ? 0 : size_of[id(g)]);
         Vec<DeferredTask*> cleanups(members ? scc.size() : 0, nullptr);
         Function* flat = members ? flat_entry(scc, member_pos) : nullptr;
         Vec<u8> member_intrinsic((vector_only || split) && scc.size() > 1 ? scc.size() : 0, 0);
@@ -2131,7 +2152,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         for (usize k = 0; k < member_wrap.size(); ++k) {
             const Function* g = scc[k];
             u32 sz = size_of[id(g)];
-            if (sz == 0 || sz > max(scc_wrapper_limit, scc_always_limit) || calls_itself(g)) continue;
+            if (sz == 0 || sz > max(scc_wrapper_limit, scc_always_limit) || calls_own[id(g)]) continue;
             if (g->always_inline && sz <= scc_always_limit) member_wrap[k] = 1;
             else if (sz <= scc_wrapper_limit) {
                 usize ncalls = 0;
@@ -2142,7 +2163,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         Vec<u8> late(split ? scc.size() : 0, 0);
         for (usize k = 0; k < late.size(); ++k)
             if (u32 sz = size_of[id(scc[k])]; member_wrap[k]) late[k] = 5;
-            else if (!calls_itself(scc[k]) && sz <= single_site_limit)
+            else if (!calls_own[id(scc[k])] && sz <= single_site_limit)
                 late[k] = 1 + (sz <= member_few_limit) + (sz <= inline_limit) + (sz <= cold_inline_cost);
         UnorderedMap<u32, i32>& scc_delta = site_delta[s];
         Vec<u32>& scc_dead = dead_delta[s];
@@ -2797,9 +2818,14 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             Vec<u8> changed(scc.size(), 0);
             for (u8 round = 0; round < 6; ++round) {
                 Vec<DeferredTask*> tasks;
+                // The largest one here, before this thread waits: the round takes at least as long as it.
+                usize largest = scc.size();
+                for (usize k = 0; k < scc.size() && split; ++k)
+                    if (late[k] == round && (largest == scc.size() || size_of[id(scc[k])] > size_of[id(scc[largest])])) largest = k;
                 for (usize k = 0; k < scc.size(); ++k)
-                    if ((late.empty() ? 0 : late[k]) == round)
+                    if ((late.empty() ? 0 : late[k]) == round && k != largest)
                         tasks.push_back(helpers.defer([&, k] { process_member(scc[k], deltas[k], changed[k]); }));
+                if (largest < scc.size()) process_member(scc[largest], deltas[largest], changed[largest]);
                 for (DeferredTask* t : tasks) helpers.wait(t);
             }
             for (usize k = 0; k < scc.size(); ++k) {
@@ -2821,8 +2847,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
         Vec<DeferredTask*> finish;
         for (Function* f : scc) finish.push_back(helpers.defer([&, f] { finish_function(f, false); }));
         for (DeferredTask* t : finish) helpers.wait(t);
-        if (!vector_only)
-            for (Function* f : scc) compute_float_leaf(f);
+        if (!vector_only) compute_float_leaves(scc, helpers);
     };
     // A group begins once those that it calls are done. That needs every call that can become an edge to lead to a lower level, as
     // those that are edges do. The size of strlen counts in its callers, also if it is never inlined and so not in the order: then
