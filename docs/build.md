@@ -20,7 +20,8 @@ The script works in five steps:
    Later compilers carry that code instead of generating it again.
 3. Build ftlc with Clang, with counters in it.
 4. Compile the same programs, the real ones in `tests/programs` and ftlc itself with that, to learn which code is hot and in which order it first runs.
-5. Build the final ftlc with that profile and that order.
+5. Build the final ftlc with that profile and that order. It is linked so that macOS finds the system functions it uses
+   sooner, which saves a fifth of a millisecond at every start.
 
 At the end it compares what the final compiler writes with what the one built by ftlc writes, for every training
 program and for ftlc itself. The build fails if a byte differs.

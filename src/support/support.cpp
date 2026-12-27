@@ -84,8 +84,8 @@ void* chunk_prefetcher(void*) {
 }
 
 #if defined(__APPLE__) && !defined(__FTLC__)
-// A page fault takes over a microsecond on macOS, and the main thread of a small compile would take most of them.
-// One helper thread touches the memory it is about to use, another the parts of ftlc's file that every compile reads.
+// A page fault takes half a microsecond on macOS and more, and the thread that compiles would take most of them. Another
+// thread takes them ahead of it: the one that main() began on if it has nothing else to do. Two were not faster.
 extern "C" const char mach_header_start __asm("__mh_execute_header");
 namespace {
 constexpr usize host_page = 16384;
@@ -94,17 +94,22 @@ struct MemoryHelper {
     struct Range {
         char* at;
         char* end;
+        bool file;
     };
-    static constexpr usize max_todo = 8;
+    static constexpr usize max_todo = 24, piece = 16 * host_page;
     std::condition_variable wanted, idle;
+    // The last one is the next one.
     Range todo[max_todo];
     usize ntodo = 0;
     Range busy{};
     void* spare = nullptr;
     Mutex mu;
-    bool started = false;
-    void add(void* p, usize n) {
-        if (ntodo < max_todo) todo[ntodo++] = {static_cast<char*>(p), static_cast<char*>(p) + n};
+    // `first`: the thread that main() began on does it. Otherwise one is started.
+    bool started = false, first = false, no_spare = false, over = false;
+    Atomic<bool> begin{false};
+    void add(const void* p, usize n, bool file) {
+        char* at = static_cast<char*>(const_cast<void*>(p));
+        if (n && ntodo < max_todo) todo[ntodo++] = {at, at + n, file};
     }
 };
 MemoryHelper& memory_helper() {
@@ -112,56 +117,70 @@ MemoryHelper& memory_helper() {
     static MemoryHelper* h = new (at) MemoryHelper;
     return *h;
 }
-void* touch_memory(void*) {
+void touch_file(const char* from, const char* to) {
+    volatile char sink = 0;
+    for (const char* p = from; p < to; p += host_page) sink = sink + *p;
+}
+void* touch_pages(void*) {
     MemoryHelper& h = memory_helper();
     std::unique_lock<Mutex> lock(h.mu);
     for (;;) {
-        h.wanted.wait(lock, [&] { return h.ntodo || !h.spare; });
+        h.wanted.wait(lock, [&] { return h.ntodo || h.no_spare || h.over; });
+        if (h.over) return nullptr;
         if (!h.ntodo) {
+            h.no_spare = false;
             lock.unlock();
             void* m = map_chunk();
             lock.lock();
             h.spare = m;
-            h.add(m, arena_chunk_size);
+            h.add(m, arena_chunk_size, false);
             continue;
         }
-        MemoryHelper::Range& r = h.todo[h.ntodo - 1];
-        h.busy = {r.at, min(r.end, r.at + 16 * host_page)};
-        r.at = h.busy.end;
+        MemoryHelper::Range &r = h.todo[h.ntodo - 1], &b = h.busy;
+        // Memory is written from the start on, maybe already: come from the other end.
+        if (r.file) b = {r.at, min(r.end, r.at + h.piece), true}, r.at = b.end;
+        else b = {usize(r.end - r.at) > h.piece ? r.end - h.piece : r.at, r.end, false}, r.end = b.at;
         if (r.at == r.end) --h.ntodo;
         lock.unlock();
+        if (b.file) touch_file(b.at, b.end);
         // The owner may be writing here already: add nothing, atomically.
-        for (char* p = h.busy.at; p < h.busy.end; p += host_page) __atomic_fetch_add(p, char(0), __ATOMIC_RELAXED);
+        else for (char* p = b.at; p < b.end; p += host_page) __atomic_fetch_add(p, char(0), __ATOMIC_RELAXED);
         lock.lock();
-        h.busy = {};
+        b = {};
         h.idle.notify_all();
     }
 }
-StringView file_parts[4];
-void* touch_file(void*) {
-    volatile char sink = 0;
-    for (StringView s : file_parts)
-        for (usize o = 0; o < s.size(); o += host_page) sink = sink + s[o];
-    return nullptr;
-}
-bool start_helper(void* (*fn)(void*)) {
-    pthread_t t;
-    if (pthread_create(&t, nullptr, fn, nullptr) != 0) return false;
-    pthread_detach(t);
-    return true;
-}
-}
-void touch_ahead(void* p, usize n) {
-    if (!prefetching || jobs() <= 1 || !n) return;
+template <typename F> void ask_helper(const F& add) {
     MemoryHelper& h = memory_helper();
     bool start;
     {
         Guard lock(h.mu);
-        h.add(p, n);
+        add(h);
         start = !exchange(h.started, true);
+        h.no_spare |= start;
     }
-    if (start) start_helper(touch_memory);
-    else h.wanted.notify_one();
+    h.begin.store(true, std::memory_order_release);
+    pthread_t t;
+    if (!start || h.first) h.wanted.notify_one();
+    else if (pthread_create(&t, nullptr, touch_pages, nullptr) == 0) pthread_detach(t);
+}
+// What the first thread does while the one with the large stack works.
+void help_with_pages() {
+    if (!memory_helper().first) return;
+    // A compile begins at once: stay awake for it.
+    for (int k = 0; k < 4000 && !memory_helper().begin.load(std::memory_order_acquire); ++k) __builtin_ia32_pause();
+    touch_pages(nullptr);
+}
+void end_help_with_pages() {
+    MemoryHelper& h = memory_helper();
+    Guard lock(h.mu);
+    h.over = true;
+    h.wanted.notify_one();
+}
+}
+void touch_ahead(void* p, usize n) {
+    if (!prefetching || jobs() <= 1 || !n) return;
+    ask_helper([&](MemoryHelper& h) { h.add(p, n, false); });
 }
 void stop_touching(void* p, usize n) {
     MemoryHelper& h = memory_helper();
@@ -173,20 +192,40 @@ void stop_touching(void* p, usize n) {
     h.ntodo = w;
     h.idle.wait(lock, [&] { return h.busy.at >= to || from >= h.busy.end; });
 }
-void load_file_ahead(StringView a, StringView b, StringView c) {
+void load_file_ahead(std::initializer_list<StringView> parts) {
     if (jobs() <= 1) return;
-    // The functions are in the order they first run: src/tools/macos_clang.sh.
-    constexpr usize hot_code = usize{4} << 20;
-    file_parts[0] = {&mach_header_start, hot_code};
-    file_parts[1] = a, file_parts[2] = b, file_parts[3] = c;
-    start_helper(touch_file);
+    ask_helper([&](MemoryHelper& h) {
+        for (usize k = parts.size(); k-- > 0;) h.add(parts.begin()[k].data(), parts.begin()[k].size(), true);
+    });
 }
+StringView own_code(usize from, usize to) {
+    return {&mach_header_start + from * host_page, (to - from) * host_page};
+}
+extern "C" {
+extern const char constants_start __asm("section$start$__TEXT$__const"), strings_start __asm("section$start$__TEXT$__cstring");
+extern const char strings_end __asm("section$end$__TEXT$__cstring"), data_start __asm("section$start$__DATA$__data");
+}
+void load_start_ahead(StringView index, const char* tables) {
+    // Before the options are known, so without jobs(), which remembers its answer.
+    const char* asked = std::getenv("FTLC_JOBS");
+    if (asked && std::atoi(asked) == 1) return;
+    auto range = [](const char* from, const char* to) { return StringView(from, from < to ? usize(to - from) : 0); };
+    // Between the first strings and the last ones is the source of the library.
+    const StringView parts[] = {range(&strings_end - 14 * host_page, &data_start),
+                                range(tables, &strings_start + 3 * host_page),
+                                range(&constants_start, &constants_start + 2 * host_page), index, own_code(16, 64)};
+    ask_helper([&](MemoryHelper& h) {
+        for (usize k = std::size(parts); k-- > 0;) h.add(parts[k].data(), parts[k].size(), true);
+    });
+}
+void forget_page_helpers() { new (&memory_helper()) MemoryHelper; }
 static void* new_touched_chunk() {
     MemoryHelper& h = memory_helper();
     void* m = nullptr;
     {
         Guard lock(h.mu);
         swap(m, h.spare);
+        if (m) h.no_spare = true;
     }
     if (m) h.wanted.notify_one();
     else touch_ahead(m = map_chunk(), arena_chunk_size);
@@ -195,7 +234,12 @@ static void* new_touched_chunk() {
 #else
 void touch_ahead(void*, usize) {}
 void stop_touching(void*, usize) {}
-void load_file_ahead(StringView, StringView, StringView) {}
+void load_file_ahead(std::initializer_list<StringView>) {}
+StringView own_code(usize, usize) { return {}; }
+void load_start_ahead(StringView, const char*) {}
+void forget_page_helpers() {}
+static void help_with_pages() {}
+static void end_help_with_pages() {}
 #endif
 
 void enable_arena_chunk_prefault() { prefetching = true; }
@@ -638,6 +682,7 @@ void* large_stack_entry(void* p) {
         std::fflush(nullptr);
         _exit(c->result);
     }
+    end_help_with_pages();
     return nullptr;
 }
 }
@@ -652,6 +697,9 @@ void alternate_signal_stack() {
 }
 int run_with_large_stack(usize bytes, int (*fn)(void*), void* arg) {
     LargeStackCall c{fn, arg, bytes, 0};
+#if defined(__APPLE__) && !defined(__FTLC__)
+    memory_helper().first = !memory_helper().started;
+#endif
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, bytes);
@@ -659,11 +707,13 @@ int run_with_large_stack(usize bytes, int (*fn)(void*), void* arg) {
     bool made = pthread_create(&t, &attr, large_stack_entry, &c) == 0;
     pthread_attr_destroy(&attr);
     if (!made) {
+        forget_page_helpers();
         rlimit rl{};
         bool limited = getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY;
         set_stack_floor(limited ? usize(rl.rlim_cur) : usize{8} << 20);
         return fn(arg);
     }
+    help_with_pages();
     pthread_join(t, nullptr);
     return c.result;
 }
@@ -844,35 +894,59 @@ String current_dir() {
 #include <malloc.h>
 #endif
 namespace {
-constexpr usize small_max = 1024;
+constexpr usize small_max = 1024, small_classes = small_max / 16;
+// Larger blocks also come from the chunks on a Mac, where a thread has touched them already: four sizes for each power of
+// two.
+#if defined(__APPLE__)
+constexpr usize medium_max = usize{128} << 10;
+#else
+constexpr usize medium_max = small_max;
+#endif
+constexpr usize medium_classes = 4 * usize(std::bit_width(medium_max) - std::bit_width(small_max));
 struct FreeBlock { FreeBlock* next; };
-thread_local FreeBlock* free_list[small_max / 16 + 1];
-thread_local char* slab_cur = nullptr;
-thread_local char* slab_end = nullptr;
+// In one object: a Mac calls a function to find each thread-local one.
+struct ThreadHeap {
+    char* at;
+    char* end;
+    FreeBlock* free_list[small_classes + medium_classes + 1];
+};
+thread_local ThreadHeap thread_heap;
 
-inline void* ftl_allocate(usize n) {
-    if (n == 0) n = 1;
-    if (n <= small_max) {
-        usize cls = (n + 15) >> 4;
-        if (FreeBlock* b = free_list[cls]) {
-            free_list[cls] = b->next;
-            return b;
-        }
-        usize need = (cls << 4) + 16;
-        if (usize(slab_end - slab_cur) < need) {
-            constexpr usize slab_size = Ftl::arena_chunk_size;
-            slab_cur = static_cast<char*>(Ftl::new_arena_chunk());
-            slab_end = slab_cur + slab_size;
-        }
-        char* h = slab_cur;
-        slab_cur += need;
-        *reinterpret_cast<usize*>(h) = cls;
-        return h + 16;
+// A block of `cls` that takes `size` bytes with its header, or null if that would give up much of the present chunk.
+inline void* take_block(usize cls, usize size) {
+    ThreadHeap& t = thread_heap;
+    if (FreeBlock* b = t.free_list[cls]) {
+        t.free_list[cls] = b->next;
+        return b;
+    }
+    if (usize(t.end - t.at) < size) {
+        constexpr usize chunk = Ftl::arena_chunk_size;
+        if (cls > small_classes && usize(t.end - t.at) > chunk / 8) return nullptr;
+        t.at = static_cast<char*>(Ftl::new_arena_chunk());
+        t.end = t.at + chunk;
+    }
+    char* h = t.at;
+    t.at += size;
+    *reinterpret_cast<usize*>(h) = cls;
+    return h + 16;
+}
+[[gnu::noinline]] void* allocate_large(usize n) {
+    if (n <= medium_max) {
+        const usize power = usize(std::bit_width(n - 1)), quarter = usize{1} << (power - 3);
+        const usize quarters = (n + quarter - 1) / quarter;
+        const usize cls = small_classes + 4 * (power - usize(std::bit_width(small_max))) + quarters - 4;
+        if (void* p = take_block(cls, quarters * quarter + 16)) return p;
     }
     char* h = n + 16 < n ? nullptr : static_cast<char*>(std::malloc(n + 16));
     if (!h) throw std::bad_alloc();
     *reinterpret_cast<usize*>(h) = 0;
     return h + 16;
+}
+inline void* ftl_allocate(usize n) {
+    if (n == 0) n = 1;
+    if (n > small_max) return allocate_large(n);
+    const usize cls = (n + 15) >> 4;
+    return take_block(cls, (cls << 4) + 16);
 }
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__FTLC__)
 #pragma GCC diagnostic push
@@ -880,18 +954,24 @@ inline void* ftl_allocate(usize n) {
 #endif
 inline void ftl_release(void* p) {
     if (!p) return;
+#if defined(__clang__)
+    // Clang knows what operator new gives and that nothing is in front of it: where only this function is inlined, it would
+    // take the header for undefined.
+    __asm__("" : "+r"(p));
+#endif
     char* h = static_cast<char*>(p) - 16;
     usize cls = *reinterpret_cast<usize*>(h);
 #ifdef FTLC_POISON_FREE
-    std::memset(p, 0xA5, cls ? cls << 4 : malloc_usable_size(h) - 16);
+    std::memset(p, 0xA5, !cls ? malloc_usable_size(h) - 16 : cls <= small_classes ? cls << 4 : small_max);
 #endif
     if (cls == 0) {
         std::free(h);
         return;
     }
     FreeBlock* b = static_cast<FreeBlock*>(p);
-    b->next = free_list[cls];
-    free_list[cls] = b;
+    FreeBlock*& list = thread_heap.free_list[cls];
+    b->next = list;
+    list = b;
 }
 }
 void* operator new(usize n) { return ftl_allocate(n); }

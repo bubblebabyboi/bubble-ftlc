@@ -1983,6 +1983,20 @@ Macro* MacroTable::decode(u32 sym) {
     return &map.try_emplace(sym, std::move(m)).first->second;
 }
 
+StringView library_image_index(const void* data, usize size) {
+    if (!data || size < 24) return {};
+    Reader r{static_cast<const u8*>(data) + 16, static_cast<const u8*>(data) + size};
+    r.read_u32();
+    const u32 nsym = r.read_u32();
+    r.str();
+    const usize starts = (usize(nsym) + 1) * 4;
+    if (!r.need(starts)) return {};
+    r.p += starts;
+    const usize slots = usize(r.read_u32()) * 8;
+    return r.need(slots) ? StringView(static_cast<const char*>(data), usize(r.p + slots - static_cast<const u8*>(data)))
+                         : StringView();
+}
+
 bool library_image_current(const void* data, usize size) {
     if (!data || size < 16 || std::memcmp(data, magic, 8) != 0) return false;
     Reader r{static_cast<const u8*>(data) + 8, static_cast<const u8*>(data) + size};
@@ -2080,6 +2094,9 @@ bool load_library_image(
     bool have_runtime = false;
     for (const Seg& g : segs) have_runtime |= g.kind == 0 && wanted(g);
     if (!have_runtime || !lx.tokens.empty()) return false;
+    for (const Seg& g : segs)
+        if (g.kind == 0 && wanted(g))
+            load_file_ahead({{reinterpret_cast<const char*>(body_at[g.body]), usize(body_end[g.body] - body_at[g.body])}});
     load = LibraryLoad();
     load.nsym = nsym;
     for (const Seg& g : segs) {

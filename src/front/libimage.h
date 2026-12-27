@@ -62,6 +62,8 @@ bool load_library_image(
 );
 bool library_image_may_name(const void* data, usize size, StringView name);
 bool library_image_current(const void* data, usize size);
+// The part with the names, which every compile reads.
+StringView library_image_index(const void* data, usize size);
 void place_library_tokens(void* load, const Token* unit, usize n, LexResult& lx);
 usize demand_library(void* load, u32 sym, LexResult& lx, Vec<Pair<usize, u32>>& recs);
 bool library_left_out(const void* load, u32 sym);

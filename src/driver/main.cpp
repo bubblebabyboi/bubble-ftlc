@@ -1338,9 +1338,15 @@ Options parse_args(int argc, char** argv) {
     if (Ftl::target_has_stack_protector && (o.link.ssp || o.link.ssp_strong || o.link.ssp_all))
         o.predefs.insert(0, o.link.ssp_all ? "#define __SSP_ALL__ 2\n"
                             : o.link.ssp ? "#define __SSP__ 1\n" : "#define __SSP_STRONG__ 3\n");
-    if (o.pic)
-        o.predefs.insert(0, std::format("#define __pic__ {0}\n#define __PIC__ {0}\n", int(o.pic))
-                                + (o.pie ? std::format("#define __pie__ {0}\n#define __PIE__ {0}\n", int(o.pie)) : ""));
+    if (o.pic) {
+        // Without std::format: it brings in all of the C++ library's locales, and the system has to look up what they use
+        // at every start.
+        auto both = [](StringView lower, StringView upper, int level) {
+            const String v = " " + std::to_string(level) + "\n";
+            return "#define " + String(lower) + v + "#define " + String(upper) + v;
+        };
+        o.predefs.insert(0, both("__pic__", "__PIC__", o.pic) + (o.pie ? both("__pie__", "__PIE__", o.pie) : ""));
+    }
     if (o.link.unsigned_char != !Ftl::arch_info.char_signed)
         o.predefs = (o.link.unsigned_char ? "#define __CHAR_UNSIGNED__ 1\n" : "#undef __CHAR_UNSIGNED__\n") + o.predefs;
     return o;
@@ -2847,8 +2853,9 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     enable_arena_chunk_prefault();
     {
         auto [entries, code] = Backend::runtime_memo_image();
-        // The start of the library's image: its directories and its most used headers.
-        load_file_ahead(entries, code, {lib_image, min<usize>(lib_image_size, usize{2} << 20)});
+        // Pages 24 to 332: most of the code that small programs need, by a trace of page faults.
+        load_file_ahead({own_code(24, 64), library_image_index(lib_image, lib_image_size), own_code(64, 280), entries, code,
+                         own_code(280, 332)});
     }
     front_end_cache_group(true);
     Vec<u8> main_lines, foreign_main_lines;
@@ -4160,6 +4167,10 @@ int main(int argc, char** argv) {
     __ftl_chunks_all = 16;
     if (&__ftl_vec_floor) __ftl_vec_floor = 128;
 #endif
+    // A file among the arguments: probably a compile. Its first pages come in while the options are read.
+    if (argc > 1 && std::strcmp(argv[1], "run") != 0 && !std::getenv(KeepHeaders::helper_variable)
+        && std::any_of(argv + 1, argv + argc, [](const char* a) { return *a != '-' && std::strchr(a, '.'); }))
+        Ftl::load_start_ahead(Ftl::library_image_index(Ftl::lib_image, Ftl::lib_image_size), Ftl::lib_image + Ftl::lib_image_size);
     struct Args {
         int argc;
         char** argv;

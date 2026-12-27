@@ -103,13 +103,24 @@ inline constexpr bool skip_teardown = false;
 inline constexpr bool skip_teardown = true;
 #endif
 
+#if defined(__APPLE__) && !defined(__FTLC__)
+inline constexpr usize arena_chunk_size = usize{512} << 10;
+#else
 inline constexpr usize arena_chunk_size = usize{2} << 20;
+#endif
 void* new_arena_chunk();
 void release_arena_chunk(void* m, usize size);
 void enable_arena_chunk_prefault();
 void touch_ahead(void* p, usize n);
 void stop_touching(void* p, usize n);
-void load_file_ahead(StringView a, StringView b, StringView c);
+// Parts of ftlc's own file that will be read soon, the first ones first. own_code(): pages of its functions, which are in
+// the order they first run (src/tools/macos_clang.sh).
+void load_file_ahead(std::initializer_list<StringView> parts);
+StringView own_code(usize from, usize to);
+// The same for what a compile reads first, for the start of main(). `tables`: the constants behind the library's image.
+void load_start_ahead(StringView index, const char* tables);
+// In a new process after fork(), where only one thread is left.
+void forget_page_helpers();
 
 class Arena {
    public:

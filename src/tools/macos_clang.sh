@@ -46,6 +46,21 @@ if [ "${FTLC_ONLY:-}" = clang ]; then
     echo "built $out/plain/ftlc"
     exit 0
 fi
+# The system finds each function that a program imports by asking the forty libraries in libSystem one after the other, which
+# takes a tenth of a small compile. The fast ftlc has it ask the five that have most of them first, then libSystem.
+quick_link() {
+    local lib f=()
+    mkdir -p stubs
+    for lib in system/libsystem_c system/libsystem_kernel system/libsystem_pthread system/libsystem_malloc \
+        system/libsystem_platform libSystem.B; do
+        printf '%s\n' '--- !tapi-tbd' 'tbd-version: 4' 'targets: [ arm64-macos, arm64e-macos ]' \
+            "install-name: '/usr/lib/$lib.dylib'" 'current-version: 1' 'compatibility-version: 1' '...' \
+            > "stubs/${lib#system/}.tbd"
+        if [ "$lib" = libSystem.B ]; then f+=("stubs/$lib.tbd"); else f+=("-Wl,-weak_library,stubs/${lib#system/}.tbd"); fi
+    done
+    link "$@" -nostdlib "${f[@]}" "$("$clang" -print-libgcc-file-name)" -Wl,-undefined,dynamic_lookup \
+        -Wl,-fixup_chains
+}
 echo "3/5 an instrumented ftlc with Clang (minutes)"
 $build -fprofile-generate -mllvm -pgo-temporal-instrumentation -c "$top/src/unity.cpp" -o plain/gen.o
 link plain/gen.o plain/ftlc -fprofile-generate
@@ -70,7 +85,8 @@ rm -f raw/*
 
 echo "5/5 the fast ftlc (minutes)"
 $build -fprofile-use=all.profdata -c "$top/src/unity.cpp" -o fast/ftlc.o
-link fast/ftlc.o fast/ftlc -Wl,-order_file,order.txt
+quick_link fast/ftlc.o fast/ftlc -Wl,-order_file,order.txt && fast/ftlc --version > /dev/null 2>&1 ||
+    { echo "(linked the usual way)"; link fast/ftlc.o fast/ftlc -Wl,-order_file,order.txt; }
 
 # It must write the same programs as the ftlc built with ftlc.
 quiet fast/ftlc $flags $memo "$top/src/unity.cpp" -o programs/ftlc
