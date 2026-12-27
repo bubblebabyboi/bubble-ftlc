@@ -154,6 +154,16 @@ static std::string extra(const std::string& a, const std::string& b) {
     return r;
 }
 
+// The threads of a program can print in any order.
+static std::string sorted_lines(const std::string& text) {
+    std::vector<std::string> lines;
+    for (size_t a = 0, b; a < text.size(); a = b + 1) b = std::min(text.find('\n', a), text.size()), lines.push_back(text.substr(a, b - a) + '\n');
+    std::ranges::sort(lines);
+    std::string all;
+    for (const std::string& l : lines) all += l;
+    return all;
+}
+
 using Changes = std::vector<std::pair<std::string, std::string>>;
 
 // Compiles programs again and again with small changes, with a helper that keeps their headers and without one: the same
@@ -198,6 +208,36 @@ static int edits(const std::string& ftlc) {
     // own version uses: a link takes files out of a library by these names.
     const fs::path parts = fs::absolute(work / "parts");
     fs::create_directories(parts);
+    // Files that the rest of a program includes, all of them in each version.
+    std::ofstream(parts / "table.h") << "1, 20,\n300 + BY,\n";
+    std::ofstream(parts / "cases.h") << "case 1: return 10;\ncase 2: return BY;\n";
+    std::ofstream(parts / "late.h") <<
+        "#ifndef LATE_H\n#define LATE_H\n#include <limits.h>\n#include \"deep.h\"\n#ifdef __cplusplus\n#include <map>\n#include <string>\n"
+        "struct Late { std::map<std::string, int> m; int at(const char* k) { if (!m.count(k)) throw 5; return m[k]; } };\n"
+        "static inline int caught(void) { try { return Late().at(\"a\"); } catch (int e) { return e; } }\n#else\nstatic inline int caught(void) { return 5; }\n#endif\n"
+        "static inline int late(int x) { return deep(x) * BY + (INT_MAX > 0); }\nstatic inline int late_line(void) { return __LINE__; }\n#endif\n";
+    std::ofstream(parts / "deep.h") << "#pragma once\nstatic inline int deep(int x) { return x + 1; }\n";
+    for (const char* f : {"late.c", "late.cpp"}) std::ofstream(parts / f) << "#include <stdio.h>\n";
+    const std::string table = "int t[] = {\n#include \"table.h\"\n};\n", late = "#include \"late.h\"\n#ifdef _WIN32\n#include <windows.h>\n#endif\n",
+                      cases = "int pick(int x) {\n  switch (x) {\n#include \"cases.h\"\n  }\n  return BY + x;\n}\n#include <string.h>\n",
+                      show = "int main(void) { return printf(\"%d %d %d %d %d %d %d %d\\n\", t[2], late(4), late_line(), caught(), pick(1), pick(2), (int)strlen(\"abc\"), __LINE__) < 0; }\n";
+    const Changes in_late = {
+        {"files in the middle", "#define BY 3\n" + table + late + cases + show},
+        {"more lines before them", "#define BY 5\nint one(void) { return 1; }\n\n\nint two(void) { return BY; }\n" + table + "int three;\n" + late + cases + show},
+        {"fewer lines", "#define BY 7\n" + table + late + cases + show},
+        {"an unknown name after them", "#define BY 7\n" + table + late + cases + "int f(void) { return no_such_name; }\n" + show},
+        {"an unknown name in them", "#define BY missing\n" + table + late + cases + show},
+        {"a warning after them", "#define BY 9\n" + table + late + cases + "int f(void) { int x; int y = 2; return x; }\n" + show},
+        {"one in a comment", "#define BY 11\n" + table + "/*\n" + late + "*/\n" + cases + "int main(void) { return printf(\"%d %d\\n\", t[2], pick(3)) < 0; }\n"},
+        {"one that is missing", "#define BY 12\n#define _WIN32 1\n" + table + late + cases + show},
+        {"none left out", "#define BY 13\n" + table + late + cases + show},
+        {"another order", "#define BY 14\n" + late + table + cases + show},
+        {"the same order", "#define BY 15\n" + late + table + cases + show},
+        {"one twice", "#define BY 16\n" + late + table + "int more[] = {\n#include \"table.h\"\n};\n" + cases + show},
+        {"one twice again", "#define BY 17\n" + late + table + "int more[] = {\n#include \"table.h\"\n0};\n" + cases + show},
+    };
+    for (const char* o : {"-O0", "-O3"})
+        for (const char* f : {"late.c", "late.cpp"}) jobs.push_back({f, (parts / f).string(), {o, "-Wall", "-I", parts.string()}, false, &in_late});
     std::ofstream(parts / "parts.h") <<
         "#include <stdio.h>\n#include <string.h>\n#ifdef __cplusplus\n#include <string>\n#include <vector>\nextern \"C\" {\n#endif\n"
         "int far_a(int); int far_b(int); int far_c(int);\n"
@@ -290,13 +330,7 @@ static int edits(const std::string& ftlc) {
                     if (j.object) printed[with] = r[with].ok() ? facts(contents(out)) : "";
                     else if (r[with].ok() && (n == 1 || n + 1 == changes.size() || j.header)) {
                         Result p = run({out}, "", (dir / "printed").string());
-                        // The threads of a program can come in any order.
-                        std::string text = contents(dir / "printed");
-                        std::vector<std::string> lines;
-                        for (size_t a = 0, b; a < text.size(); a = b + 1) b = std::min(text.find('\n', a), text.size()), lines.push_back(text.substr(a, b - a));
-                        std::ranges::sort(lines);
-                        printed[with] = std::to_string(p.status);
-                        for (const std::string& l : lines) printed[with] += '\n' + l;
+                        printed[with] = std::to_string(p.status) + '\n' + sorted_lines(contents(dir / "printed"));
                     }
                 }
                 bool by_helper = false, saved = false;
@@ -433,6 +467,24 @@ static int links(const std::string& ftlc) {
            {"the first file again", "a.cpp", "#include \"x.h\"\nint a() { return mine += int(join({\"abc\", \"d\"}).size()); }\n"},
            {"the last file", "b.cpp", "#include \"x.h\"\nint a();\nint main() { std::printf(\"%d %d %s\\n\", a(), mine, join({\"r\", \"s\"}).c_str()); }\n"},
            {"the last file again", "b.cpp", "#include \"x.h\"\nint a();\nnamespace { struct L { int k = 5; }; }\nint main() { std::printf(\"%d %d %d\\n\", a(), mine, L().k); }\n"}});
+    small("late header",
+          {{"", "t.h", "1, 2, 3 * BY,\n"},
+           {"", "l.h", "#ifndef L_H\n#define L_H\n#include <string.h>\nstatic int late(const char* s) { return (int)strlen(s) + BY; }\n#endif\n"},
+           {"", "a.c", c + "#define BY 2\nint t[] = {\n#include \"t.h\"\n};\n#include \"l.h\"\nint a(void) { return late(\"abc\") + t[2]; }\n"},
+           {"", "b.c", c + "#define BY 7\nextern int t[];\nint a(void);\n#include \"l.h\"\nint main(void) { printf(\"%d %d %d\\n\", a(), late(\"x\"), t[2]); }\n"}},
+          {{"the first file", "a.c", c + "#define BY 3\nint t[] = {\n#include \"t.h\"\n};\n#include \"l.h\"\nint a(void) { return late(\"abc\") + t[2]; }\n"},
+           {"the first file again", "a.c", c + "#define BY 4\n\n\nint t[] = {\n#include \"t.h\"\n9};\n#include \"l.h\"\nint a(void) { return late(\"abcd\") + t[2] + t[3]; }\n"},
+           {"another order", "a.c", c + "#define BY 5\n#include \"l.h\"\nint t[] = {\n#include \"t.h\"\n};\nint a(void) { return late(\"abc\") + t[2]; }\n"},
+           {"the last file", "b.c", c + "#define BY 8\nextern int t[];\nint a(void);\n#include \"l.h\"\nint main(void) { printf(\"%d %d %d\\n\", a(), late(\"xy\"), t[1]); }\n"},
+           {"the last file again", "b.c", c + "#define BY 9\nextern int t[];\nint a(void);\nint z;\n#include \"l.h\"\nint main(void) { printf(\"%d %d %d\\n\", a(), late(\"xyz\"), t[0] + z); }\n"}});
+    small("late header of C++",
+          {{"", "l.h", "#pragma once\n#include <vector>\ninline int late(std::vector<int> v) { return int(v.size()) + BY; }\n"},
+           {"", "a.cpp", "#include <cstdio>\n#define BY 2\n#include \"l.h\"\nint a() { return late({1, 2}); }\n"},
+           {"", "b.cpp", "#include <cstdio>\nint a();\nint b() { return 3; }\n#define BY 2\n#include \"l.h\"\nint main() { std::printf(\"%d %d %d\\n\", a(), b(), late({1})); }\n"}},
+          {{"the first file", "a.cpp", "#include <cstdio>\nint z;\n#define BY 2\n#include \"l.h\"\nint a() { return late({1, 2, 3}); }\n"},
+           {"the first file again", "a.cpp", "#include <cstdio>\nint z = 4;\n#define BY 2\n#include \"l.h\"\nint a() { return late({1, 2, 3, 4}) + z; }\n"},
+           {"the last file", "b.cpp", "#include <cstdio>\nint a();\nint b() { return 4; }\n#define BY 2\n#include \"l.h\"\nint main() { std::printf(\"%d %d %d\\n\", a(), b(), late({1})); }\n"},
+           {"the last file again", "b.cpp", "#include <cstdio>\nint a();\nint b() { return 5; }\n#define BY 2\n#include \"l.h\"\nint main() { std::printf(\"%d %d %d\\n\", a(), b(), late({1, 1})); }\n"}});
     small("messages",
           {{"", "a.c", c + "int two(void) { return 2; }\nint a(void) { return two(); }\n"},
            {"", "b.c", c + "int a(void);\nint main(void) { printf(\"%d\\n\", a()); }\n"}},
@@ -535,7 +587,8 @@ static int links(const std::string& ftlc) {
     for (const auto& [name, n] : by_name) std::print("{} {}/{}, ", name, n.first, n.second);
     std::println("by a helper");
     std::println("{} links of real programs, {} by a helper; {} of made-up ones ({}), {} by a helper; {} wrong", total, used, small_total, made_up, small_used, wrong);
-    return wrong || used * 2 < total || small_used * 3 < small_total;
+    // Most of the made-up ones are what a helper has to leave to an ordinary link.
+    return wrong || used * 10 < total * 8 || small_used * 5 < small_total;
 }
 
 // Without what is different in every run of some programs: addresses, and the time of day.
@@ -616,7 +669,8 @@ static int runs(const std::string& ftlc) {
                 for (std::string_view note : {"ftlc: run: from memory\n", "ftlc: run: from its file\n"})
                     if (size_t at = errors.find(note); at != std::string::npos)
                         errors.erase(at, note.size()), from_memory = note.find("memory") != note.npos;
-                said[file] = steady(contents(dir / "out") + errors);
+                const std::string out = contents(dir / "out");
+                said[file] = steady((j.name.ends_with("print_threads.cpp") ? sorted_lines(out) : out) + errors);
             }
             std::lock_guard lock(mu);
             memory += from_memory;

@@ -58,7 +58,7 @@ usize first_unit = 0;
 
 struct Helper : HeaderPause {
     Track::Recorder own;
-    String headers, text;
+    String headers, text, late_includes;
     int listener = -1;
     ino_t socket_id = 0;
 };
@@ -78,24 +78,49 @@ void give_up() {
 namespace KeepHeaders {
 bool ident(char c) { return is_ident_char(c); }
 
-// Whether the text has a directive with this name, or something that could be one.
+// Whether the word at this place is the name of a directive, or could be.
+bool names_directive(StringView s, usize at) {
+    if (at && ident(s[at - 1])) return true;
+    usize k = at;
+    while (k && (s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
+    if (!k || s[k - 1] == '#' || s[k - 1] == ':' || s[k - 1] == '/' || s[k - 1] == '=' || s[k - 1] == '\\') return true;
+    if (s[k - 1] != '\n' && s[k - 1] != '\r') return false;
+    while (k && (s[k - 1] == '\n' || s[k - 1] == '\r')) --k;
+    return k && s[k - 1] == '\\';
+}
+
 bool has_directive(StringView s, StringView name) {
-    for (usize at = 0; (at = s.find(name, at)) != StringView::npos; at += name.size()) {
-        if (at && ident(s[at - 1])) return true;
-        usize k = at;
-        while (k && (s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
-        if (!k || s[k - 1] == '#' || s[k - 1] == ':' || s[k - 1] == '/' || s[k - 1] == '=' || s[k - 1] == '\\') return true;
-        if (s[k - 1] == '\n' || s[k - 1] == '\r') {
-            while (k && (s[k - 1] == '\n' || s[k - 1] == '\r')) --k;
-            if (k && s[k - 1] == '\\') return true;
-        }
-    }
+    for (usize at = 0; (at = s.find(name, at)) != StringView::npos; at += name.size())
+        if (names_directive(s, at)) return true;
     return false;
+}
+
+// The #includes in the rest of a file, in order. False when one of them is not a plain line with a name.
+bool find_late_includes(StringView s, String& found) {
+    constexpr StringView word = "include";
+    auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
+        if (!names_directive(s, at)) continue;
+        usize k = at, q = at + word.size();
+        if (at && ident(s[at - 1])) return false;
+        while (k && blank(s[k - 1])) --k;
+        if (!k || s[k - 1] != '#') return false;
+        for (--k; k && blank(s[k - 1]); --k) {}
+        // In the middle of a line, such as "#include" in a comment, unless a comment ends or a line goes on.
+        if (k && s[k - 1] != '\n' && s[k - 1] != '/') continue;
+        if (k && (s[k - 1] == '/' || (k > 1 && s[k - 2] == '\\') || (k > 2 && s[k - 2] == '\r' && s[k - 3] == '\\'))) return false;
+        while (q < s.size() && blank(s[q])) ++q;
+        if (q == s.size() || (s[q] != '"' && s[q] != '<')) return false;
+        const usize e = s.find(s[q] == '<' ? '>' : '"', q + 1);
+        if (e == StringView::npos || s.find('\n', q) < e) return false;
+        found += s.substr(q, e + 1 - q), found += '\n';
+    }
+    return true;
 }
 
 // The length of the part of a main file that ends with its last #include, or 0 when more than directives, comments and
 // blank lines come before that, or when the rest has something that this file leaves to an ordinary compile.
-usize header_part(StringView s) {
+usize header_part(StringView s, String* late = nullptr) {
     usize at = 0, end = 0;
     int depth = 0;
     bool pending = false;
@@ -141,10 +166,12 @@ usize header_part(StringView s) {
     // Nothing to edit but the #includes: a file that puts a whole program together.
     if (!end || at >= n) return 0;
     StringView rest = s.substr(end);
-    if (has_directive(rest, "include") || has_directive(rest, "pragma")) return 0;
+    String found;
+    if (!find_late_includes(rest, found) || has_directive(rest, "pragma") || has_directive(rest, "embed")) return 0;
     for (StringView w : {"__import", "__load", "__collect", "co_await", "co_yield", "co_return", "contract_assert",
-                         "_Pragma", "#embed", "# embed", "__ftl_rest_", "__COUNTER__"})
+                         "_Pragma", "__ftl_rest_", "__COUNTER__"})
         if (rest.find(w) != StringView::npos) return 0;
+    if (late) *late = std::move(found);
     return end;
 }
 
@@ -166,14 +193,14 @@ bool source_in(const String& bytes, String& text) {
 
 // What the helper compiles: see src/front/header_pause.h.
 String paused_text(const String& s) {
-    const usize at = header_part(s);
+    const usize at = header_part(s, &helper->late_includes);
     if (!at) give_up();
     StringView rest = StringView(s).substr(at);
     helper->headers = s.substr(0, at);
     helper->text = s;
     helper->token_room = 16384 + rest.size() / 2;
     const usize room = 4096 + 4 * usize(std::ranges::count(rest, '\n')) + rest.size() / 16;
-    String out = helper->headers + "#if 0\n__ftl_rest_begin\n";
+    String out = helper->headers + "#if 1-1\n__ftl_rest_begin\n";
     out += rest;
     out += "\n__ftl_rest_pad\n";
     for (usize k = 0; k < room; ++k) out += "\"\"\n";
@@ -215,7 +242,7 @@ String with_rest(StringView paused, StringView rest) {
 // The text that messages quote. The headers may come after the rest, and stay on their lines.
 String whole_text(StringView paused, StringView rest) {
     constexpr StringView last = "\n__ftl_rest_end\n#endif\n";
-    const usize a = paused.find("#if 0\n__ftl_rest_begin\n"), b = paused.find(last, a);
+    const usize a = paused.find("#if 1-1\n__ftl_rest_begin\n"), b = paused.find(last, a);
     if (a == StringView::npos || b == StringView::npos) give_up();
     const usize end = b + last.size();
     const auto lines = std::ranges::count(paused.substr(a, end - a), '\n'), used = std::ranges::count(rest, '\n');
@@ -508,7 +535,10 @@ void wait(HeaderPause&) {
     auto last = Clock::now();
     const mode_t own_mask = umask(0);
     umask(own_mask);
-    auto fits = [&](StringView text) { return text.starts_with(h.headers) && header_part(text) == h.headers.size(); };
+    auto fits = [&](StringView text) {
+        String late;
+        return text.starts_with(h.headers) && header_part(text, &late) == h.headers.size() && late == h.late_includes;
+    };
     auto send = [&](const Worker& w, const String& text, const Hash128& whole) {
         const Request q{text.size(), 0, 0, u32(own_mask), request_version, whole};
         return write_all(w.to, &q, sizeof q) && write_all(w.to, text.data(), text.size());

@@ -7,7 +7,7 @@
 // The paused compile reads the main file with its rest skipped:
 //
 //     #include "big.h"
-//     #if 0
+//     #if 1-1
 //     __ftl_rest_begin
 //     (the rest of the file as it was)
 //     __ftl_rest_pad
@@ -15,7 +15,9 @@
 //     __ftl_rest_end
 //     #endif
 //
-// So whatever the compiler decides from the words of the whole file, it decides as for the whole file. The rest given
+// So whatever the compiler decides from the words of the whole file, it decides as for the whole file. The #if is one
+// that only the preprocessor works out: before that, the files that the rest includes are found and read like all others,
+// and another rest has to include the same ones. The rest given
 // later takes the line numbers, the strings and the places in the token stream that it has in a compile without a pause.
 // Whatever could make a difference ends in give_up(): the caller then compiles in the ordinary way.
 //
@@ -50,12 +52,18 @@ struct HeaderPause {
 
     // What lex() leaves.
     u32 line = 0, last_line = 0;
-    usize tokens_before = 0;
+    usize tokens_before = 0, tokens_after = 0;
     struct Slots {
         usize at = 0, n = 0;
     } raw_strings, macro_strings, final_strings;
     bool rest_throws = false;
     bool usable = false;
+    // The files that the #includes of the main file name, and whether lex_rest() is at work, which looks them up here.
+    Vec<Pair<String, i32>> files;
+    bool in_rest = false;
+    static String name_of_file(StringView name, bool angle, bool next) {
+        return String(next ? "+" : "") + (angle ? '<' : '"') + String(name);
+    }
     // The compile writes an object, which lists what the file uses: nothing in it may come from an older version.
     bool exact_uses = false;
     // A link of several files: the one that changes comes last, and `place` is where it stood. Whatever goes by the order

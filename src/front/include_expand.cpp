@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "driver/include_report.cpp"
+#include "front/header_pause.h"
 #include "front/libimage.h"
 #include "support/parallel.h"
 #include "support/scan.h"
@@ -931,6 +932,8 @@ struct IncludePlan : Ftl::ProgramFiles {
                     target = i32(file);
                 }
                 includes.push_back({line, target});
+                if (Ftl::header_pause && f + 1 == head_lines.size()) [[unlikely]]
+                    Ftl::header_pause->files.push_back({Ftl::HeaderPause::name_of_file(name, angle, next), target});
             }
             line += u32(Ftl::count_byte(counted, e, '\n'));
         }
