@@ -1678,6 +1678,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
                                           : bin(ExprKind::Eq, cmp_type(), condition(rv), int_lit(0, int_type));
         }
         static const u32 sym_cmp3 = interner().intern("operator<=>");
+        if (reading_ahead_ && rel && (l->ty->is_enum || r->ty->is_enum)) [[unlikely]] ask_operator(sym_cmp3, {l, r});
         bool enums = (l->ty->is_enum || r->ty->is_enum) && !same_type(Types::unqual(l->ty), Types::unqual(r->ty))
             && user_function_named(sym_cmp3);
         if ((cls || enums) && rel) {

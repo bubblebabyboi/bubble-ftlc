@@ -119,7 +119,7 @@ lists of names can be in another order. Turn it off when the same source must al
 `CI`, `SOURCE_DATE_EPOCH` or `FTLC_NOCACHE` is set.
 
 **When the file changes what a header does.** Your file can add an overload, an operator or a specialization that a
-template in a header then uses, or define a class that the header only declares. A helper that has read the header's
+template in a header then uses, or give a class, an enum or a constant that the header only declares its content. A helper that has read the header's
 functions ahead cannot know that. It notices such a file and leaves it to an ordinary compile. The next helper for the file
 only reads the headers and nothing ahead: that saves less time.
 
@@ -133,7 +133,9 @@ only reads the headers and nothing ahead: that saves less time.
 - several files with C and C++ mixed, with `-g`, `-l` or an archive, or with `.c` and `.o` files mixed
 - several C files where the order matters and the changed one is not the last: code that runs before `main`, tables made
   with `section` attributes, and two different versions of one weak or inline function
-- several files, when the compiler has something to say about any of them
+- several files, when the compiler has something to say about any of them, and a single file when it has something to say
+  about one of its headers, such as a warning that `-Wall` turns on
+- a file with a header that leaves a namespace or an `extern "C"` open
 
 After three versions in a row that a helper could not compile, the file gets no helper for 10 minutes.
 

@@ -772,6 +772,8 @@ class Parser {
     void add_template_cands(TemplateDef* first, Vec<Expr*>& args, const Vec<TArg>* explicit_args, Vec<Func*>& cands);
     bool names_user_type(Type* t, int depth = 0) const;
     void ask_name(u32 sym, const Vec<Expr*>& args);
+    void ask_operator(u32 sym, const Vec<Expr*>& operands);
+    void asks_nearer(u32 sym, u32 ns);
     void asks_in(u32 sym, u32 ns);
     void asks_from(u32 sym, u32 ns);
     void directive_ahead(u32 in, u32 target);
@@ -780,6 +782,29 @@ class Parser {
     void adds_to(const TemplateDef* t) const {
         if (resumed && ahead_ && t->pos < rest_at_ && !in_runtime()) [[unlikely]] give_up();
     }
+    // The rest of the file declares a name that a function of the headers has looked up while reading ahead.
+    void declares(u32 sym) const {
+        if (!resumed || !ahead_ || in_runtime()) [[likely]] return;
+        if (auto it = asked_names_.find(sym); it != asked_names_.end() && contains(it->second, ns_effective(cur_ns_))) give_up();
+    }
+    // The rest of the file may give a variable of the headers what makes it a constant, or an array its size. What was read
+    // ahead did without.
+    class Settles {
+       public:
+        Settles(const Parser* p, const Var* g)
+            : g_(resumed && p->ahead_ && p->ahead_user_ && p->cxx() && p->pos_ >= p->rest_at_ && !p->in_runtime() ? g : nullptr),
+              constant_(g_ && constant()), sized_(g_ && sized()) {}
+        Settles(const Settles&) = delete;
+        ~Settles() {
+            if (g_ && (constant() != constant_ || sized() != sized_)) [[unlikely]] give_up();
+        }
+
+       private:
+        bool constant() const { return g_->is_const && (g_->const_init || g_->const_image || g_->const_agg); }
+        bool sized() const { return g_->ty->kind != TypeKind::Array || g_->ty->count >= 0; }
+        const Var* g_;
+        bool constant_, sized_;
+    };
     void adl_cands(u32 sym, Vec<Expr*>& args, const Entry* seen, Vec<TArg>* explicit_args, Vec<Func*>& cands);
     struct AdlSet {
         Vec<Type*> tys;
@@ -852,6 +877,7 @@ class Parser {
     bool lib_base_method(Type* cls, u32 name);
     Func* declare_func(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params);
     Func* declare_func_impl(u32 name, Type* ty, SrcLoc loc, Vec<Var*>& params);
+    bool declared_the_same(u32 name, Type* ty, const ParamCv& cv) const;
     int inline_ns_redeclared(const Func* f, u32 sym, u32 ns, SrcLoc loc);
     Var* new_var(u32 name, Type* ty);
     Func* internal_func(u32 name, Type* ret, const Vec<Type*>& ps, InitList<const char*> names = {});
@@ -4010,6 +4036,7 @@ class Parser {
     // namespaces it looked in, and whether any body was more than the library's own.
     UnorderedMap<u32, Vec<u32>> asked_names_;
     bool ahead_user_ = false;
+    bool rest_attributes_ = false;  // the rest of the file has attributes, which can belong to a function of the headers
     struct Use {
         Func *by, *f;
         enum Kind : u8 { Call, Run, Unevaluated } kind;  // Run: by the compiler. Unevaluated: as in sizeof(f()).
@@ -5380,6 +5407,7 @@ class Parser {
         bool defined = false, scoped = false, user_scoped = false, fixed = false, anon = false, lib = false;
         bool c = false, c_fwd = false;
         bool c_fwd_packed = false;
+        bool before_rest = false;  // as in StructDef
     };
     UnorderedMap<const Type*, EnumDef> enums_;
     u32 enum_count_ = 0;

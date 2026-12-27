@@ -2929,7 +2929,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (sccs[s].size() > 1) members += sccs[s].size();
         }
         usize threads = thread_count(sccs.size() + members, work * work_ns);
-        by_level = threads <= 1;
+        // In a large program each level has enough to do, and the threads would mostly wait for the lock of the queue.
+        constexpr usize many = 4096;
+        by_level = threads <= 1 || sccs.size() > many;
         if (!by_level) {
             u64 start = loop_stats_on ? loop_clock() : 0;
             order.emplace(level, scc_of, callee_ids, call_sites, hidden);
