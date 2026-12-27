@@ -36,9 +36,11 @@ memory and ends after 10 minutes without work; [Kept headers](docs/command-line.
 | FTLC itself | `-O0` | – | 19.7 s | 774 ms | **657 ms** | **TBD** |
 | FTLC itself | `-O3` | – | 79.4 s | 1.54 s | **1.37 s** | **TBD** |
 
-Time from source to finished program on an Apple M4 with nothing else running; less is better. The last column is the time
-to build again after a small change to one file. FTLC takes as long as for a full compile then. TBD: how the last
-column was measured. GCC cannot build FTLC on a Mac.
+Time from source to finished program on an Apple M4 with nothing else running; less is better. The last column is a
+build that starts 0.3 seconds after a small change to one file was saved. By then the helper has done most of the work.
+When the build starts in the same moment as the file is saved, it takes about half as long as a full compile. With FTLC
+it takes as long as a full compile either way. FTLC's own source is one file that includes all the others, so each edit
+compiles all of it. GCC cannot build it on a Mac.
 
 The [full results](benchmarks/m4.txt) have more programs and every run, and [Benchmarks](docs/benchmarks.md) says how
 they were made.
