@@ -3815,9 +3815,11 @@ struct Preprocessor {
         next_rank(in[0].line);
     }
     bool next_unit() {
-        if (!program_files || program_files->units.empty() || paused) return false;
+        if (!program_files || program_files->units.empty()) return false;
         if (!open_ifs.empty()) end_of_input_in_group(open_ifs.back());
-        if (pause_at_end && unit_at + 1 == program_files->units.size()) [[unlikely]] {
+        const bool after_rest = exchange(paused, false);
+        if (after_rest) header_pause->in_rest = false;
+        else if (pause_at_end && unit_at == header_pause->unit) [[unlikely]] {
             // The rest of this file is still to come, and needs its macros.
             if (share) note_unit_reads();
             paused = true;
@@ -3825,7 +3827,7 @@ struct Preprocessor {
         }
         restore(unit_saved);
         next_counter = 0, pushed_macros.clear(), user_macros.clear(), poisoned.clear();
-        if (share) note_unit_reads();
+        if (share && !after_rest) note_unit_reads();
         if (++unit_at == program_files->units.size()) return false;
         static const u32 sym_tu_end = interner().intern("__ftl_tu_end");
         Token end = in[i];

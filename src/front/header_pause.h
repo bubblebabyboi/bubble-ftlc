@@ -74,10 +74,13 @@ struct HeaderPause {
     }
     // The compile writes an object, which lists what the file uses: nothing in it may come from an older version.
     bool exact_uses = false;
-    // A link of several files: the one that changes comes last, and `place` is where it stood. Whatever goes by the order
-    // of the files gives up when it is not the last one anyway.
-    usize units = 0, place = 0;
+    // A program of several files, and which of them is paused. In C++ that is the place of the file: those after it are
+    // read again each time. In C the file is moved to the end, and `place` is where it stood. Whatever goes by the order of
+    // the files gives up then.
+    usize units = 0, unit = 0, place = 0;
     bool moved = false;
+    // Strings in the files after the paused one.
+    usize later_strings = 0;
     Shared<void> state;
 };
 inline HeaderPause* header_pause = nullptr;

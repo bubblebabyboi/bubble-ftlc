@@ -632,7 +632,7 @@ static int meanings(const std::string& ftlc) {
 }
 
 // Programs of several files, where one object file changes and the rest is linked again: with a helper that has read the
-// other files, and without one. The helper puts the changed file last, so everything that goes by the order of the files
+// other files, and without one. In C the helper puts the changed file last, so everything that goes by the order of the files
 // is in here. `sources` gives the source files to one command, and no object files.
 static int links(const std::string& ftlc, bool sources_only) {
     const std::string mode = sources_only ? "sources" : "links";

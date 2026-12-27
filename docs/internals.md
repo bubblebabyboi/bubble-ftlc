@@ -87,8 +87,9 @@ same files in the same order, and finds them by name (`HeaderPause::files`).
 which hold their source. In C the helper moves the file that changed last to the end and pauses after its headers
 (`pause_link()`). Everything that goes by the order of the files calls `give_up()` when the changed file was not the last
 one: start-up code, tables in sections, a name that only another file declares, and the choice between two versions of a
-weak or inline function. See `Parser::check_order()` and `first_one_counts()`. In C++ too much goes by the order, so there
-the changed file has to be the last one already.
+weak or inline function. See `Parser::check_order()` and `first_one_counts()`. In C++ too much goes by the order. There
+the helper pauses at the place where the file is (`HeaderPause::unit`), after the headers of the file and everything before
+it, and the new process reads the files after it once more.
 
 After it has answered, the process leaves the machine code of the program's functions in memory that it shares with the
 helper. The next one takes the code of each function whose hash is still the same, as `--cache` does with a file. The
