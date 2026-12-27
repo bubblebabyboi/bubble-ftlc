@@ -402,6 +402,13 @@ static int edits(const std::string& ftlc) {
                 }
                 if (!by_helper) std::this_thread::sleep_for(std::chrono::milliseconds(700));
             }
+            // None of the common changes gives a header another meaning, so the helper may go on reading ahead.
+            if (!j.changes && fs::exists(dir / "c" / "headers"))
+                for (const auto& e : fs::directory_iterator(dir / "c" / "headers"))
+                    if (e.path().extension() == ".plain") {
+                        std::lock_guard lock(mu);
+                        ++wrong, std::println("FAIL {} {}: the helper does not read ahead any more", j.name, j.options[0]);
+                    }
             // The helper ends when its place is gone.
             fs::remove_all(dir / "c");
         }

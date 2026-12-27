@@ -1804,6 +1804,13 @@ static bool ends_template_args(const Vec<Token>& toks, usize at) {
 // What a function of the headers can find in the rest of the file, when an ordinary compile reads its body at the end.
 void Parser::asks_ahead(const Func* f) {
     ahead_user_ |= !f->runtime || (f->cls && names_user_type(f->cls)) || (f->inst_of && names_user_type(f->ty));
+    // Members after a . or ->, which are not looked up like other names.
+    if (!f->runtime && f->lazy)
+        for (usize k = f->lazy->pos, d = 0; toks_[k].kind != Tok::Eof; ++k) {
+            d += toks_[k].kind == Tok::LBrace;
+            if (toks_[k].kind == Tok::Ident) read_names_.insert(toks_[k].sym);
+            if ((toks_[k].kind == Tok::RBrace && --d == 0) || (!d && toks_[k].kind == Tok::Semi)) break;
+        }
     if (f->runtime || !f->lazy || !(f->inst_of || (f->cls && f->cls->is_struct() && (f->cls->sd->tmpl || in_class_instance(f->cls))))) return;
     // An instance calls functions by name: those of the nearest namespace that has any.
     int d = 0;

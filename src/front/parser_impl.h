@@ -787,12 +787,18 @@ class Parser {
         if (!resumed || !ahead_ || in_runtime()) [[likely]] return;
         if (auto it = asked_names_.find(sym); it != asked_names_.end() && contains(it->second, ns_effective(cur_ns_))) give_up();
     }
+    // Whether something that was read ahead has the name of a variable in it.
+    bool has_read(const Var* g) const {
+        StringView n = interner().name(g->name);
+        if (usize at = n.rfind(':'); at != StringView::npos) n.remove_prefix(at + 1);
+        return read_names_.contains(interner().intern(n));
+    }
     // The rest of the file may give a variable of the headers what makes it a constant, or an array its size. What was read
     // ahead did without.
     class Settles {
        public:
         Settles(const Parser* p, const Var* g)
-            : g_(resumed && p->ahead_ && p->ahead_user_ && p->cxx() && p->pos_ >= p->rest_at_ && !p->in_runtime() ? g : nullptr),
+            : g_(resumed && p->ahead_ && p->ahead_user_ && p->cxx() && p->pos_ >= p->rest_at_ && !p->in_runtime() && p->has_read(g) ? g : nullptr),
               constant_(g_ && constant()), sized_(g_ && sized()) {}
         Settles(const Settles&) = delete;
         ~Settles() {
@@ -4035,6 +4041,7 @@ class Parser {
     // The functions that a body read ahead has looked for by the type of an argument or as part of a template, with the
     // namespaces it looked in, and whether any body was more than the library's own.
     UnorderedMap<u32, Vec<u32>> asked_names_;
+    UnorderedSet<u32> read_names_;  // all names in expressions that were read ahead
     bool ahead_user_ = false;
     bool rest_attributes_ = false;  // the rest of the file has attributes, which can belong to a function of the headers
     struct Use {
