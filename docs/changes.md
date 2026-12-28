@@ -65,7 +65,7 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
 - The search for names that nothing declares goes over a C++ program once, on several threads. The functions that make calls through
   pointers are built once for all files of a C program.
 - Fixed: a function with several pointers to constant objects could get its constants in another order from one compile to the
-  next. The program did the same. FTLC has this too.
+  next. The program did the same. FTLC has fixed this too.
 - Inlining at `-O0` skips the functions that get nothing inlined, and does the others in one step.
 - Functions are inlined as soon as the ones they call are done, and C programs of several files read a header once even if
   different paths lead to it.

@@ -1368,7 +1368,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (const Inst* u : uses_[i->id])
                 if (u->block != i->block) f_.cross_valid = false;
         };
-        Scratch<Vec<Inst*>> chains, adds, globals;
+        // The instructions that the steps below look at, each kind in program order.
+        Scratch<Vec<Inst*>> chains, adds, globals, lows, selects, merges, scaled, operands, products;
         auto list = [&](Inst* i) {
             bool word = i->ty == Ty::I32, wide = i->ty == Ty::I64;
             switch (i->op) {
@@ -1377,22 +1378,64 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     break;
                 case Op::Add:
                     if (wide) adds.push_back(i);
+                    if (optimized_ && (word || wide)) merges.push_back(i);
                     break;
-                case Op::And:
+                case Op::Xor:
+                    if (optimized_ && (word || wide)) merges.push_back(i);
+                    break;
                 case Op::Or:
                     if (word) chains.push_back(i);
+                    if (optimized_ && (word || wide)) merges.push_back(i);
+                    break;
+                case Op::And:
+                    if (word) chains.push_back(i);
+                    if (word || wide) operands.push_back(i);
+                    break;
+                case Op::Trunc:
+                    if (word) lows.push_back(i);
+                    break;
+                case Op::Select:
+                    if (word || wide) selects.push_back(i);
+                    break;
+                case Op::Shl:
+                    if (optimized_ && wide) scaled.push_back(i);
+                    [[fallthrough]];
+                case Op::Shr:
+                case Op::Sar:
+                case Op::Rotl:
+                    if ((word || wide) && i->ops[1]->op == Op::Const) operands.push_back(i);
+                    break;
+                case Op::Mul:
+                case Op::Not:
+                    if (word || wide) operands.push_back(i);
+                    break;
+                case Op::ZExt:
+                    if (wide && i->ops[0]->ty == Ty::I32) lows.push_back(i);
+                    [[fallthrough]];
+                case Op::SExt:
+                case Op::SExt8:
+                case Op::ZExt8:
+                    if (word || wide) operands.push_back(i);
+                    break;
+                case Op::SExt16:
+                case Op::ZExt16:
+                    if (word || wide) operands.push_back(i);
+                    if (optimized_) merges.push_back(i);
+                    break;
+                case Op::FMul:
+                case Op::FSub:
+                case Op::FNeg:
+                    products.push_back(i);
                     break;
                 default: break;
             }
         };
-        bool floats = false;
         for (Block* b : f_.blocks)
             for (Inst* i : b->insts) {
                 if (optimized_ && rematerializable(i)) materials_.push_back(i);
                 if (i->dead) continue;
                 list(i);
                 if (is_vec_ty(i->ty)) slot_ = 16;
-                floats |= is_fp(i->ty);
                 auto users = uses_[i->id];
                 for (Inst* o : i->ops)
                     if (skip_[o->id] != Fold::Remat && made_in_place(o)) skip_[o->id] = Fold::Remat;
@@ -1487,82 +1530,79 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return u->ty == Ty::I32 && ((u->op >= Op::Add && u->op <= Op::Shr) || u->op == Op::Rotl || u->op == Op::Bswap || u->op == Op::Clz
                                      || u->op == Op::Ctz || u->op == Op::Neg || u->op == Op::Not || (u->op == Op::Select && u->ops[0] != t));
         };
-        for (Block* b : f_.blocks)
-            for (Inst* i : b->insts) {
-                auto users = uses_[i->id];
-                bool low = i->op == Op::Trunc && i->ty == Ty::I32, wide = i->op == Op::ZExt && i->ty == Ty::I64 && i->ops[0]->ty == Ty::I32;
-                if (i->dead || (!low && !wide) || skip_[i->id] != Fold::None || users.empty() || skip_[i->ops[0]->id] != Fold::None) continue;
-                bool anywhere = optimized_ && wide && i->ops[0]->op != Op::Phi;
-                if (std::ranges::all_of(users, [&](const Inst* u) { return (u->block == b || anywhere) && (low ? low_reader(u, i) : value_reader(u, i)); }))
-                    fold_reader(i, Fold::Low);
-            }
-        for (Block* b : f_.blocks)
-            for (Inst* i : b->insts) {
-                if (i->dead || i->op != Op::Select || (i->ty != Ty::I32 && i->ty != Ty::I64)) continue;
-                Inst* x = i->ops[1];
-                Inst* y = i->ops[2];
-                auto arm = [&](const Inst* v) {
-                    return (v->op == Op::Add || v->op == Op::Sub) && v->ty == i->ty && v != i->ops[0] && sole_use(v, b)
-                        && std::ranges::all_of(v->ops, [&](const Inst* o) { return skip_[o->id] == Fold::None || skip_[o->id] == Fold::Remat; });
-                };
-                if (x != y && arm(x) && arm(y) && x->op != y->op && x->ops[0] == y->ops[0] && x->ops[1] == y->ops[1])
-                    fold_reader(x, Fold::Operand), fold_reader(y, Fold::Operand);
-                else if (x != y)
-                    for (Inst* v : {y, x})
-                        if (steps(v) && v->ty == i->ty && v != i->ops[0] && sole_use(v, b) && (v->ops.size() == 1 || skip_[v->ops[1]->id] == Fold::Remat)
-                            && skip_[v->ops[0]->id] == Fold::None) {
-                            fold_reader(v, Fold::Operand);
-                            break;
-                        }
-            }
-        auto plain = [&](const Inst* o) { return skip_[o->id] == Fold::None || skip_[o->id] == Fold::Remat || (skip_[o->id] == Fold::Low && skip_[o->ops[0]->id] != Fold::Operand); };
-        if (optimized_)
-            for (Block* b : f_.blocks)
-                for (Inst* i : b->insts) {
-                    if ((i->op == Op::ZExt16 || i->op == Op::SExt16) && !i->dead && skip_[i->id] == Fold::None) {
-                        auto own = [&](const Inst* v) { return v->ty == Ty::I32 && sole_use(v, b); };
-                        auto by8 = [](const Inst* v) { return v->ops[1]->is_const() && (v->ops[1]->imm & 31) == 8; };
-                        Inst* o = i->ops[0];
-                        if (o->op != Op::Or || !own(o) || chain_[o->id]) continue;
-                        Inst* p = o->ops[o->ops[0]->op != Op::Shl];
-                        Inst* q = o->ops[o->ops[0] == p];
-                        if (p->op != Op::Shl || (q->op != Op::Shr && q->op != Op::Sar) || !own(p) || !own(q) || !by8(p) || !by8(q)
-                            || p->ops[0] != q->ops[0] || !plain(p->ops[0]) || maybe_set(p->ops[0]) > 0xFFFF)
-                            continue;
-                        for (Inst* v : {o, p, q}) fold_reader(v, Fold::Operand);
-                        Insert n;
-                        n.base = p->ops[0], n.swap16 = true;
-                        insert_of_[i->id] = u32(inserts_.size()), inserts_.push_back(n);
-                        continue;
+        for (Inst* i : lows) {
+            Block* b = i->block;
+            auto users = uses_[i->id];
+            const bool low = i->op == Op::Trunc, wide = !low;
+            if (skip_[i->id] != Fold::None || users.empty() || skip_[i->ops[0]->id] != Fold::None) continue;
+            bool anywhere = optimized_ && wide && i->ops[0]->op != Op::Phi;
+            if (std::ranges::all_of(users, [&](const Inst* u) { return (u->block == b || anywhere) && (low ? low_reader(u, i) : value_reader(u, i)); }))
+                fold_reader(i, Fold::Low);
+        }
+        for (Inst* i : selects) {
+            Block* b = i->block;
+            Inst* x = i->ops[1];
+            Inst* y = i->ops[2];
+            auto arm = [&](const Inst* v) {
+                return (v->op == Op::Add || v->op == Op::Sub) && v->ty == i->ty && v != i->ops[0] && sole_use(v, b)
+                    && std::ranges::all_of(v->ops, [&](const Inst* o) { return skip_[o->id] == Fold::None || skip_[o->id] == Fold::Remat; });
+            };
+            if (x != y && arm(x) && arm(y) && x->op != y->op && x->ops[0] == y->ops[0] && x->ops[1] == y->ops[1])
+                fold_reader(x, Fold::Operand), fold_reader(y, Fold::Operand);
+            else if (x != y)
+                for (Inst* v : {y, x})
+                    if (steps(v) && v->ty == i->ty && v != i->ops[0] && sole_use(v, b) && (v->ops.size() == 1 || skip_[v->ops[1]->id] == Fold::Remat)
+                        && skip_[v->ops[0]->id] == Fold::None) {
+                        fold_reader(v, Fold::Operand);
+                        break;
                     }
-                    bool merges = i->op == Op::Or || i->op == Op::Add || i->op == Op::Xor;
-                    if (i->dead || !merges || skip_[i->id] != Fold::None || chain_[i->id] || (i->ty != Ty::I32 && i->ty != Ty::I64)) continue;
-                    Vec<Inst*> folds;
-                    Insert n;
-                    if (!merge_bits(i, [&](const Inst* v) { return v->ty == i->ty && sole_use(v, b); }, plain, n, folds)) continue;
-                    for (Inst* v : folds) fold_reader(v, Fold::Operand);
-                    insert_of_[i->id] = u32(inserts_.size()), inserts_.push_back(n);
-                }
-        if (optimized_)
-            for (Block* b : f_.blocks)
-                for (Inst* i : b->insts) {
-                    auto users = uses_[i->id];
-                    if (i->dead || i->op != Op::Shl || i->ty != Ty::I64 || skip_[i->id] != Fold::None || users.size() < 2 || users.size() > 8
-                        || i->ops[1]->op != Op::Const || u64(i->ops[1]->imm) - 1 > 3 || !plain(i->ops[0]))
-                        continue;
-                    i64 k = i->ops[1]->imm;
-                    if (!std::ranges::all_of(users, [&](Inst* u) {
-                            if (u->ty != Ty::I64 || u->ops.size() != 2 || u->ops[0] == u->ops[1] || insert_of_[u->id]) return false;
-                            const Inst* o = u->ops[u->ops[0] == i];
-                            if (u->op == Op::Add && skip_[u->id] == Fold::Address)
-                                return u->ops[1] == i && skip_[o->id] == Fold::None
-                                    && std::ranges::all_of(uses_[u->id], [&](Inst* m) { return mem_user(m, u) && i64(access_log2(m)) == k; });
-                            return (u->op == Op::Add || (u->op == Op::Sub && u->ops[1] == i)) && skip_[u->id] == Fold::None && plain(o)
-                                && o->op != Op::Const;
-                        }))
-                        continue;
-                    fold_reader(i, Fold::Operand);
-                }
+        }
+        auto plain = [&](const Inst* o) { return skip_[o->id] == Fold::None || skip_[o->id] == Fold::Remat || (skip_[o->id] == Fold::Low && skip_[o->ops[0]->id] != Fold::Operand); };
+        for (Inst* i : merges) {
+            Block* b = i->block;
+            if ((i->op == Op::ZExt16 || i->op == Op::SExt16) && skip_[i->id] == Fold::None) {
+                auto own = [&](const Inst* v) { return v->ty == Ty::I32 && sole_use(v, b); };
+                auto by8 = [](const Inst* v) { return v->ops[1]->is_const() && (v->ops[1]->imm & 31) == 8; };
+                Inst* o = i->ops[0];
+                if (o->op != Op::Or || !own(o) || chain_[o->id]) continue;
+                Inst* p = o->ops[o->ops[0]->op != Op::Shl];
+                Inst* q = o->ops[o->ops[0] == p];
+                if (p->op != Op::Shl || (q->op != Op::Shr && q->op != Op::Sar) || !own(p) || !own(q) || !by8(p) || !by8(q)
+                    || p->ops[0] != q->ops[0] || !plain(p->ops[0]) || maybe_set(p->ops[0]) > 0xFFFF)
+                    continue;
+                for (Inst* v : {o, p, q}) fold_reader(v, Fold::Operand);
+                Insert n;
+                n.base = p->ops[0], n.swap16 = true;
+                insert_of_[i->id] = u32(inserts_.size()), inserts_.push_back(n);
+                continue;
+            }
+            const bool merges_bits = i->op == Op::Or || i->op == Op::Add || i->op == Op::Xor;
+            if (!merges_bits || skip_[i->id] != Fold::None || chain_[i->id] || (i->ty != Ty::I32 && i->ty != Ty::I64)) continue;
+            Vec<Inst*> folds;
+            Insert n;
+            if (!merge_bits(i, [&](const Inst* v) { return v->ty == i->ty && sole_use(v, b); }, plain, n, folds)) continue;
+            for (Inst* v : folds) fold_reader(v, Fold::Operand);
+            insert_of_[i->id] = u32(inserts_.size()), inserts_.push_back(n);
+        }
+        for (Inst* i : scaled) {
+            Block* b = i->block;
+            auto users = uses_[i->id];
+            if (skip_[i->id] != Fold::None || users.size() < 2 || users.size() > 8
+                || i->ops[1]->op != Op::Const || u64(i->ops[1]->imm) - 1 > 3 || !plain(i->ops[0]))
+                continue;
+            i64 k = i->ops[1]->imm;
+            if (!std::ranges::all_of(users, [&](Inst* u) {
+                    if (u->ty != Ty::I64 || u->ops.size() != 2 || u->ops[0] == u->ops[1] || insert_of_[u->id]) return false;
+                    const Inst* o = u->ops[u->ops[0] == i];
+                    if (u->op == Op::Add && skip_[u->id] == Fold::Address)
+                        return u->ops[1] == i && skip_[o->id] == Fold::None
+                            && std::ranges::all_of(uses_[u->id], [&](Inst* m) { return mem_user(m, u) && i64(access_log2(m)) == k; });
+                    return (u->op == Op::Add || (u->op == Op::Sub && u->ops[1] == i)) && skip_[u->id] == Fold::None && plain(o)
+                        && o->op != Op::Const;
+                }))
+                continue;
+            fold_reader(i, Fold::Operand);
+        }
         auto fold_scaled = [&](const Inst* i, const Block* b) {
             Inst* x = i->ops[0];
             if (i->op == Op::Shl && u64(i->ops[1]->imm) <= 4 && extend_of(x) >= 0 && sole_use(x, b) && plain(x->ops[0]))
@@ -1606,70 +1646,69 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     Inst* u = uses_[i->id][0];
                     if (folds_in_add(u, i) && (!is_even_mul(i) || long_operands(i)) && skip_[u->ops[u->ops[0] == i]->id] == Fold::None) fold_reader(i, Fold::Operand);
                 }
-        for (Block* b : f_.blocks)
-            for (Inst* i : b->insts) {
-                if (i->dead || skip_[i->id] != Fold::None || chain_[i->id] || (i->ty != Ty::I32 && i->ty != Ty::I64)) continue;
-                bool ror = i->op == Op::Rotl && i->ops[1]->op == Op::Const;
-                bool shift = ror || ((i->op == Op::Shl || i->op == Op::Shr || i->op == Op::Sar) && i->ops[1]->op == Op::Const);
-                bool ext = extend_of(i) >= 0 && (i->ty == Ty::I64 || (i->op != Op::SExt && i->op != Op::ZExt));
-                if ((i->op != Op::Mul && i->op != Op::And && i->op != Op::Not && !shift && !ext) || !sole_use(i, b)
-                    || (i->ops.size() == 2 && i->ops[0] == i->ops[1]))
-                    continue;
-                Inst* u = uses_[i->id][0];
-                Inst* t = u;
-                if (u->op == Op::Trunc && skip_[u->id] == Fold::Low && uses_[u->id].size() == 1) t = uses_[u->id][0];
-                if (skip_[t->id] == Fold::None && bitfield(t, i) && !(extend_of(i) >= 0 && scales_operand(t, b)) && plain(i->ops[i->op == Op::And && i->ops[0]->op == Op::Const])) {
-                    fold_reader(i, Fold::Operand);
-                    continue;
-                }
-                if (i->op != Op::Mul && i->op != Op::And && !plain(i->ops[0])) continue;
-                if (adds_shifted(i) || (adds_shifted(u) && i->op == Op::SExt)) continue;
-                if (i->op == Op::And) {
-                    Inst* z = i->ops[i->ops[0]->is_const(1)];
-                    bool neg = (u->op == Op::Neg && skip_[u->id] == Fold::None) || (u->op == Op::Sub && u->ops[0]->is_const(0) && u->ops[1] == i);
-                    bool bit = neg && (i->ops[0]->is_const(1) || i->ops[1]->is_const(1))
-                        && (plain(z) || (skip_[z->id] == Fold::Operand && (z->op == Op::Shr || z->op == Op::Sar)));
-                    if (bit || ((u->op == Op::Eq || u->op == Op::Ne) && u->ops[0] == i && u->ops[1]->is_const(0) && !ccmp_[u->id]
-                                && plain(i->ops[0]) && plain(i->ops[1])))
-                        fold_reader(i, Fold::Operand);
-                    continue;
-                }
-                if (u->op == Op::Neg && u->ty == i->ty && skip_[u->id] == Fold::None && (i->op == Op::Mul || (shift && !ror))) {
-                    fold_reader(i, Fold::Operand);
-                    continue;
-                }
-                if (is_int_compare(u->op) && !ccmp_[u->id] && u->ops[0]->ty == i->ty && u->ops[0] != u->ops[1] && (ext || (shift && !ror))) {
-                    if (const Inst* o = u->ops[u->ops[0] == i]; o->op == Op::Const || !plain(o)) continue;
-                    fold_reader(i, Fold::Operand);
-                    fold_scaled(i, b);
-                    continue;
-                }
-                if (u->ty != i->ty || skip_[u->id] != Fold::None || u->ops.size() != 2 || u->ops[0] == u->ops[1]) continue;
-                bool second = u->ops[1] == i;
-                if (u->op == Op::Mul && i->op == Op::SExt && i->ty == Ty::I64) {
-                    if (const Inst* o = u->ops[!second]; fits_word(o, true) && (plain(o) || o->op == Op::SExt)) fold_reader(i, Fold::Operand);
-                    continue;
-                }
-                bool add_sub = u->op == Op::Add || (u->op == Op::Sub && second);
-                bool logic = u->op == Op::And || u->op == Op::Or || u->op == Op::Xor;
-                bool ok = i->op == Op::Mul ? add_sub : ext ? add_sub : i->op == Op::Not || ror ? logic : add_sub || logic;
-                Inst* other = u->ops[second ? 0 : 1];
-                if (!ok || !plain(other)) continue;
-                bool ubfx = u->op == Op::And && (i->op == Op::Shr || i->op == Op::Sar) && other->op == Op::Const && other->imm > 0
-                    && std::has_single_bit(u64(other->imm) + 1);
-                if (other->op == Op::Const && skip_[other->id] == Fold::Remat && !ubfx) continue;
+        for (Inst* i : operands) {
+            Block* b = i->block;
+            if (skip_[i->id] != Fold::None || chain_[i->id]) continue;
+            bool ror = i->op == Op::Rotl && i->ops[1]->op == Op::Const;
+            bool shift = ror || ((i->op == Op::Shl || i->op == Op::Shr || i->op == Op::Sar) && i->ops[1]->op == Op::Const);
+            bool ext = extend_of(i) >= 0 && (i->ty == Ty::I64 || (i->op != Op::SExt && i->op != Op::ZExt));
+            if ((i->op != Op::Mul && i->op != Op::And && i->op != Op::Not && !shift && !ext) || !sole_use(i, b)
+                || (i->ops.size() == 2 && i->ops[0] == i->ops[1]))
+                continue;
+            Inst* u = uses_[i->id][0];
+            Inst* t = u;
+            if (u->op == Op::Trunc && skip_[u->id] == Fold::Low && uses_[u->id].size() == 1) t = uses_[u->id][0];
+            if (skip_[t->id] == Fold::None && bitfield(t, i) && !(extend_of(i) >= 0 && scales_operand(t, b)) && plain(i->ops[i->op == Op::And && i->ops[0]->op == Op::Const])) {
                 fold_reader(i, Fold::Operand);
-                if (add_sub) fold_scaled(i, b);
+                continue;
             }
-        for (Block* b : f_.blocks)
-            for (Inst* i : b->insts) {
-                if (!floats) break;
-                if (i->dead || !is_fp(i->ty) || !sole_use(i, b) || !std::ranges::all_of(i->ops, plain)) continue;
-                const Inst* u = uses_[i->id][0];
-                if (skip_[u->id] != Fold::None || u->ty != i->ty) continue;
-                if ((i->op == Op::FMul && u->op == Op::FNeg) || (i->op == Op::FSub && u->op == Op::FAbs) || (i->op == Op::FNeg && u->op == Op::FFma))
+            if (i->op != Op::Mul && i->op != Op::And && !plain(i->ops[0])) continue;
+            if (adds_shifted(i) || (adds_shifted(u) && i->op == Op::SExt)) continue;
+            if (i->op == Op::And) {
+                Inst* z = i->ops[i->ops[0]->is_const(1)];
+                bool neg = (u->op == Op::Neg && skip_[u->id] == Fold::None) || (u->op == Op::Sub && u->ops[0]->is_const(0) && u->ops[1] == i);
+                bool bit = neg && (i->ops[0]->is_const(1) || i->ops[1]->is_const(1))
+                    && (plain(z) || (skip_[z->id] == Fold::Operand && (z->op == Op::Shr || z->op == Op::Sar)));
+                if (bit || ((u->op == Op::Eq || u->op == Op::Ne) && u->ops[0] == i && u->ops[1]->is_const(0) && !ccmp_[u->id]
+                            && plain(i->ops[0]) && plain(i->ops[1])))
                     fold_reader(i, Fold::Operand);
+                continue;
             }
+            if (u->op == Op::Neg && u->ty == i->ty && skip_[u->id] == Fold::None && (i->op == Op::Mul || (shift && !ror))) {
+                fold_reader(i, Fold::Operand);
+                continue;
+            }
+            if (is_int_compare(u->op) && !ccmp_[u->id] && u->ops[0]->ty == i->ty && u->ops[0] != u->ops[1] && (ext || (shift && !ror))) {
+                if (const Inst* o = u->ops[u->ops[0] == i]; o->op == Op::Const || !plain(o)) continue;
+                fold_reader(i, Fold::Operand);
+                fold_scaled(i, b);
+                continue;
+            }
+            if (u->ty != i->ty || skip_[u->id] != Fold::None || u->ops.size() != 2 || u->ops[0] == u->ops[1]) continue;
+            bool second = u->ops[1] == i;
+            if (u->op == Op::Mul && i->op == Op::SExt && i->ty == Ty::I64) {
+                if (const Inst* o = u->ops[!second]; fits_word(o, true) && (plain(o) || o->op == Op::SExt)) fold_reader(i, Fold::Operand);
+                continue;
+            }
+            bool add_sub = u->op == Op::Add || (u->op == Op::Sub && second);
+            bool logic = u->op == Op::And || u->op == Op::Or || u->op == Op::Xor;
+            bool ok = i->op == Op::Mul ? add_sub : ext ? add_sub : i->op == Op::Not || ror ? logic : add_sub || logic;
+            Inst* other = u->ops[second ? 0 : 1];
+            if (!ok || !plain(other)) continue;
+            bool ubfx = u->op == Op::And && (i->op == Op::Shr || i->op == Op::Sar) && other->op == Op::Const && other->imm > 0
+                && std::has_single_bit(u64(other->imm) + 1);
+            if (other->op == Op::Const && skip_[other->id] == Fold::Remat && !ubfx) continue;
+            fold_reader(i, Fold::Operand);
+            if (add_sub) fold_scaled(i, b);
+        }
+        for (Inst* i : products) {
+            Block* b = i->block;
+            if (!is_fp(i->ty) || !sole_use(i, b) || !std::ranges::all_of(i->ops, plain)) continue;
+            const Inst* u = uses_[i->id][0];
+            if (skip_[u->id] != Fold::None || u->ty != i->ty) continue;
+            if ((i->op == Op::FMul && u->op == Op::FNeg) || (i->op == Op::FSub && u->op == Op::FAbs) || (i->op == Op::FNeg && u->op == Op::FFma))
+                fold_reader(i, Fold::Operand);
+        }
         compute_positions();
         build_intervals(compute_live_out());
     }

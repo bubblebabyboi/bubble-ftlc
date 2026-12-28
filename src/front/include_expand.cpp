@@ -626,9 +626,9 @@ struct DirectiveMarks {
         const char* h = b + from;
         auto comment_end = [&](const char* z) {
             while ((z = Ftl::find_byte(z, stop, '/')) < stop && z[-1] != '*') ++z;
-            StringView comment(h, usize(min(z, stop) - h));
-            for (usize d = 0; (d = comment.find("define", d)) != StringView::npos;)
-                if (d += 6; usize(h - b) + d >= quiet) r.list.push_back(define_mark(t, usize(h - b) + d));
+            const char* comment_stop = min(z, stop);
+            for (const char* d = h; (d = Ftl::find_text_in(d, comment_stop, e, "define")) < comment_stop;)
+                if (d += 6; usize(d - b) >= quiet) r.list.push_back(define_mark(t, usize(d - b)));
             r.open = z >= stop;
             h = r.open ? stop : z + 1;
             code = usize(h - b);

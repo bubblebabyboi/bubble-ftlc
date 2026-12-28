@@ -193,7 +193,7 @@ template <class C, class Of> void Parser::declare_all(const C& names, Of of) {
                 stack.push_back(e);
                 scope.push_back(sym);
                 if (sym < lk_memo_.size()) lk_memo_[sym].ns = UINT32_MAX;
-                if (kind == EntryKind::Template) note_overload_decl(sym);
+                if (kind == EntryKind::Template) note_overload_decl(sym, true);
                 continue;
             }
         }

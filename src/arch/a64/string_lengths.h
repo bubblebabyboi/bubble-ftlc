@@ -26,14 +26,22 @@ static void tabulate_string_lengths(Module& m) {
     if (none_of(m.funcs, [](const Function* f) { return f->is_runtime && f->name == "strlen"; })
         || none_of(m.globals, [](const Global& g) { return g.relocs.size() >= 2 && g.relocs.size() * 8 == g.size && g.relocs[0].string_index >= 0; }))
         return;
-    for (Function* f : m.funcs) {
-        if (f->is_runtime) continue;
+    // Most functions have no such call: found on all threads.
+    Vec<u8> calls(m.funcs.size(), 0);
+    auto fits = [](const Inst* c) {
+        return c->op == Op::Call && c->ops.size() == 1 && c->callee && c->callee->is_runtime && !c->callee->user_body
+            && c->ops[0]->op == Op::Load && c->ops[0]->mem == Ty::I64 && c->callee->name == "strlen";
+    };
+    for_each_function(m, m.funcs, [&](const Function& f, usize k) {
+        calls[k] = !f.is_runtime && any_of(f.blocks, [&](const Block* b) { return any_of(b->insts, fits); });
+    });
+    for (usize fk = 0; fk < m.funcs.size(); ++fk) {
+        if (!calls[fk]) continue;
+        Function* f = m.funcs[fk];
         for (Block* b : f->blocks)
             for (usize k = 0; k < b->insts.size(); ++k) {
                 Inst* c = b->insts[k];
-                if (c->op != Op::Call || c->ops.size() != 1 || !c->callee || !c->callee->is_runtime || c->callee->user_body
-                    || c->callee->name != "strlen" || c->ops[0]->op != Op::Load || c->ops[0]->mem != Ty::I64)
-                    continue;
+                if (!fits(c)) continue;
                 Inst* p = c->ops[0]->ops[0];
                 Inst* off = nullptr;
                 if (p->op == Op::Add) {

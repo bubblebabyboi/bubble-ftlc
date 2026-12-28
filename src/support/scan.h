@@ -264,6 +264,26 @@ inline usize find_text(StringView text, StringView word, usize from = 0) {
     return text.find(word, from);
 #endif
 }
+// The same for many short pieces of a text: from p to e, where the text goes on up to `end`, which may be read, too. The
+// word has two or more characters. e if there is none.
+inline const char* find_text_in(const char* p, const char* e, const char* end, StringView word) {
+    const usize last = word.size() - 1;
+#ifdef FTL_SCAN_NEON
+    const uint8x16_t a = vdupq_n_u8(u8(word[0])), b = vdupq_n_u8(u8(word[last]));
+    for (; p + last < e && usize(end - p) >= last + 16; p += 16) {
+        const uint8x16_t both = vandq_u8(vceqq_u8(vld1q_u8(reinterpret_cast<const u8*>(p)), a),
+                                         vceqq_u8(vld1q_u8(reinterpret_cast<const u8*>(p + last)), b));
+        for (u64 z = ScanDetail::nibbles(both) & 0x1111111111111111; z; z &= z - 1) {
+            const char* q = p + std::countr_zero(z) / 4;
+            if (q + last >= e) return e;
+            if (std::memcmp(q, word.data(), word.size()) == 0) return q;
+        }
+    }
+#endif
+    if (p + last >= e) return e;
+    const usize at = StringView(p, usize(e - p)).find(word);
+    return at == StringView::npos ? e : p + at;
+}
 inline bool has_text(StringView text, StringView word) { return find_text(text, word) != StringView::npos; }
 
 }
