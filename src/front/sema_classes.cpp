@@ -29,6 +29,7 @@ usize Parser::template_args_end(usize k) {
     if (!ae) return 0;
     const Entry* en = lookup(toks_[k - 1].sym);
     Tok pre = toks_[k - 2].kind, post = toks_[ae].kind;
+    const bool concept_name = is_concept_sym(toks_[k - 1].sym);
     auto trait_v = [&] {
         StringView nm = interner().name(toks_[k - 1].sym);
         return nm.ends_with("_v") && type_trait_name(nm.substr(0, nm.size() - 2));
@@ -39,11 +40,11 @@ usize Parser::template_args_end(usize k) {
         const Entry* qe = toks_[k - 4].kind != Tok::ColonColon ? lookup(toks_[k - 3].sym) : nullptr;
         if (std_q || qn != cur_ns_ || (qe && qe->kind == EntryKind::Namespace)) {
             const Entry* m = lookup_in(qn, toks_[k - 1].sym);
-            if (m ? m->kind == EntryKind::Template : std_q && trait_v()) return ae;
+            if (m ? m->kind == EntryKind::Template : concept_name || (std_q && trait_v())) return ae;
         }
     }
-    if (!en && pre != Tok::ColonColon && trait_v()) return ae;
-    return (en && en->kind == EntryKind::Template) || pre == Tok::KwTemplate
+    if (!en && pre != Tok::ColonColon && (concept_name || trait_v())) return ae;
+    return (en && (en->kind == EntryKind::Template || en->kind == EntryKind::Type)) || pre == Tok::KwTemplate
             || (pre == Tok::ColonColon && (post == Tok::LParen || post == Tok::LBrace || post == Tok::ColonColon)
                 && (k < 4 || !lt_compares(k, nullptr)))
         ? ae
@@ -333,9 +334,8 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         Func* saved;
         bool& vt;
         bool sv_vt;
-        Func*& start_up;
-        ~InitRedirect() { slot = saved ? saved : start_up, vt = sv_vt; }
-    } redirect{global_init_, global_init_, in_vtmpl_, exchange(in_vtmpl_, true), start_up_};
+        ~InitRedirect() { slot = saved, vt = sv_vt; }
+    } redirect{global_init_, global_init_, in_vtmpl_, exchange(in_vtmpl_, true)};
     if (vds.is_tls && cxx() && !in_runtime()) global_init_ = tls_lazy_func(loc);
     if (is(Tok::Ident) && (peek().sym == sym_load_ || peek().sym == sym_load_lax_) && !any_dep) {
         --pos_;
@@ -837,13 +837,11 @@ StructDef* Parser::defining_argument(const StructDef* sd) const {
     for (const auto& [sym, a] : sd->bindings) {
         const Type* t = a.ty;
         while (t && (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref)) t = t->base;
-        if (t && t->is_struct() && t->sd && !t->sd->complete && being_defined(t->sd)) return t->sd;
+        if (t && t->is_struct() && t->sd && !t->sd->complete)
+            for (const Vec<StructDef*>* v : {&defining_, &basing_})
+                if (std::ranges::contains(*v, t->sd)) return t->sd;
     }
     return nullptr;
-}
-
-bool Parser::being_defined(StructDef* sd) const {
-    return std::ranges::contains(defining_, sd) || std::ranges::contains(basing_, sd);
 }
 
 void Parser::flush_static_inits(StructDef* owner) {
@@ -894,17 +892,12 @@ bool Parser::run_static_inits() {
 
 bool Parser::use_crtp_members() {
     usize n = lazy_queue_.size();
-    auto use_members = [&](Type* base) {
-        for (const auto& [sym, a] : base->sd->bindings)
-            if (a.ty && a.ty->is_struct() && a.ty->sd && a.ty->sd->user_class && is_base_of(base, a.ty, nullptr))
-                for (Func* f : a.ty->sd->methods.vec)
-                    if (f->in_class && !f->body) use(f);
-    };
     for (usize i = 0; i < deferred_static_inits_.size(); ++i)
         if (const DeferredStaticInit& d = deferred_static_inits_[i]; d.g && !d.owner && !d.g->referenced && !d.def)
-            use_members(d.cls);
-    for (usize i = 0; i < late_crtp_.size(); ++i)
-        if (late_crtp_[i].first->late) use_members(late_crtp_[i].second);
+            for (const auto& [sym, a] : d.cls->sd->bindings)
+                if (a.ty && a.ty->is_struct() && a.ty->sd && a.ty->sd->user_class && is_base_of(d.cls, a.ty, nullptr))
+                    for (Func* f : a.ty->sd->methods.vec)
+                        if (f->in_class && !f->body) use(f);
     return lazy_queue_.size() > n;
 }
 
@@ -2017,9 +2010,8 @@ void Parser::late_static_value(Var* g, const LateStatic& l) {
     StructDef* sd = l.cls->sd;
     const bool was_referenced = g->referenced;
     if (reading_ahead_) [[unlikely]] asks_ahead(l);
-    Override init_fn(global_init_, start_up_func());
-    const usize n_code = start_up_->body->list().size(), n_objs = static_objs_.size();
-    Override before(late_before_, min(late_before_, l.order));
+    Override init_fn(global_init_, l.init);
+    const usize n_objs = static_objs_.size();
     if (class_inst_depth_ >= max_inst_depth) inst_depth_exceeded("class", interner().name(sd->name));
     Vec<LambdaCtx*> lambdas = std::move(lambdas_);
     lambdas_.clear();
@@ -2054,8 +2046,6 @@ void Parser::late_static_value(Var* g, const LateStatic& l) {
     static_member_value(g, g->ty, init, l.how);
     static_dtor_only(g, n_objs, g->loc, l.how.lazy);
     global_temps(temps, g->loc);
-    if (const Vec<Stmt*>& code = start_up_->body->list(); late_before_ < n_code)
-        for (usize i = n_code; i < code.size(); ++i) late_order_.try_emplace(code[i], late_before_);
     pop_scope();
     restore(s);
     lambdas_ = std::move(lambdas);
@@ -2197,7 +2187,7 @@ void Parser::static_member_value(Var* g, Type* ft, Expr* init, const StaticInit&
 bool Parser::waits_for_class(const Type* cls) const {
     for (const Type* o = cls; o && o->is_struct(); o = o->sd->outer)
         if (!o->sd->complete) return true;
-    return any_of(cls->sd->bindings, [&](const auto& b) { return being_defined_in(b.second.ty); });
+    return any_of(cls->sd->bindings, [&](const auto& b) { return unfinished_class(b.second.ty) != nullptr; });
 }
 
 void Parser::check_field_init(Field& f, Type* st, bool report) {
@@ -3329,9 +3319,8 @@ Type* Parser::class_body(Type* st, u32 name) {
                 struct InitRedirect {
                     Func*& slot;
                     Func* saved;
-                    Func*& start_up;
-                    ~InitRedirect() { slot = saved ? saved : start_up; }
-                } redirect{global_init_, global_init_, start_up_};
+                    ~InitRedirect() { slot = saved; }
+                } redirect{global_init_, global_init_};
                 if (g->tls && cxx() && !in_runtime() && !fn_) {
                     Func* ti = tls_lazy_func(dloc);
                     g->tls_dyn = true;
@@ -3383,17 +3372,21 @@ Type* Parser::class_body(Type* st, u32 name) {
                 };
                 const StaticInit how{fname, is_constexpr || ds.is_constexpr, ds.is_const, is_inline || ds.is_inline,
                                      dyn, lazy_inst};
-                if (dyn && (how.is_constexpr || how.is_inline) && !g->tls && !ds.is_auto && !is_ctad_placeholder(ft)
-                    && ft->kind != TypeKind::Dep && late_statics && !in_pattern_ && !at_load()) {
-                    const usize order = start_up_ ? start_up_->body->list().size() : 0;
-                    g->late = arena().make<LateStatic>(st, pos_, order, cur_ns_, how);
+                // A comma can also be one between template arguments: then it is not certain where the initializer ends.
+                auto ends = [&](usize k) {
+                    return toks_[k].kind == Tok::Semi || (toks_[k + 1].kind == Tok::Ident && toks_[k + 2].kind == Tok::Assign);
+                };
+                if (const usize end = dyn && how.is_constexpr && !g->tls && !ds.is_auto && !is_ctad_placeholder(ft)
+                            && ft->kind != TypeKind::Dep && late_statics && !in_pattern_ && !at_load()
+                        ? initializer_end(pos_) : 0;
+                    end && ends(end) && asks_unfinished(pos_, end, true, true)) {
+                    g->late = arena().make<LateStatic>(st, pos_, global_init_func(), cur_ns_, how);
                     g->ty = ft;
                     g->data.assign(ft->size, 0);
-                    pos_ = initializer_end(pos_);
+                    pos_ = end;
                     prog_.globals.push_back(g);
                     name_static();
                     note_section(g, member_from, decl_end);
-                    if (!how.is_constexpr && defining_argument(sd)) late_crtp_.push_back({g, st});
                     continue;
                 }
                 if (dyn) {

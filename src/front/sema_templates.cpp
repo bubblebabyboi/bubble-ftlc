@@ -8027,12 +8027,56 @@ bool Parser::incomplete_class_in(const Type* t, int depth) {
     return false;
 }
 
-// The same, but only for a class that will be finished. One that is just declared may stay so in the whole program.
-bool Parser::being_defined_in(const Type* t, int depth) const {
+// The class that is being defined and that t is, is a member of or is made with. One that is only declared does not count: it
+// may stay so in the whole program. An instance that is only named so far counts if named is set.
+StructDef* Parser::unfinished_class(const Type* t, bool named, int depth) const {
     while (t && (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref || t->kind == TypeKind::Array)) t = t->base;
-    if (!t || !t->is_struct() || !t->sd) return false;
-    if (!t->sd->complete && being_defined(t->sd)) return true;
-    return depth > 0 && t->sd->tmpl && any_of(t->sd->bindings, [&](const auto& b) { return being_defined_in(b.second.ty, depth - 1); });
+    if (!t) return nullptr;
+    if (t->pack)
+        for (const Type* p : t->params)
+            if (StructDef* sd = unfinished_class(p, named, depth)) return sd;
+    for (; t && t->is_struct() && t->sd; t = t->sd->outer) {
+        if (!t->sd->complete
+            && ((named && t->sd->lazy) || std::ranges::contains(defining_, t->sd) || std::ranges::contains(basing_, t->sd)))
+            return t->sd;
+        if (depth > 0)
+            for (const auto& [sym, a] : t->sd->bindings)
+                if (StructDef* sd = unfinished_class(a.ty, named, depth - 1)) return sd;
+    }
+    return nullptr;
+}
+
+// Whether the code in [from, end) can ask about a class that is being defined, which has another answer when it is finished.
+bool Parser::asks_unfinished(usize from, usize end, bool pointers, bool named) const {
+    // X<T> in the template X<class T> is the class itself, but X<T, 1> is another one.
+    auto other_args = [&](usize k, const StructDef* sd) {
+        for (usize i = 0; i < sd->bindings.size(); ++i, ++k) {
+            if (toks_[++k].kind != Tok::Ident || toks_[k].sym != sd->bindings[i].first) return true;
+            if (toks_[k + 1].kind == Tok::Ellipsis) ++k;
+            if ((toks_[k + 1].kind == Tok::Comma) != (i + 1 < sd->bindings.size())) return true;
+        }
+        return false;
+    };
+    for (usize k = from; k < end; ++k) {
+        const Tok before = toks_[k - 1].kind, after = toks_[k + 1].kind;
+        if (toks_[k].kind != Tok::Ident || before == Tok::Dot || before == Tok::Arrow || before == Tok::ColonColon) continue;
+        if (!pointers && (after == Tok::Star || after == Tok::Amp || after == Tok::AmpAmp)) continue;
+        const u32 s = toks_[k].sym;
+        const Entry* e = lookup(s);
+        if (e && e->kind == EntryKind::Var && static_cast<const Var*>(e->p)->late) return true;
+        if (e && e->kind == EntryKind::Type) {
+            const Type* t = static_cast<const Type*>(e->p);
+            if (unfinished_class(t, named) && !(after == Tok::Lt && t->is_struct() && other_args(k + 1, t->sd))) return true;
+            continue;
+        }
+        // A function of a class that is made with an unfinished one asks for it.
+        for (StructDef* d : defining_)
+            if (any_of(d->bindings, [&](const auto& b) { return unfinished_class(b.second.ty, named) != nullptr; })
+                && (any_of(d->methods, [&](const Func* m) { return m->method == s; })
+                    || any_of(d->member_templates, [&](const TemplateDef* m) { return m->name == s; })))
+                return true;
+    }
+    return false;
 }
 
 bool Parser::sat_memo_key(const Vec<TArg>& args, String& key) {
@@ -9386,6 +9430,7 @@ void Parser::parse_lazy_body(Func* f) {
     no_gt_ = false;
     decl_types_lazy_ = in_type_arg_ = false;
     decl_rights_ = {};
+    Override requires_in(in_requires_, false);
     Vec<LambdaCtx*> sv_lambdas = std::move(lambdas_);
     lambdas_.clear();
     push_floor_scope();

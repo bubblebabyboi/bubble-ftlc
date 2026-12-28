@@ -14,9 +14,10 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
   The same for a class template, an enum or a constant that the header only declares, and for functions that only a
   `concept`, a `requires` or a default argument looks for.
   Builds of bubble-ftlc from before this change have the fault. Full compiles never had it.
-- Fixed: the initializer of an inline or `constexpr` static member of a class template was read together with the class. In
-  a base class that gets the derived class as its argument, `static constexpr bool sized = has_size<D>::value;` was always
-  false, and `sizeof(D)` an error. It is now read when something uses the member. FTLC has this too.
+- Fixed: a `constexpr` static member of a class template could ask about a class that was not finished. In a base class that
+  gets the derived class as its argument, `static constexpr bool sized = has_size<D>::value;` was always false, and
+  `sizeof(D)` an error. Such a member is now read when something uses it. A static member that is not `constexpr` still
+  asks too early. FTLC has this too.
 - Fixed: a trait such as `has_impl<T>` said yes to a private member, for the whole program, when a friend or a member of the
   class was the first to ask. A template now has the rights of its own class and its own friends, not of the code that uses
   it. FTLC has this too.

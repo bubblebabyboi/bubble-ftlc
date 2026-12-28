@@ -50,12 +50,12 @@ struct StaticInit {
     bool dyn;   // may be done when the program starts
     bool lazy;  // of a class template's instance: only if something uses the member
 };
-// An inline static data member of a class template's instance. Its initializer is read when something needs the value: it
-// may ask about a class that is not finished before that, such as the one that is derived from this one.
+// A constexpr static data member of a class template's instance whose initializer names a class that is not finished, such as
+// the one that is derived from this one. It is read when something needs the value.
 struct LateStatic {
     Type* cls;
     usize pos;
-    usize order;  // where in the start-up code it belongs
+    Func* init;  // the start-up code at that place, not that of a thread_local variable which needs the value
     u32 ns;
     StaticInit how;
 };
@@ -1772,13 +1772,6 @@ class Parser {
     bool reads_var(Expr* e, const Var* g, bool deref);
     void read_late_static(Var* g);
     void late_static_value(Var* g, const LateStatic& l);
-    // What the start-up code does for late members, and before which of its statements that belongs.
-    UnorderedMap<const Stmt*, usize> late_order_;
-    usize late_before_ = SIZE_MAX;
-    Vec<usize> start_up_order() const;
-    Vec<Pair<Var*, Type*>> late_crtp_;
-    Func* start_up_ = nullptr;  // global_init_, also while that is the function for thread_local variables
-    Func* start_up_func();
     Vec<StructDef*> basing_;
     StructDef* defining_argument(const StructDef* sd) const;
     void flush_static_inits(StructDef* owner);
@@ -1912,8 +1905,8 @@ class Parser {
     bool check_constraints_uncached(TemplateDef* td, const Vec<TArg>& args, DeduceWhy* why);
     bool sat_memo_key(const Vec<TArg>& args, String& key);
     static bool incomplete_class_in(const Type* t, int depth);
-    bool being_defined(StructDef* sd) const;
-    bool being_defined_in(const Type* t, int depth = 2) const;
+    StructDef* unfinished_class(const Type* t, bool named = false, int depth = 2) const;
+    bool asks_unfinished(usize from, usize end, bool pointers = true, bool named = false) const;
     bool deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, DeduceWhy* why, const CtadFixed* fixed = nullptr);
     bool never_deduces(Type* pat, const Vec<Expr*>& args, bool pack_param);
     bool class_arg_mismatch(TemplateDef* td, const Vec<Expr*>& args);

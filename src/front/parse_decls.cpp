@@ -3423,7 +3423,7 @@ bool Parser::names_unfinished(usize at) const {
         return any_of(defining_, [&](const StructDef* d) {
             return !d->is_closure
                 && (d->name == s || (d->tmpl && d->tmpl->name == s) || any_of(d->bindings, [&](const auto& b) {
-                        return b.first == s && being_defined_in(b.second.ty);
+                        return b.first == s && unfinished_class(b.second.ty) != nullptr;
                     }));
         });
     };
@@ -6934,20 +6934,15 @@ void Parser::leave_bodies(usize n) {
     outer_bodies_.resize(n);
 }
 
-Func* Parser::start_up_func() {
-    if (!start_up_) {
-        start_up_ = arena().make<Func>();
-        start_up_->name = interner().intern("__ftl_global_init");
-        start_up_->ty = func(void_type, {}, false);
-        start_up_->body = mk_stmt(StmtKind::Block, {});
-        start_up_->is_noexcept = start_up_->strict_noexcept = cxx();
-        prog_.funcs.push_back(start_up_);
-    }
-    return start_up_;
-}
-
 Func* Parser::global_init_func() {
-    if (!global_init_) global_init_ = start_up_func();
+    if (!global_init_) {
+        global_init_ = arena().make<Func>();
+        global_init_->name = interner().intern("__ftl_global_init");
+        global_init_->ty = func(void_type, {}, false);
+        global_init_->body = mk_stmt(StmtKind::Block, {});
+        global_init_->is_noexcept = global_init_->strict_noexcept = cxx();
+        prog_.funcs.push_back(global_init_);
+    }
     return global_init_;
 }
 
@@ -6965,7 +6960,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         ~TlsRedirect() {
             if (!on) return;
             if (p->global_init_->body->list().size() > before) g->tls_dyn = true;
-            p->global_init_ = saved ? saved : p->start_up_;
+            p->global_init_ = saved;
         }
     } redirect{this, g, g->tls && cxx() && !in_runtime(), global_init_, 0};
     if (redirect.on) global_init_ = tls_lazy_func(dloc), redirect.before = global_init_->body->list().size();

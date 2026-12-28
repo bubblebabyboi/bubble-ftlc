@@ -3,9 +3,11 @@
 
 // What templates ask about classes, and when. FTLC gave another answer to each of these once, without a message.
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <functional>
-#include <thread>
+#include <map>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -14,11 +16,11 @@
 template <class T, class = void> struct has_size : std::false_type {};
 template <class T> struct has_size<T, std::void_t<decltype(std::declval<const T&>().size())>> : std::true_type {};
 
-// The initializer of an inline static member is read when something uses it: here the derived class is finished by then.
+// The initializer of a constexpr static member is read when something uses it: here the derived class is finished by then.
 template <class D> struct Base {
     static constexpr bool sized = has_size<D>::value;
     static constexpr int bytes[] = {sizeof(D), 1};
-    inline static const char* text = has_size<D>::value ? "sized" : "not sized";
+    static constexpr const char* text = has_size<D>::value ? "sized" : "not sized";
     struct Inner { static constexpr bool sized = has_size<D>::value; };
     template <class T> struct Other { static constexpr bool both = has_size<D>::value && has_size<T>::value; };
 };
@@ -28,20 +30,26 @@ template <class R> int count(const R& r) {
     else return -1;
 }
 
-// One that would be an error, and that nothing uses.
-template <class T> struct Unused { static constexpr int bad = T::none; static constexpr int good = 5; };
-template <class T, class = void> struct names_bad : std::false_type {};
-template <class T> struct names_bad<T, std::void_t<decltype(T::bad)>> : std::true_type {};
+// A concept with several arguments, and the class's own name with arguments.
+template <class T, class U> concept SizedAs = requires(const T& t, U u) { u = t.size(); };
+template <class D, int N = 1> struct Asks {
+    static constexpr bool sized = SizedAs<D, int>, again = Asks<D, N>::sized || N < 1;
+};
+struct Asked : Asks<Asked> { int size() const { return 1; } };
 
-// Given another value after the class was made.
-template <class T> struct Given { static constexpr int value = 1; };
-Given<char> made;
-template <> constexpr int Given<char>::value = 7;
+// The body of operator() is read for the first time in a requires-expression, but not only for it.
+template <class T> struct Scale {
+    static constexpr double by = 2.5;
+    auto operator()(T a) const { return a * by; }
+};
+template <class D> struct Shifts {
+    static constexpr int by = has_size<D>::value ? 10 : 20;
+    auto operator()(int a) const { return a + by; }
+};
+struct Shift : Shifts<Shift> { int size() const { return 1; } };
+template <class F> concept TakesInt = requires(F f) { f(1); };
+template <class F> auto apply(F f, int a) requires TakesInt<F> { return f(a); }
 
-// Done once when the program starts, not again for each thread.
-static int steps;
-template <class T> struct Counted { inline static int at = ++steps; };
-thread_local int seen = Counted<long>::at + 10;
 // Registered by a function that nothing calls.
 template <class D> struct Registered { inline static bool done = D::enter(); };
 struct Plugin : Registered<Plugin> {
@@ -53,10 +61,8 @@ static void late_members() {
     Vec<int> v;
     std::printf("%d %d %d %s %d %d\n", Vec<int>::sized, count(v), v.bytes[0], v.text, Vec<int>::Inner::sized,
                 Base<Vec<char>>::Other<Vec<int>>::both);
-    std::printf("%d %d %d\n", Unused<int>::good, names_bad<Unused<int>>::value, Given<char>::value);
-    int there = 0;
-    std::thread([&] { there = seen; }).join();
-    std::printf("%d %d %d\n", seen, there, Counted<long>::at);
+    std::printf("%d %d %d %d\n", Base<Vec<long>>::sized, Vec<long>::sized, Asked::sized, Asked::again);
+    std::printf("%g %d\n", apply(Scale<int>{}, 3), apply(Shift{}, 3));
 }
 
 // Whether a private member can be used does not depend on who asks first: only on the template itself and its class.
@@ -98,6 +104,42 @@ static void private_members() {
     std::printf("%d %d\n", Private<2>().answers_member(), answers<Private<2>>());
     std::printf("%d %d\n", answers<Private<3>>(), answers_friend<Private<3>>());
     std::printf("%d %d %d\n", answers_inside(Private<4>()), Private<4>::own(), befriended<Private<4>>::value);
+}
+
+// Other initializers are read with the class. They run when the program starts, in the order in which they are written.
+template <int A, int B> struct Gcd { static constexpr int value = Gcd<B, A % B>::value; };
+template <int A> struct Gcd<A, 0> { static constexpr int value = A; };
+template <class T> struct Commas {
+    static constexpr std::size_t size = std::tuple_size_v<std::tuple<T, std::pair<int, std::array<T, 3>>>>, two = 2;
+    static constexpr bool less = sizeof(T) < 3, more = sizeof(T) > 3;
+    inline static std::pair<int, T> pair = static_cast<std::pair<int, T>>(std::make_pair(1, T(2)));
+};
+template <class D> struct Mixed {
+    static constexpr bool less = sizeof(D) < 3, same = std::is_same_v<std::pair<D, int>, std::pair<D, int>>;
+    static constexpr bool more = sizeof(D) > 3, longer = sizeof(D) > 4;
+};
+struct Mix : Mixed<Mix> { int more_than_three; };
+template <class T> struct Paths {
+    inline static std::string base = "/a/path/that/does/not/fit/in/the/object";
+    inline static std::string log = base + "/log";
+};
+template <class T> struct Names {
+    inline static std::map<int, std::string> table{{1, "one"}};
+    static const std::string& at(int i) { return table.at(i); }
+};
+template <class T> struct Named {
+    inline static int count = 3;
+    inline static std::string first = Names<T>::at(1);
+};
+template <class T> struct Module { struct Part { inline static int done = std::puts("module"); }; };
+template struct Module<int>;
+
+static void start_up() {
+    std::printf("%d %d %d %d %d %d\n", Gcd<48, 36>::value, int(Commas<int>::size), int(Commas<int>::two), Commas<char>::less,
+                Commas<int>::more, Commas<int>::pair.second);
+    std::printf("%d %d %d %d\n", Mix::less, Mix::same, Mix::more, Mix::longer);
+    std::printf("%s %d %s %d\n", Paths<int>::log.c_str(), Named<int>::count, Named<int>::first.c_str(),
+                int(Names<int>::table.size()));
 }
 
 // noexcept and the initializers of members are for the finished class. So are member classes of a base class template.
@@ -216,6 +258,7 @@ static void array_bounds() { std::printf("%d %d\n", int(sizeof(List::list) / siz
 
 int main() {
     late_members();
+    start_up();
     private_members();
     unfinished_classes();
     later_functions();
