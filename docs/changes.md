@@ -20,6 +20,7 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
 - Fixed: a trait such as `has_impl<T>` said yes to a private member, for the whole program, when a friend or a member of the
   class was the first to ask. A template now has the rights of its own class and its own friends, not of the code that uses
   it. FTLC has this too.
+- Fixed: a member function of a class inside a class template could not be defined outside if that class also had an alias.
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from
   using the header cache.
 - The compile already starts when the file is saved.
