@@ -638,7 +638,7 @@ void warm_memory() {}
 // processor is fast anyway.
 struct StayAwake {
 #if defined(__APPLE__) && !defined(__FTLC__) && defined(__aarch64__)
-    static constexpr int seconds = 20, max_seconds = 600;
+    static constexpr int seconds = 60, max_seconds = 600;
     Atomic<u64> until{0};
     Atomic<bool> compiling{false};
     dispatch_semaphore_t more = nullptr;
