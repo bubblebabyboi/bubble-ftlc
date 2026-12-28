@@ -146,6 +146,23 @@ for `#define` once, and not once for each macro that an `#include` uses.
 
 On an M4 SQLite compiles in 8% less time at `-O0` and 3% less at `-O3`, and Lua and zstd in 1 to 2% less.
 
+### Fewer walks over each function in the arm64 back end
+
+Before it writes code, the back end looks for instructions that can be folded into others, for what needs a place in the
+stack frame, and for the constants that need a register. It went over all instructions of a function 12 times or more for this.
+Now one walk puts the few instructions that each of these steps wants into lists. The live intervals and about 40 tables were
+also allocated again for each function; now each thread keeps them for its next function, as the x86-64 back end already did.
+Which functions always get the same constant as an argument is now found on several threads.
+
+On an M4 this takes 4 to 6% fewer cycles for C programs at `-O0`, and 3% for nlohmann/json.
+
+### What a thread has of its own
+
+On a Mac, each access to a `thread_local` variable calls a function. FTLC did that for every allocation, for every check that
+the stack is deep enough, and for each speculative step of the parser. Clang's builds now have all of this in one block, whose
+address is in the table of `pthread_setspecific()`. A register points to that table, so it takes two loads. This saves about 2% of
+the instructions of every compile, and about 1% of the time.
+
 ### Functions inlined without waiting for a whole level
 
 A function is inlined into its callers after it is finished itself. The compiler went through the program level by level, and
