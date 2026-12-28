@@ -10,15 +10,17 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
 - **It starts when you save.** The helper compiles a file as soon as it is saved, so the result is often ready before
   you ask for it.
 - **It keeps an idle Mac awake for a moment.** A Mac with nothing to do slows down so much that even a tiny program takes
-  several times as long. For 20 seconds after a save or a compile the helper prevents that, so the next compile of json is
-  done in 2.4 ms, not 10.7. It takes about 0.4 W, and `FTLC_STAY_AWAKE=0` turns it off.
+  several times as long. For 20 seconds after a save or a compile the helper prevents that, so the next compile of json takes
+  about 3 ms, not 11. It uses about 0.4 W, and `FTLC_STAY_AWAKE=0` turns it off.
 - **It works for programs of several files.** When one file changed, the build starts from all the others, already read.
   They can be sources or `.o` files. In C++, the files that come after the changed one in the command are read again.
 - **`ftlc run`, which compiles a program and starts it, starts it from memory.** So macOS does not hold up each new
   program to examine its file for malware.
-- **Every compile is faster too**, with 26% less time on average. The compiler is built with Clang and a profile of real
+- **Every compile is faster too**, with 31% less time on average. The compiler is built with Clang and a profile of real
   programs, searches source text 16 bytes at a time, starts faster and uses more threads. It also carries finished machine
   code for its C library on Apple silicon (arm64). Upstream does that only for Intel and AMD processors.
+- **It compiles C++ templates that FTLC gets wrong**, such as a base class that asks about the class derived from it.
+  [Changes](docs/changes.md) lists the fixes.
 - **The cache on disk, `--cache`, reuses unchanged functions** on Apple silicon as well. This one is off by default, as in
   FTLC: `export FTLC_CACHE=1` turns it on.
 
@@ -33,23 +35,23 @@ minutes without work. [The header cache](docs/command-line.md#the-header-cache) 
 
 | Code | Option | GCC 15 | Clang 23 | FTLC 0.4.26 | **bubble-ftlc** | **bubble-ftlc, header cache** |
 |---|---|--:|--:|--:|--:|--:|
-| nlohmann/json | `-O0` | 1.31 s | 671 ms | 42.1 ms | **31.1 ms** | **12.5 ms** |
-| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 60.0 ms | **42.4 ms** | **12.2 ms** |
-| Lua | `-O0` | 510 ms | 238 ms | 36.7 ms | **28.4 ms** | **15.7 ms** |
-| Lua | `-O3` | 1.24 s | 447 ms | 79.8 ms | **62.6 ms** | **15.8 ms** |
-| SQLite | `-O0` | 2.02 s | 477 ms | 90.1 ms | **68.3 ms** | **28.3 ms** |
-| SQLite | `-O3` | 17.5 s | 5.07 s | 209 ms | **168 ms** | **21.2 ms** |
-| FTLC itself | `-O0` | – | 19.7 s | 768 ms | **606 ms** | **646 ms** |
-| FTLC itself | `-O3` | – | 79.4 s | 1.54 s | **1.27 s** | **1.31 s** |
+| nlohmann/json | `-O0` | 1.31 s | 671 ms | 42.2 ms | **28.4 ms** | **3.2 ms** |
+| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 59.7 ms | **40.7 ms** | **3.0 ms** |
+| Lua | `-O0` | 510 ms | 238 ms | 37.0 ms | **25.2 ms** | **3.6 ms** |
+| Lua | `-O3` | 1.24 s | 447 ms | 79.9 ms | **56.3 ms** | **3.5 ms** |
+| SQLite | `-O0` | 2.02 s | 477 ms | 93.0 ms | **54.8 ms** | **7.2 ms** |
+| SQLite | `-O3` | 17.5 s | 5.07 s | 212 ms | **150 ms** | **7.0 ms** |
+| FTLC itself | `-O0` | – | 19.7 s | 801 ms | **584 ms** | **619 ms** |
+| FTLC itself | `-O3` | – | 79.4 s | 1.58 s | **1.23 s** | **1.29 s** |
 
 Time from source to finished program on an Apple M4 with nothing else running; less is better.
 
 **Header cache** is the time to compile again after an edit: the program was compiled before, one file got a small change,
 and the build starts 0.3 seconds after that file was saved. The other columns are full compiles without any cache.
 
-After such an edit FTLC takes 87.1 ms for nlohmann/json at `-O0` and 122 ms for Lua at `-O3`. That is more than its full
-compile, because a Mac slows down when it has nothing to do for a moment. FTLC's own source is one file that includes all
-the others, so each edit compiles all of it. GCC cannot build it on a Mac.
+FTLC has no header cache, so an edit costs it a full compile, or more: after a pause of 0.3 seconds a Mac has slowed down,
+and FTLC alone took 87.1 ms for nlohmann/json at `-O0`. FTLC's own source is one file that includes all the others, so each
+edit compiles all of it. GCC cannot build it on a Mac.
 
 The [full results](benchmarks/m4.txt) have more programs and every run, and [Benchmarks](docs/benchmarks.md) says how
 they were made.
