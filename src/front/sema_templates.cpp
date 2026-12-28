@@ -6216,6 +6216,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             if (td->is_ctor) {
                 skip_to_ctor_name();
                 next();
+                nx_skip_ok_ = true;
                 declarator(void_type, nullptr, &params);
             } else if (conversion_template_head(td, &explicit_conv)) {
                 u32 name;
@@ -6224,11 +6225,13 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
                 decl_types_lazy_ = !td->runtime;
                 DeclSpec ds = decl_spec();
                 u32 name;
+                nx_skip_ok_ = true;
                 declarator(ds, &name, &params);
                 decl_types_lazy_ = false;
             }
             return true;
         });
+        nx_skip_ok_ = false;
         trailing_ret_ = false;
         if (td->owner) pop_scope(), pop_scope();
         pop_scope();

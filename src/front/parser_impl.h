@@ -3574,6 +3574,8 @@ class Parser {
     };
     Vec<LateNx> late_nx_;
     bool nx_defer_ok_ = false;
+    // The next function declarator only shows whether its type can be formed, and that never depends on a noexcept operand.
+    bool nx_skip_ok_ = false;
     usize nx_defer_at_ = 0;
     Type* nx_defer_ty_ = nullptr;
     struct NxDefer {
