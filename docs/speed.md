@@ -33,6 +33,28 @@ Time to compile again after a small edit, on an Apple M4 (median of 15), with bu
 The first compile of a file takes as long as before. The helper then works for about as long as one compile, in the
 background.
 
+### An idle Mac kept awake
+
+A Mac with nothing to do slows its processor down within 0.2 seconds. The next command then starts on a slow processor: on an
+idle M4, `/usr/bin/true`, which does nothing, takes 5.8 ms, and 0.8 ms when the Mac is awake. This was most of the time of a
+compile after an edit, because the helper had the program ready long before. So for 20 seconds after a save or a compile
+the helper keeps one processor core waiting for events (`wfe`) instead of asleep.
+
+Time of a compile after a small edit on an otherwise idle M4 (median of 7), header cache in both columns:
+
+| Program | Options | When | Before | Kept awake |
+|---|---|---|--:|--:|
+| nlohmann/json | `-O0` | 0.3 s after the save | 12.8 ms | **3.0 ms** |
+| nlohmann/json | `-O0` | right after the save | 41.5 ms | **13.2 ms** |
+| Lua | `-O0` | 0.3 s after the save | 14.9 ms | **3.4 ms** |
+| Lua | `-O0` | right after the save | 26.7 ms | **9.2 ms** |
+| SQLite | `-O3` | 0.3 s after the save | 22.8 ms | **9.8 ms** |
+| SQLite | `-O3` | right after the save | 179 ms | **94.7 ms** |
+
+These are from a build without a profile, which is a little slower than the one you install. The core that waits takes about 0.4 W. On a
+Mac that is busy with other programs nothing is gained, because its processor is fast already, and the helper does not keep it awake. Waking up now
+and then is not enough: a core that was awake 40% of the time made no difference.
+
 ### Programs started from memory
 
 macOS examines a new executable file for malware the first time it starts. That took longer than the compile, so
