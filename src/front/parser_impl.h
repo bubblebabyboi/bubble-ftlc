@@ -44,6 +44,22 @@ inline StringView last_name(StringView n) {
 }
 constexpr int qual_none = -1, qual_std = -2;
 
+struct StaticInit {
+    u32 name;
+    bool is_constexpr, is_const, is_inline;
+    bool dyn;   // may be done when the program starts
+    bool lazy;  // of a class template's instance: only if something uses the member
+};
+// An inline static data member of a class template's instance. Its initializer is read when something needs the value: it
+// may ask about a class that is not finished before that, such as the one that is derived from this one.
+struct LateStatic {
+    Type* cls;
+    usize pos;
+    usize order;  // where in the start-up code it belongs
+    u32 ns;
+    StaticInit how;
+};
+
 template <class T>
 struct [[nodiscard]] Override {
     static_assert(sizeof(T) <= sizeof(u64) && std::is_trivially_copyable_v<T>);
@@ -779,6 +795,8 @@ class Parser {
     void asks_from(u32 sym, u32 ns);
     void directive_ahead(u32 in, u32 target);
     void asks_ahead(const Func* f);
+    void asks_ahead(const LateStatic& l);
+    void asks_ahead_at(usize k, u32 from);
     // The rest of the file adds to a template of the headers, which may have been used without that while reading ahead.
     void adds_to(const TemplateDef* t) const {
         if (resumed && ahead_ && t->pos < rest_at_ && !in_runtime()) [[unlikely]] give_up();
@@ -1713,6 +1731,17 @@ class Parser {
         const TemplateDef* def = nullptr;
     };
     Vec<DeferredStaticInit> deferred_static_inits_;
+    void static_member_value(Var* g, Type* ft, Expr* init, const StaticInit& how);
+    bool reads_var(Expr* e, const Var* g, bool deref);
+    void read_late_static(Var* g);
+    void late_static_value(Var* g, const LateStatic& l);
+    // What the start-up code does for late members, and before which of its statements that belongs.
+    UnorderedMap<const Stmt*, usize> late_order_;
+    usize late_before_ = SIZE_MAX;
+    Vec<usize> start_up_order() const;
+    Vec<Pair<Var*, Type*>> late_crtp_;
+    Func* start_up_ = nullptr;  // global_init_, also while that is the function for thread_local variables
+    Func* start_up_func();
     Vec<StructDef*> basing_;
     StructDef* defining_argument(const StructDef* sd) const;
     void flush_static_inits(StructDef* owner);

@@ -31,6 +31,7 @@ static const std::vector<Program> all = {
     {"json", {"-Itests/programs/json"}},
     {"fmt", {"-Itests/programs/fmt"}},
     {"inline", {}},
+    {"templates", {}},
 };
 
 static Args sources(const fs::path& dir) {

@@ -5683,7 +5683,10 @@ void Parser::top_level() {
                 explicit_inst_ = sv;
                 complete_lazy(t);
                 if (t->is_struct() && t->sd && t->sd->tmpl)
-                    for (auto& [sym, g] : t->sd->statics) g->referenced = true;
+                    for (auto& [sym, g] : t->sd->statics) {
+                        g->referenced = true;
+                        if (g->late) read_late_static(g);
+                    }
                 auto make = [&](auto& self, Type* c) -> void {
                     complete_lazy(c);
                     for (Func* m : c->sd->methods) {
@@ -6865,15 +6868,20 @@ void Parser::leave_bodies(usize n) {
     outer_bodies_.resize(n);
 }
 
-Func* Parser::global_init_func() {
-    if (!global_init_) {
-        global_init_ = arena().make<Func>();
-        global_init_->name = interner().intern("__ftl_global_init");
-        global_init_->ty = func(void_type, {}, false);
-        global_init_->body = mk_stmt(StmtKind::Block, {});
-        global_init_->is_noexcept = global_init_->strict_noexcept = cxx();
-        prog_.funcs.push_back(global_init_);
+Func* Parser::start_up_func() {
+    if (!start_up_) {
+        start_up_ = arena().make<Func>();
+        start_up_->name = interner().intern("__ftl_global_init");
+        start_up_->ty = func(void_type, {}, false);
+        start_up_->body = mk_stmt(StmtKind::Block, {});
+        start_up_->is_noexcept = start_up_->strict_noexcept = cxx();
+        prog_.funcs.push_back(start_up_);
     }
+    return start_up_;
+}
+
+Func* Parser::global_init_func() {
+    if (!global_init_) global_init_ = start_up_func();
     return global_init_;
 }
 
@@ -6891,7 +6899,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         ~TlsRedirect() {
             if (!on) return;
             if (p->global_init_->body->list().size() > before) g->tls_dyn = true;
-            p->global_init_ = saved;
+            p->global_init_ = saved ? saved : p->start_up_;
         }
     } redirect{this, g, g->tls && cxx() && !in_runtime(), global_init_, 0};
     if (redirect.on) global_init_ = tls_lazy_func(dloc), redirect.before = global_init_->body->list().size();
@@ -6909,7 +6917,8 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         load_variable(g->name, g->ty, false, g->is_const, dloc, g);
         return;
     }
-    if (cxx() && g->has_init && is(Tok::Semi)) return;
+    if (cxx() && (g->has_init || g->late) && is(Tok::Semi)) return;
+    g->late = nullptr;
     if (accept(Tok::Assign) || is(Tok::LBrace)) init = initializer();
     else if (is(Tok::LParen)) args = parse_args(), paren = true, drop_string_allocator(g->ty, args);
     if (paren && args.size() == 1 && g->ty->kind == TypeKind::Ref) init = args[0], paren = false;

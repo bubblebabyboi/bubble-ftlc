@@ -14,6 +14,9 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
   The same for a class template, an enum or a constant that the header only declares, and for functions that only a
   `concept`, a `requires` or a default argument looks for.
   Builds of bubble-ftlc from before this change have the fault. Full compiles never had it.
+- Fixed: the initializer of an inline or `constexpr` static member of a class template was read together with the class. In
+  a base class that gets the derived class as its argument, `static constexpr bool sized = has_size<D>::value;` was always
+  false, and `sizeof(D)` an error. It is now read when something uses the member. FTLC has this too.
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from
   using the header cache.
 - The compile already starts when the file is saved.

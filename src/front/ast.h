@@ -464,6 +464,7 @@ struct Var {
     const struct Field* bf = nullptr;
     Type* sb_decl_ty = nullptr;
     Var* dtor_flag = nullptr;
+    const struct LateStatic* late = nullptr;  // a static member whose initializer has not been read yet
     Vec<u8> data;
     struct Reloc {
         u32 offset;

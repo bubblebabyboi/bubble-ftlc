@@ -762,6 +762,7 @@ struct ConstEval {
     }
     i64 var_addr(Var* v) {
         if (v->global) {
+            if (v->late) [[unlikely]] p->read_late_static(v);
             Parser::CeHit& hit = p->ce_hits_[eval_hit_slot(v)];
             if (hit.v == v && hit.gen == hit_gen) return ptr_of(hit.b, 0);
             auto it = globals.find(v);

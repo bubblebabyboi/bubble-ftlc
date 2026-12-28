@@ -332,8 +332,9 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         Func* saved;
         bool& vt;
         bool sv_vt;
-        ~InitRedirect() { slot = saved, vt = sv_vt; }
-    } redirect{global_init_, global_init_, in_vtmpl_, exchange(in_vtmpl_, true)};
+        Func*& start_up;
+        ~InitRedirect() { slot = saved ? saved : start_up, vt = sv_vt; }
+    } redirect{global_init_, global_init_, in_vtmpl_, exchange(in_vtmpl_, true), start_up_};
     if (vds.is_tls && cxx() && !in_runtime()) global_init_ = tls_lazy_func(loc);
     if (is(Tok::Ident) && (peek().sym == sym_load_ || peek().sym == sym_load_lax_) && !any_dep) {
         --pos_;
@@ -880,12 +881,17 @@ bool Parser::run_static_inits() {
 
 bool Parser::use_crtp_members() {
     usize n = lazy_queue_.size();
+    auto use_members = [&](Type* base) {
+        for (const auto& [sym, a] : base->sd->bindings)
+            if (a.ty && a.ty->is_struct() && a.ty->sd && a.ty->sd->user_class && is_base_of(base, a.ty, nullptr))
+                for (Func* f : a.ty->sd->methods.vec)
+                    if (f->in_class && !f->body) use(f);
+    };
     for (usize i = 0; i < deferred_static_inits_.size(); ++i)
         if (const DeferredStaticInit& d = deferred_static_inits_[i]; d.g && !d.owner && !d.g->referenced && !d.def)
-            for (const auto& [sym, a] : d.cls->sd->bindings)
-                if (a.ty && a.ty->is_struct() && a.ty->sd && a.ty->sd->user_class && is_base_of(d.cls, a.ty, nullptr))
-                    for (Func* f : a.ty->sd->methods.vec)
-                        if (f->in_class && !f->body) use(f);
+            use_members(d.cls);
+    for (usize i = 0; i < late_crtp_.size(); ++i)
+        if (late_crtp_[i].first->late) use_members(late_crtp_[i].second);
     return lazy_queue_.size() > n;
 }
 
@@ -1249,6 +1255,8 @@ Expr* Parser::static_member(Type* cls, u32 name, SrcLoc loc) {
     complete_lazy(cls);
     if (i64 i = static_slot(cls->sd, name, false); i >= 0) {
         Var* v = cls->sd->statics[i].second;
+        if (v->late && (!(unevaluated() || in_requires_) || v->ty->kind == TypeKind::Array)) [[unlikely]]
+            read_late_static(v);
         if (v->const_init) {
             bool addr = amp_pos_ && amp_pos_ < pos_ && pos_ - amp_pos_ < 64;
             for (usize k = amp_pos_; addr && k < pos_; ++k)
@@ -1959,12 +1967,216 @@ static bool binds_incomplete(const StructDef* sd, bool lazy_too = false) {
     return false;
 }
 
+bool Parser::reads_var(Expr* e, const Var* g, bool deref) {
+    if (!e || (e->kind == ExprKind::AddrOf && !deref)) return false;
+    if (e->kind == ExprKind::Var) return e->var == g;
+    bool through = e->kind == ExprKind::Deref || (deref && e->kind != ExprKind::AddrOf);
+    i64 c;
+    if (e->kind == ExprKind::Cond && const_eval(e->a, &c)) return reads_var(c ? e->b : e->c, g, deref);
+    return reads_var(e->a, g, through) || reads_var(e->b, g, deref) || reads_var(e->third(), g, deref)
+        || any_of(e->args(), [&](Expr* x) { return reads_var(x, g, false); });
+}
+
+void Parser::read_late_static(Var* g) {
+    const LateStatic* l = exchange(g->late, nullptr);
+    if (this_thread().soft_depth == 0) return late_static_value(g, *l);
+    jmp_buf here, *saved = this_thread().soft_jmp;
+    this_thread().soft_jmp = &here;
+    if (setjmp(here) == 0) {
+        late_static_value(g, *l);
+        this_thread().soft_jmp = saved;
+        return;
+    }
+    this_thread().soft_jmp = saved;
+    g->late = l;
+    longjmp(*saved, 1);
+}
+
+void Parser::late_static_value(Var* g, const LateStatic& l) {
+    StructDef* sd = l.cls->sd;
+    const bool was_referenced = g->referenced;
+    if (reading_ahead_) [[unlikely]] asks_ahead(l);
+    Override init_fn(global_init_, start_up_func());
+    const usize n_code = start_up_->body->list().size(), n_objs = static_objs_.size();
+    Override before(late_before_, min(late_before_, l.order));
+    if (class_inst_depth_ >= max_inst_depth) inst_depth_exceeded("class", interner().name(sd->name));
+    Vec<LambdaCtx*> lambdas = std::move(lambdas_);
+    lambdas_.clear();
+    const usize from = pos_;
+    Func* by = fn_;
+    SavedState s = enter_template(l.ns);
+    class_inst_at_.resize(class_inst_depth_++);
+    class_inst_at_.push_back({l.cls, from, by});
+    Override body(body_class_, l.cls);
+    Override friends(friend_class_, nullptr);
+    Override soft(sfinae_, false);
+    Override fail(sfinae_fail_, false);
+    Override pattern(in_pattern_, false);
+    Override requires_in(in_requires_, false);
+    Override unchecked(no_exc_check_, false);
+    Override amp(amp_pos_, 0);
+    Override object(qual_obj_, nullptr);
+    Override qualified(qualified_call_, qualified_call_);
+    Override conv_ref(conv_ref_, conv_ref_);
+    if (sd->partial ? sd->partial->outer : sd->tmpl && sd->tmpl->def ? sd->tmpl->def->outer : nullptr)
+        bind_params((sd->partial ? sd->partial : sd->tmpl->def)->outer->params, sd->outer->sd->bindings);
+    enter_class_scope(l.cls);
+    pos_ = l.pos;
+    const usize temps = temps_.size();
+    fn_ = global_init_func(), cur_class_ = l.cls, this_var_ = nullptr;
+    accept(Tok::Assign);
+    Expr* init = initializer();
+    fn_ = nullptr, cur_class_ = nullptr;
+    complete_lazy(g->ty);
+    if (reads_var(init, g, false))
+        fatal(g->loc, "the value of '{}' is used in its own initializer", String(interner().name(g->name)));
+    static_member_value(g, g->ty, init, l.how);
+    static_dtor_only(g, n_objs, g->loc, l.how.lazy);
+    global_temps(temps, g->loc);
+    if (const Vec<Stmt*>& code = start_up_->body->list(); late_before_ < n_code)
+        for (usize i = n_code; i < code.size(); ++i) late_order_.try_emplace(code[i], late_before_);
+    pop_scope();
+    restore(s);
+    lambdas_ = std::move(lambdas);
+    g->referenced |= was_referenced;
+}
+
+void Parser::static_member_value(Var* g, Type* ft, Expr* init, const StaticInit& how) {
+    const SrcLoc loc = g->loc;
+    Func* sv_fn = fn_;
+    ft = complete_array(ft, init);
+    g->ty = ft;
+    g->data.assign(ft->size, 0);
+    i64 dv;
+    if (init && ft->kind == TypeKind::Ref) {
+        fn_ = how.dyn ? global_init_func() : fn_;
+        if (Expr* c = static_ref_init(g, init, loc)) {
+            if (!how.dyn) fatal(loc, "static reference member needs dynamic initialization");
+            global_init_->body->list().push_back(expr_stmt(c, loc));
+        }
+        fn_ = sv_fn;
+        return;
+    }
+    if (init && how.dyn && is_ctor_class_array(ft, init)) {
+        fn_ = global_init_func();
+        Expr* c = class_array_init(var_ref(g, loc), init, loc);
+        fn_ = sv_fn;
+        Type* et = ft->elem();
+        if (how.is_constexpr && !(full_dtor(et) && et->sd->dtor_observable)
+            && const_eval_into(g, c, g->data)) {
+            g->has_init = true;
+            g->const_agg = true;
+        } else {
+            push_static_init(g, register_static_dtor(g, constinit_dynamic(g, c, loc), loc), loc, how.lazy, false);
+        }
+        return;
+    }
+    if (init && how.dyn && ft->kind == TypeKind::Array && init->kind == ExprKind::InitList
+        && ft->base->needs_zero_init()) {
+        fn_ = global_init_func();
+        Expr* c = int_lit(0, int_type, loc);
+        for (usize k = 0; k < init->args().size(); ++k)
+            c = comma(c, assign(index(var_ref(g, loc), int_lit(i64(k), long_type), loc), init->args()[k]));
+        push_static_init(g, register_static_dtor(g, c, loc), loc, how.lazy, false);
+        fn_ = sv_fn;
+        return;
+    }
+    if (init && how.dyn
+        && (ft->is_string() || ft->is_vector()
+            || (ft->is_struct()
+                && (needs_construction(ft) || !constant_init(init) || ft->needs_zero_init()
+                    || (init->kind == ExprKind::InitList && !ft->sd->bases.empty()))))) {
+        fn_ = global_init_func();
+        Expr* c = ft->is_class() ? init_object(g, init, loc) : assign(var_ref(g, loc), init);
+        fn_ = sv_fn;
+        if (!c) fatal(loc, "cannot initialize the static member '{}'", String(interner().name(g->name)));
+        if (how.is_constexpr && ft->is_class() && const_copy_into(g, init, c)) {
+            g->has_init = true;
+            g->const_agg = true;
+            return;
+        }
+        if (constinit_dynamic(g, c, loc); !constant_initialization(g, c))
+            push_static_init(g, register_static_dtor(g, c, loc), loc, how.lazy, false);
+        return;
+    }
+    if (init && how.dyn && ft->is_scalar() && init->kind != ExprKind::InitList) {
+        init = cast(rvalue(init), ft);
+        bool lit = !constant_init(init) && ft->is_integer() && const_eval(init, &dv);
+        if (lit) init = int_lit(wrap_int(dv, ft), ft, init->loc);
+        f64 fv;
+        if (!lit && how.is_constexpr && ft->is_float() && !is_sf(ft)
+            && !constant_init(init) && const_eval_float(init, &fv)) {
+            init = mk(ExprKind::Float, ft, init->loc);
+            init->fval = fv;
+        }
+        if (!lit && !constant_init(init)) {
+            if ((ft->is_integer() || (ft->is_float() && !is_sf(ft))) && how.is_constexpr)
+                constexpr_dyn_.push_back({init, g, loc, how.name, how.lazy});
+            if (ft->is_ptr() && !ft->mem_of && how.is_constexpr
+                && const_eval_into(g, assign(var_ref(g, loc), init), g->data)) {
+                g->has_init = g->const_agg = true;
+                return;
+            }
+            Expr* a = constinit_dynamic(g, assign(var_ref(g, loc), init), loc);
+            push_static_init(g, a, loc, how.lazy, false);
+            return;
+        }
+    }
+    Expr* dflt = !init ? default_class_array_init(ft, loc) : nullptr;
+    if (!init && how.is_inline && cxx() && !fn_ && !in_runtime()
+        && ((ft->is_class() && needs_construction(ft)) || dflt)) {
+        fn_ = global_init_func();
+        Vec<Expr*> none;
+        Expr* c = dflt ? class_array_init(var_ref(g, loc), dflt, loc, true) : construct(ft, var_ref(g, loc), none, loc);
+        fn_ = sv_fn;
+        if (!c) fatal(loc, "cannot initialize the static member '{}'", String(interner().name(g->name)));
+        if (constinit_dynamic(g, c, loc); !constant_initialization(g, c))
+            push_static_init(g, register_static_dtor(g, c, loc), loc, how.lazy, false);
+        return;
+    }
+    Expr* checked = init && how.dyn && !how.is_constexpr && !constant_init(init)
+            && (ft->kind == TypeKind::Array
+                || (ft->is_scalar() && init->kind == ExprKind::InitList && !g->is_const))
+        ? check_init(ft, init)
+        : nullptr;
+    if (checked && !constant_init(checked)) {
+        Expr* c = checked;
+        Vec<u8> img;
+        auto constant = [&] {
+            Override no_ptr_int(ce_no_ptr_int_, true);
+            return const_eval_data(c, ft, img);
+        };
+        if (Type* et = ft->elem(); et->is_arith() && !is_sf(et) && !is_i128(et) && constant()) {
+            g->data = std::move(img);
+            g->has_init = true;
+        } else {
+            fn_ = global_init_func();
+            Expr* code = elementwise_init(var_ref(g, loc), c, loc);
+            fn_ = sv_fn;
+            if (!code) fatal(loc, "cannot initialize the static member '{}'", String(interner().name(g->name)));
+            push_static_init(g, code, loc, how.lazy, false);
+        }
+        return;
+    }
+    if (init) {
+        Expr* c = checked ? checked : check_init(ft, init);
+        write_const(g, ft, c, 0);
+        g->has_init = true;
+        i64 cv;
+        if ((how.is_const || how.is_constexpr) && ft->is_integer()
+            && (c->kind == ExprKind::Int || const_eval(c, &cv))) {
+            g->const_init = true;
+            g->const_value = c->kind == ExprKind::Int ? c->ival : wrap_int(cv, ft);
+        }
+    }
+}
+
 Type* Parser::class_body(Type* st, u32 name) {
     StructDef* sd = st->sd;
     u32 incomplete_at = incomplete_param_decls_;
-    bool in_inst = false;
+    bool in_inst = false, late_statics = implicit_instance(sd);
     for (const Type* o = sd->outer; o && o->is_struct() && !in_inst; o = o->sd->outer)
-        in_inst = o->sd->tmpl || o->sd->spec_of;
+        in_inst = o->sd->tmpl || o->sd->spec_of, late_statics |= !sd->spec_of && implicit_instance(o->sd);
     bool implicit_nx_dtor = false;
     u32 empty_subobjects_end = 0;
     if (fn_) {
@@ -3044,8 +3256,9 @@ Type* Parser::class_body(Type* st, u32 name) {
                 struct InitRedirect {
                     Func*& slot;
                     Func* saved;
-                    ~InitRedirect() { slot = saved; }
-                } redirect{global_init_, global_init_};
+                    Func*& start_up;
+                    ~InitRedirect() { slot = saved ? saved : start_up; }
+                } redirect{global_init_, global_init_, start_up_};
                 if (g->tls && cxx() && !in_runtime() && !fn_) {
                     Func* ti = tls_lazy_func(dloc);
                     g->tls_dyn = true;
@@ -3095,6 +3308,21 @@ Type* Parser::class_body(Type* st, u32 name) {
                     g->data.assign(ft->size, 0);
                     add_static();
                 };
+                const StaticInit how{fname, is_constexpr || ds.is_constexpr, ds.is_const, is_inline || ds.is_inline,
+                                     dyn, lazy_inst};
+                if (dyn && (how.is_constexpr || how.is_inline) && !g->tls && !ds.is_auto && !is_ctad_placeholder(ft)
+                    && ft->kind != TypeKind::Dep && late_statics && !in_pattern_ && !at_load()) {
+                    const usize order = start_up_ ? start_up_->body->list().size() : 0;
+                    g->late = arena().make<LateStatic>(st, pos_, order, cur_ns_, how);
+                    g->ty = ft;
+                    g->data.assign(ft->size, 0);
+                    pos_ = initializer_end(pos_);
+                    prog_.globals.push_back(g);
+                    name_static();
+                    note_section(g, member_from, decl_end);
+                    if (!how.is_constexpr && defining_argument(sd)) late_crtp_.push_back({g, st});
+                    continue;
+                }
                 if (dyn) {
                     fn_ = global_init_func();
                     cur_class_ = st;
@@ -3144,18 +3372,9 @@ Type* Parser::class_body(Type* st, u32 name) {
                 }
                 bool init_last = accept(Tok::Assign), init_parens = init_last && paren_init(ds.decltype_auto);
                 if (init_last || is(Tok::LBrace)) init = initializer();
-                auto reads_self = [&](auto& self, Expr* e, bool deref) -> bool {
-                    if (!e || (e->kind == ExprKind::AddrOf && !deref)) return false;
-                    if (e->kind == ExprKind::Var) return e->var == g;
-                    bool through = e->kind == ExprKind::Deref || (deref && e->kind != ExprKind::AddrOf);
-                    i64 c;
-                    if (e->kind == ExprKind::Cond && const_eval(e->a, &c)) return self(self, c ? e->b : e->c, deref);
-                    return self(self, e->a, through) || self(self, e->b, deref) || self(self, e->third(), deref)
-                        || any_of(e->args(), [&](Expr* x) { return self(self, x, false); });
-                };
                 restore_scope();
                 bool constant = is_constexpr || ds.is_constexpr || (g->is_const && !is_inline && !ds.is_inline);
-                if (init && constant && named && reads_self(reads_self, init, false))
+                if (init && constant && named && reads_var(init, g, false))
                     fatal(dloc, "the value of '{}' is used in its own initializer", String(interner().name(g->name)));
                 if (init) placeholder_declarator(ft, dloc);
                 if ((ds.is_auto || ft->kind == TypeKind::Dep) && init) {
@@ -3164,139 +3383,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     u8 dcv = 0;
                     declared_type(ds, ft, dcv, init, none, np, ds.auto_first, fname, dloc, init_last, init_parens);
                 }
-                ft = complete_array(ft, init);
-                g->ty = ft;
-                g->data.assign(ft->size, 0);
-                i64 dv;
-                if (init && ft->kind == TypeKind::Ref) {
-                    fn_ = dyn ? global_init_func() : fn_;
-                    if (Expr* c = static_ref_init(g, init, dloc)) {
-                        if (!dyn) fatal(dloc, "static reference member needs dynamic initialization");
-                        global_init_->body->list().push_back(expr_stmt(c, dloc));
-                    }
-                    fn_ = sv_fn;
-                    add_static();
-                    continue;
-                }
-                if (init && dyn && is_ctor_class_array(ft, init)) {
-                    fn_ = global_init_func();
-                    Expr* c = class_array_init(var_ref(g, dloc), init, dloc);
-                    fn_ = sv_fn;
-                    Type* et = ft->elem();
-                    if ((is_constexpr || ds.is_constexpr) && !(full_dtor(et) && et->sd->dtor_observable)
-                        && const_eval_into(g, c, g->data)) {
-                        g->has_init = true;
-                        g->const_agg = true;
-                    } else {
-                        push_static_init(g, register_static_dtor(g, constinit_dynamic(g, c, dloc), dloc), dloc, lazy_inst, false);
-                    }
-                    add_static();
-                    continue;
-                }
-                if (init && dyn && ft->kind == TypeKind::Array && init->kind == ExprKind::InitList
-                    && ft->base->needs_zero_init()) {
-                    fn_ = global_init_func();
-                    Expr* c = int_lit(0, int_type, dloc);
-                    for (usize k = 0; k < init->args().size(); ++k)
-                        c = comma(c, assign(index(var_ref(g, dloc), int_lit(i64(k), long_type), dloc), init->args()[k]));
-                    push_static_init(g, register_static_dtor(g, c, dloc), dloc, lazy_inst, false);
-                    fn_ = sv_fn;
-                    add_static();
-                    continue;
-                }
-                if (init && dyn
-                    && (ft->is_string() || ft->is_vector()
-                        || (ft->is_struct()
-                            && (needs_construction(ft) || !constant_init(init) || ft->needs_zero_init()
-                                || (init->kind == ExprKind::InitList && !ft->sd->bases.empty()))))) {
-                    fn_ = global_init_func();
-                    Expr* c = ft->is_class() ? init_object(g, init, dloc) : assign(var_ref(g, dloc), init);
-                    fn_ = sv_fn;
-                    if (!c) fatal(dloc, "cannot initialize the static member '{}'", String(interner().name(g->name)));
-                    if ((is_constexpr || ds.is_constexpr) && ft->is_class() && const_copy_into(g, init, c)) {
-                        g->has_init = true;
-                        g->const_agg = true;
-                        add_static();
-                        continue;
-                    }
-                    if (constinit_dynamic(g, c, dloc); !constant_initialization(g, c))
-                        push_static_init(g, register_static_dtor(g, c, dloc), dloc, lazy_inst, false);
-                    add_static();
-                    continue;
-                }
-                if (init && dyn && ft->is_scalar() && init->kind != ExprKind::InitList) {
-                    init = cast(rvalue(init), ft);
-                    bool lit = !constant_init(init) && ft->is_integer() && const_eval(init, &dv);
-                    if (lit) init = int_lit(wrap_int(dv, ft), ft, init->loc);
-                    f64 fv;
-                    if (!lit && (is_constexpr || ds.is_constexpr) && ft->is_float() && !is_sf(ft)
-                        && !constant_init(init) && const_eval_float(init, &fv)) {
-                        init = mk(ExprKind::Float, ft, init->loc);
-                        init->fval = fv;
-                    }
-                    if (!lit && !constant_init(init)) {
-                        if ((ft->is_integer() || (ft->is_float() && !is_sf(ft))) && (is_constexpr || ds.is_constexpr))
-                            constexpr_dyn_.push_back({init, g, dloc, fname, lazy_inst});
-                        if (ft->is_ptr() && !ft->mem_of && (is_constexpr || ds.is_constexpr)
-                            && const_eval_into(g, assign(var_ref(g, dloc), init), g->data)) {
-                            g->has_init = g->const_agg = true;
-                            add_static();
-                            continue;
-                        }
-                        Expr* a = constinit_dynamic(g, assign(var_ref(g, dloc), init), dloc);
-                        push_static_init(g, a, dloc, lazy_inst, false);
-                        add_static();
-                        continue;
-                    }
-                }
-                Expr* dflt = !init ? default_class_array_init(ft, dloc) : nullptr;
-                if (!init && (is_inline || ds.is_inline) && cxx() && !fn_ && !in_runtime()
-                    && ((ft->is_class() && needs_construction(ft)) || dflt)) {
-                    fn_ = global_init_func();
-                    Vec<Expr*> none;
-                    Expr* c = dflt ? class_array_init(var_ref(g, dloc), dflt, dloc, true) : construct(ft, var_ref(g, dloc), none, dloc);
-                    fn_ = sv_fn;
-                    if (!c) fatal(dloc, "cannot initialize the static member '{}'", String(interner().name(g->name)));
-                    if (constinit_dynamic(g, c, dloc); !constant_initialization(g, c))
-                        push_static_init(g, register_static_dtor(g, c, dloc), dloc, lazy_inst, false);
-                    add_static();
-                    continue;
-                }
-                Expr* checked = init && dyn && !is_constexpr && !ds.is_constexpr && !constant_init(init)
-                        && (ft->kind == TypeKind::Array
-                            || (ft->is_scalar() && init->kind == ExprKind::InitList && !g->is_const))
-                    ? check_init(ft, init)
-                    : nullptr;
-                if (checked && !constant_init(checked)) {
-                    Expr* c = checked;
-                    Vec<u8> img;
-                    if (Type* et = ft->elem(); et->is_arith() && !is_sf(et) && !is_i128(et) && [&] {
-                                   Override no_ptr_int(ce_no_ptr_int_, true);
-                                   return const_eval_data(c, ft, img);
-                               }()) {
-                        g->data = std::move(img);
-                        g->has_init = true;
-                    } else {
-                        fn_ = global_init_func();
-                        Expr* code = elementwise_init(var_ref(g, dloc), c, dloc);
-                        fn_ = sv_fn;
-                        if (!code) fatal(dloc, "cannot initialize the static member '{}'", String(interner().name(g->name)));
-                        push_static_init(g, code, dloc, lazy_inst, false);
-                    }
-                    add_static();
-                    continue;
-                }
-                if (init) {
-                    Expr* c = checked ? checked : check_init(ft, init);
-                    write_const(g, ft, c, 0);
-                    g->has_init = true;
-                    i64 cv;
-                    if ((ds.is_const || is_constexpr) && ft->is_integer()
-                        && (c->kind == ExprKind::Int || const_eval(c, &cv))) {
-                        g->const_init = true;
-                        g->const_value = c->kind == ExprKind::Int ? c->ival : wrap_int(cv, ft);
-                    }
-                }
+                static_member_value(g, ft, init, how);
                 add_static();
                 continue;
             }
