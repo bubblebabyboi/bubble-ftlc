@@ -3376,8 +3376,7 @@ Type* Parser::ptr_operators(Type* t, u8* cv) {
 
 bool Parser::noexcept_operand(Vec<Var*>* params, const Vec<u32>& packs, bool& ne) {
     bool evaluated = false;
-    const bool too_early = class_body_depth_ > 0 && !in_runtime() && asks_unfinished(pos_ + 1, closer(pos_));
-    Override early(early_look_, early_look_ || too_early);
+    Override early(early_look_, early_look_ || class_body_depth_ > 0);
     softly([&] {
         next();
         no_gt_ = false;

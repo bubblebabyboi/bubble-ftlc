@@ -1906,7 +1906,7 @@ class Parser {
     bool check_constraints_uncached(TemplateDef* td, const Vec<TArg>& args, DeduceWhy* why);
     bool sat_memo_key(const Vec<TArg>& args, String& key);
     static bool incomplete_class_in(const Type* t, int depth);
-    StructDef* unfinished_class(const Type* t, bool named = false, int depth = 2) const;
+    StructDef* unfinished_class(const Type* t, bool named = false, int depth = 1) const;
     bool asks_unfinished(usize from, usize end, bool pointers = true, bool named = false) const;
     bool deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, DeduceWhy* why, const CtadFixed* fixed = nullptr);
     bool never_deduces(Type* pat, const Vec<Expr*>& args, bool pack_param);

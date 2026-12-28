@@ -8061,6 +8061,10 @@ bool Parser::asks_unfinished(usize from, usize end, bool pointers, bool named) c
         }
         return false;
     };
+    // The class here or one around it that is made with an unfinished one.
+    StructDef* made_with = defining_.empty() ? nullptr : defining_.back();
+    while (made_with && none_of(made_with->bindings, [&](const auto& b) { return unfinished_class(b.second.ty, named); }))
+        made_with = made_with->outer ? made_with->outer->sd : nullptr;
     for (usize k = from; k < end; ++k) {
         const Tok before = toks_[k - 1].kind, after = toks_[k + 1].kind;
         if (toks_[k].kind != Tok::Ident || before == Tok::Dot || before == Tok::Arrow || before == Tok::ColonColon) continue;
@@ -8070,15 +8074,15 @@ bool Parser::asks_unfinished(usize from, usize end, bool pointers, bool named) c
         if (e && e->kind == EntryKind::Var && static_cast<const Var*>(e->p)->late) return true;
         if (e && e->kind == EntryKind::Type) {
             const Type* t = static_cast<const Type*>(e->p);
-            if (unfinished_class(t, named) && !(after == Tok::Lt && t->is_struct() && other_args(k + 1, t->sd))) return true;
+            const bool other = after == Tok::Lt && t->is_struct() && other_args(k + 1, t->sd);
+            if (!other && unfinished_class(t, named, made_with ? 1 : 0)) return true;
             continue;
         }
-        // A function of a class that is made with an unfinished one asks for it.
-        for (StructDef* d : defining_)
-            if (any_of(d->bindings, [&](const auto& b) { return unfinished_class(b.second.ty, named) != nullptr; })
-                && (any_of(d->methods, [&](const Func* m) { return m->method == s; })
-                    || any_of(d->member_templates, [&](const TemplateDef* m) { return m->name == s; })))
-                return true;
+        // Its functions can ask about that one.
+        if (made_with
+            && (any_of(made_with->methods, [&](const Func* m) { return m->method == s; })
+                || any_of(made_with->member_templates, [&](const TemplateDef* m) { return m->name == s; })))
+            return true;
     }
     return false;
 }
