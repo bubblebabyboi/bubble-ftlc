@@ -157,7 +157,7 @@ struct Early {
 template <class D> struct Runs {
     int member = HasRun<D> + has_size<D>::value;
     Runs() noexcept(HasRun<D>) {}
-    void declared() noexcept(has_size<D>::value);
+    void inside() noexcept(has_size<D>::value) {}
     struct In {
         enum { runs = HasRun<D>, bytes = sizeof(D) };
         int get() const;
@@ -177,14 +177,41 @@ template <class Tag> struct Tagged {
     void no() noexcept(std::is_same_v<Tag, int>) {}
 };
 
+// noexcept on what is not a member function.
+struct File {
+    static constexpr bool quiet = false;
+    friend void close(File&) noexcept(File::quiet) {}
+    void (*closed)(int) noexcept(File::quiet) = nullptr;
+    void on(void (*f)(int) noexcept(File::quiet)) { closed = f; }
+};
+static void closed(int n) { std::printf("closed %d\n", n); }
+template <class T> struct Holder {
+    T t;
+    Holder() = default;
+    Holder(Holder&&) noexcept(std::is_nothrow_move_constructible_v<T>) = default;
+    Holder& operator=(Holder&&) noexcept(std::is_nothrow_move_assignable_v<T>) = default;
+};
+struct Tree { std::vector<Holder<Tree>> children; };
+// The same trait about another class: that one is finished.
+template <class T> struct can_go : std::bool_constant<noexcept(std::declval<T&>().go(1))> {};
+template <class T> struct Wrap {
+    T t;
+    template <class U> int go(U u) noexcept(can_go<T>::value) { return t.go(u); }
+};
+struct Goes { int go(int i) { return i ? throw i : 1; } };
+
 static void unfinished_classes() {
     std::printf("%d %d\n", noexcept(Tagged<Never>().yes()), noexcept(Tagged<Never>().no()));
     Early::In().g();
     std::printf("%d %d %d %d\n", Early::In().member, noexcept(Early().before()), noexcept(std::declval<Early::In&>().f()),
                 HasRun<Early>);
-    std::printf("%d %d %d\n", Runner().member, std::is_nothrow_default_constructible_v<Runner>,
-                noexcept(std::declval<Runner&>().declared()));
+    std::printf("%d %d %d\n", Runner().member, HasRun<Runner>, noexcept(std::declval<Runner&>().inside()));
     std::printf("%d %d %d\n", int(Runner::In::runs), Runner::In::bytes == sizeof(Runner), Runner::Alias().get());
+    File file;
+    file.on(closed), file.closed(1);
+    Tree tree;
+    tree.children.emplace_back();
+    std::printf("%d %d %d\n", noexcept(close(file)), int(tree.children.size()), can_go<Wrap<Goes>>::value);
 }
 
 // A function that is declared after the template is found through its arguments only.

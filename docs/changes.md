@@ -23,7 +23,9 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
   it. FTLC has this too.
 - Fixed: `noexcept(...)` and the initializers of members asked about a class that was not finished: a class around this one,
   or the class derived from it. The answer was wrong, and for a concept it stayed wrong in the whole program. They now wait
-  until the class is finished, and so do member classes of a base class template. FTLC has this too.
+  until the class is finished, and so do member classes of a base class template that ask about the derived class. For
+  constructors, destructors, operators, virtual functions and functions that are only declared there, `noexcept(...)` still
+  asks too early, but no concept keeps that answer. FTLC has this too.
 - Fixed: a member function of a class inside a class template could not be defined outside if that class also had an alias.
   FTLC has this too.
 - Fixed: `requires { f(t); }` in a template said yes for an `int` when `f(int)` was only declared after the template. The call

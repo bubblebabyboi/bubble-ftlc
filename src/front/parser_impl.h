@@ -3640,13 +3640,12 @@ class Parser {
         u32 data_at[4];
         bool always;
         bool methods;
-        bool outer;  // when the enclosing classes are finished as well
     };
     Vec<LateNx> late_nx_;
-    bool nx_late_outer_ = false;
-    bool names_unfinished(usize at) const;
-    bool waits_for_class(const Type* cls) const;
-    bool nx_defer_ok_ = false;
+    // What is asked now has another answer when the classes that are being defined are finished: a concept does not keep it.
+    bool early_look_ = false;
+    enum class NxWait : u8 { No, Yes, Unfinished };  // Unfinished: only if it asks about a class that is being defined
+    NxWait nx_defer_ok_ = NxWait::No;
     // The function declarator with these parameters only shows whether its type can be formed, and that never depends on a
     // noexcept operand. The classes that it instantiates on the way have function declarators of their own.
     const Vec<Var*>* nx_skip_params_ = nullptr;

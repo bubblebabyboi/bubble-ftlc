@@ -819,7 +819,7 @@ Func* Parser::make_method(Type* cls, u32 name, Type* fty, Vec<Var*>& params, boo
         late_nx_.push_back({f, nx_late_at_, params, sd->methods.size(),
                             {u32(sd->fields.size()), u32(sd->nested.size()), u32(sd->statics.size()),
                              u32(sd->enumerators.size())},
-                            nx_late_always_, nx_late_methods_, nx_late_outer_});
+                            nx_late_always_, nx_late_methods_});
     }
     nx_late_at_ = 0;
     f->ref_qual = fty->mref;
@@ -2182,14 +2182,6 @@ void Parser::static_member_value(Var* g, Type* ft, Expr* init, const StaticInit&
     }
 }
 
-// Whether what is only worked out for finished classes, such as noexcept and member initializers, has to wait: this class, one
-// around it or one that it was instantiated with is not finished.
-bool Parser::waits_for_class(const Type* cls) const {
-    for (const Type* o = cls; o && o->is_struct(); o = o->sd->outer)
-        if (!o->sd->complete) return true;
-    return any_of(cls->sd->bindings, [&](const auto& b) { return unfinished_class(b.second.ty) != nullptr; });
-}
-
 void Parser::check_field_init(Field& f, Type* st, bool report) {
     SavedState s = save();
     usize mark = temps_.size();
@@ -2534,7 +2526,10 @@ Type* Parser::class_body(Type* st, u32 name) {
         mark_using = sd->using_members.size(), mark_tmpls = sd->member_templates.size();
         mark_ntmpls = sd->nested_templates.size();
     };
-    bool nx_deferrable = cxx() && !sd->polymorphic && implicit_instance(sd) && !in_pattern_;
+    const NxWait nx_wait = !cxx() || sd->polymorphic || in_pattern_ ? NxWait::No
+        : implicit_instance(sd)                                      ? NxWait::Yes
+        : in_runtime() || fn_ || local_depth                         ? NxWait::No
+                                                                     : NxWait::Unfinished;
     usize nx_first = nx_defer_.size();
     while (!accept(Tok::RBrace)) {
         decl_types_lazy_ = false;
@@ -3184,12 +3179,12 @@ Type* Parser::class_body(Type* st, u32 name) {
             explicit_this_ = nullptr;
             int sv_decl_ns = decl_ns_;
             if (is_friend) decl_ns_ = -1;
-            nx_defer_ok_ = nx_deferrable && !is_virtual;
+            nx_defer_ok_ = is_virtual ? NxWait::No : nx_wait;
             Type* sv_qual = qual_class_;
             Type* ft = declarator(ds, &fname, &params);
             if (is_friend) qual_class_ = sv_qual;
             if (ft == ds.ty && ft->kind == TypeKind::Func) ft = arena().make<Type>(*ft);
-            nx_defer_ok_ = false;
+            nx_defer_ok_ = NxWait::No;
             usize nx_at = nx_defer_at_ ? settle_member_nx(ft, params) : 0;
             usize decl_end = pos_;
             decl_types_lazy_ = false;
@@ -3295,7 +3290,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 if (xobj && f->is_virtual) fatal(peek().loc(), "an explicit object member function cannot be virtual");
                 member_tail(f, params, true);
                 if (!in_runtime() && !class_inst_depth_ && !in_template_code())
-                    for (Func* m : methods_named(sd, fname))
+                    for (Func* m : method_index(sd)->by_name[fname])  // methods_named() would settle noexcept
                         if (m != f && m->cls == st && !m->req_pos && !f->req_pos && m->xobj == xobj
                             && m->is_static == f->is_static && m->const_method == f->const_method
                             && m->vol_method == f->vol_method && m->ref_qual == f->ref_qual && same_signature(m->ty, f->ty))
@@ -3876,32 +3871,30 @@ Type* Parser::class_body(Type* st, u32 name) {
         restore(s);
     }
     UnorderedMap<u32, usize> last_method;
-    for (usize i = 0; i < late_nx_.size();) {
-        if (const Type* c = late_nx_[i].f->cls; late_nx_[i].outer ? waits_for_class(c) : c->sd != sd) {
-            ++i;
-            continue;
-        }
-        LateNx l = std::move(late_nx_[i]);
-        late_nx_.erase(late_nx_.begin() + i);
+    for (usize i = 0; i < late_nx_.size(); ++i) {
+        LateNx& l = late_nx_[i];
+        if (l.f->cls->sd != sd) continue;
         if (l.methods && last_method.empty())
             for (usize j = 0; j < sd->methods.size(); ++j)
                 if (!sd->methods[j]->is_ctor) last_method[sd->methods[j]->method] = j;
-        if (!l.always && !nx_names_later_member(l, sd, l.methods ? &last_method : nullptr)) continue;
+        if (!l.always && !nx_names_later_member(l, sd, l.methods ? &last_method : nullptr)) {
+            late_nx_.erase(late_nx_.begin() + (i--));
+            continue;
+        }
         SavedState s = save();
         push_scope();
-        enter_class_scope(l.f->cls);
-        cur_class_ = l.f->cls;
-        declare_this(l.f->cls, method_cv(l.f));
+        enter_class_scope(st);
+        cur_class_ = st;
+        declare_this(st, method_cv(l.f));
         fn_ = global_init_func();
         pos_ = l.at;
         if (bool ne = true; noexcept_operand(&l.params, l.f->pack_syms, ne)) {
             l.f->is_noexcept = ne, l.f->noexcept_false = !ne;
             l.f->strict_noexcept = ne && !l.f->runtime;
-            if (l.outer) l.f->ty->nx = ne;
         }
         pop_scope();
         restore(s);
-        i = 0;  // that may have finished other classes, which have their own in this list
+        late_nx_.erase(late_nx_.begin() + (i--));
     }
     if (verify_memos()) [[unlikely]]
         verify_deferred_nx(st, nx_first);
@@ -3912,7 +3905,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 return false;
         return true;
     };
-    const bool init_waits = waits_for_class(st);
+    const bool init_waits = unfinished_class(st);
     const bool report = !class_inst_depth_ && class_body_depth_ <= 1 && !in_template_code() && !in_runtime();
     for (Field& f : sd->fields)
         if (f.init_pos && !f.init && sd->user_class && object_free(f.init_pos)) {
@@ -3979,12 +3972,11 @@ usize Parser::settle_member_nx(Type* ft, Vec<Var*>& params) {
     Override sv_tcv(top_cv_, top_cv_);
     Override sv_tr(trailing_ret_, trailing_ret_);
     Override sv_xt(explicit_this_, explicit_this_);
-    const bool waits = nt == ft && class_body_depth_ > 0 && !in_runtime() && names_unfinished(at);
-    bool ne = true, evaluated = !waits && nx_operand_at(&params, packs_of(nt), ne);
+    bool ne = true, evaluated = nx_operand_at(&params, packs_of(nt), ne);
     nt->nx = ne;
     if (nt != ft) return 0;
     if (u8 why = class_body_depth_ > 0 && !in_runtime() ? evaluated ? nx_names_member(at) : 1 : 0)
-        nx_late_at_ = at, nx_late_always_ = !evaluated, nx_late_methods_ = why == 1, nx_late_outer_ = waits;
+        nx_late_at_ = at, nx_late_always_ = !evaluated, nx_late_methods_ = why == 1;
     last_noexcept_ = ne;
     last_noexcept_strict_ = evaluated && ne;
     return 0;

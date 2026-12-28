@@ -7296,7 +7296,9 @@ bool Parser::eval_concept(ConceptDef* cd, Vec<TArg> args) {
     InstHit& hit = inst_hit(concept_hits_, inst_hash(td, args));
     if (hit.td == td && same_targs(hit.args, args)) return hit.b;
     String key = std::to_string(reinterpret_cast<uintptr_t>(td)) + ":" + targ_key(args);
+    constexpr u8 ask_again = 3;
     auto [c, fresh] = concept_cache_.try_emplace(std::move(key), 2);
+    if (!fresh && c->second == ask_again) c->second = 2, fresh = true;
     if (!fresh) {
         if (c->second == 2 && !td->runtime) {
             if (sfinae_) sfinae_fail_ = true;
@@ -7334,6 +7336,8 @@ bool Parser::eval_concept(ConceptDef* cd, Vec<TArg> args) {
         if (tag) on.push_back(TArg{tag});
         r = eval_concept(post, std::move(on));
     }
+    if (early_look_ && any_of(args, [&](const TArg& a) { return unfinished_class(a.ty) != nullptr; })) [[unlikely]]
+        return slot = ask_again, r;
     slot = r;
     InstHit& h = inst_hit(concept_hits_, inst_hash(td, args));
     h.td = td, h.args = std::move(args), h.b = r;
