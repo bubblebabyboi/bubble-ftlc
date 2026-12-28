@@ -35,7 +35,8 @@ ftlc run -O2 tests/small.cpp speed $before $after
 `-O3`. It fails when
 
 - a program does not compile,
-- one of the eight does not do its job when it runs (what they should print was made with Apple's Clang, not with ftlc),
+- one of the eight does not do its job when it runs (what they should print was made with Apple's Clang, not with ftlc;
+  for `templates` with LLVM's Clang 23, since Apple's 21 can still give a concept the rights of the class that asks),
 - a byte differs from what the first compiler wrote,
 - or the stored runtime code is not what the compiler would generate.
 
