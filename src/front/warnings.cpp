@@ -1247,29 +1247,74 @@ bool Parser::class_names(Type* cls, u32 sym, int depth) {
     return class_names(sd->outer, sym, depth + 1);
 }
 
+static bool expr_before(Tok k) {
+    switch (k) {
+        case Tok::KwReturn: case Tok::Assign: case Tok::PlusEq: case Tok::MinusEq: case Tok::StarEq:
+        case Tok::SlashEq: case Tok::PercentEq: case Tok::AmpEq: case Tok::PipeEq: case Tok::CaretEq:
+        case Tok::ShlEq: case Tok::ShrEq: case Tok::Plus: case Tok::Minus: case Tok::Slash: case Tok::Percent:
+        case Tok::EqEq: case Tok::Ne: case Tok::Le: case Tok::Ge: case Tok::AmpAmp: case Tok::PipePipe:
+        case Tok::Bang: case Tok::Question: case Tok::Caret: case Tok::Pipe: case Tok::Shl: case Tok::LParen:
+            return true;
+        default: return false;
+    }
+}
+static bool expr_after(Tok k) {
+    switch (k) {
+        case Tok::Semi: case Tok::RParen: case Tok::RBrack: case Tok::Comma: case Tok::Dot: case Tok::Arrow:
+        case Tok::LBrack: case Tok::PlusPlus: case Tok::MinusMinus: case Tok::Assign: case Tok::PlusEq:
+        case Tok::MinusEq: case Tok::Plus: case Tok::Minus: case Tok::Slash: case Tok::Percent: case Tok::EqEq:
+        case Tok::Ne: case Tok::Le: case Tok::Ge: case Tok::AmpAmp: case Tok::PipePipe: case Tok::Question:
+        case Tok::Caret: case Tok::Pipe: case Tok::Shl:
+            return true;
+        default: return false;
+    }
+}
+// Whether a name that nothing declares can be one of the library's, or a word that the lexer keeps as a name.
+static bool known_elsewhere(StringView n) {
+    if (std_header_of(n) || find_header_int(n)) return true;
+    static const char* const words[] = {"this", "operator", "new", "delete", "throw", "try", "catch",
+        "static_cast", "dynamic_cast", "reinterpret_cast", "const_cast", "decltype", "alignof", "alignas",
+        "typeid", "co_await", "co_yield", "co_return", "requires", "concept", "union", "asm", "and", "or",
+        "not", "xor", "bitand", "bitor", "compl", "not_eq", "and_eq", "or_eq", "xor_eq", "wchar_t",
+        "char8_t", "char16_t", "char32_t", "static_assert", "thread_local", "mutable", "virtual",
+        "explicit", "friend", "public", "private", "protected", "override", "final", "consteval",
+        "constinit", "export", "import", "module", "restrict",
+        "npos"};
+    return any_of(words, [&](const char* w) { return n == w; });
+}
+
+// Whether the program has a name that nothing declares, that is there only once and that stands in an expression.
+// check_template_names() reports no others, and nearly no program has one.
+bool Parser::lone_undeclared_name() const {
+    constexpr u32 again = ~u32{0};
+    const usize from = user_start_, n = toks_.size() - from, run = usize{1} << 15, syms = interner().size();
+    if (toks_.size() >= again) return true;
+    // Where each name is, or `again`.
+    Vec<Vec<u32>> at((n + run - 1) / run);
+    parallel_runs(n, run, n / 16 * work_ns, [&](usize r, usize a, usize z) {
+        at[r].resize(syms, 0);
+        u32* seen = at[r].data();
+        for (usize k = from + a; k < from + z; ++k)
+            if (toks_[k].kind == Tok::Ident) {
+                u32& s = seen[toks_[k].sym];
+                s = s ? again : u32(k);
+            }
+    });
+    u32* all = at[0].data();
+    for (usize r = 1; r < at.size(); ++r)
+        for (usize s = 0; s < syms; ++s) all[s] = all[s] && at[r][s] ? again : all[s] | at[r][s];
+    for (u32 s = 0; s < syms; ++s) {
+        const usize k = all[s];
+        if (!k || k >= prog_end_ || !expr_before(toks_[k - 1].kind) || !expr_after(toks_[k + 1].kind)) continue;
+        if ((s < table_.size() && !table_[s].empty()) || pending(s)) continue;
+        StringView name = interner().name(s);
+        if (!name.empty() && name[0] != '_' && !known_elsewhere(name)) return true;
+    }
+    return false;
+}
+
 void Parser::check_template_names() {
-    auto expr_before = [](Tok k) {
-        switch (k) {
-            case Tok::KwReturn: case Tok::Assign: case Tok::PlusEq: case Tok::MinusEq: case Tok::StarEq:
-            case Tok::SlashEq: case Tok::PercentEq: case Tok::AmpEq: case Tok::PipeEq: case Tok::CaretEq:
-            case Tok::ShlEq: case Tok::ShrEq: case Tok::Plus: case Tok::Minus: case Tok::Slash: case Tok::Percent:
-            case Tok::EqEq: case Tok::Ne: case Tok::Le: case Tok::Ge: case Tok::AmpAmp: case Tok::PipePipe:
-            case Tok::Bang: case Tok::Question: case Tok::Caret: case Tok::Pipe: case Tok::Shl: case Tok::LParen:
-                return true;
-            default: return false;
-        }
-    };
-    auto expr_after = [](Tok k) {
-        switch (k) {
-            case Tok::Semi: case Tok::RParen: case Tok::RBrack: case Tok::Comma: case Tok::Dot: case Tok::Arrow:
-            case Tok::LBrack: case Tok::PlusPlus: case Tok::MinusMinus: case Tok::Assign: case Tok::PlusEq:
-            case Tok::MinusEq: case Tok::Plus: case Tok::Minus: case Tok::Slash: case Tok::Percent: case Tok::EqEq:
-            case Tok::Ne: case Tok::Le: case Tok::Ge: case Tok::AmpAmp: case Tok::PipePipe: case Tok::Question:
-            case Tok::Caret: case Tok::Pipe: case Tok::Shl:
-                return true;
-            default: return false;
-        }
-    };
+    if (tmpl_at_.empty() || !lone_undeclared_name()) return;
     Vec<Pair<u32, usize>> cands;
     Vec<u32> count;
     Vec<usize> ops, dropped;
@@ -1375,16 +1420,7 @@ void Parser::check_template_names() {
     for (auto& [sym, at] : cands) {
         if (count[sym] != 2) continue;
         StringView n = interner().name(sym);
-        if (std_header_of(n) || find_header_int(n)) continue;
-        static const char* const words[] = {"this", "operator", "new", "delete", "throw", "try", "catch",
-            "static_cast", "dynamic_cast", "reinterpret_cast", "const_cast", "decltype", "alignof", "alignas",
-            "typeid", "co_await", "co_yield", "co_return", "requires", "concept", "union", "asm", "and", "or",
-            "not", "xor", "bitand", "bitor", "compl", "not_eq", "and_eq", "or_eq", "xor_eq", "wchar_t",
-            "char8_t", "char16_t", "char32_t", "static_assert", "thread_local", "mutable", "virtual",
-            "explicit", "friend", "public", "private", "protected", "override", "final", "consteval",
-            "constinit", "export", "import", "module", "restrict",
-            "npos"};
-        if (any_of(words, [&](const char* w) { return n == w; })) continue;
+        if (known_elsewhere(n)) continue;
         error(toks_[at].loc(), "use of undeclared identifier '{}'", n);
     }
 }
