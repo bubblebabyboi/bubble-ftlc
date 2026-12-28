@@ -2175,9 +2175,11 @@ bool Parser::take_rest() {
         rest_attributes_ = (rest[k].kind == Tok::LBrack && k + 1 < rest.size() && rest[k + 1].kind == Tok::LBrack)
             || (rest[k].kind == Tok::Ident && (rest[k].sym == gnu_attribute || rest[k].sym == gnu_attribute_too));
     const usize attrs = lx_.attrs.size(), hosts = lx_.host_attrs.size();
+    lx_.marks = {};  // They were for the headers.
     lx_.tokens.swap(rest);
     strip_attributes(lx_, 0, cxx());
     lx_.tokens.swap(rest);
+    if (lx_.restrict_forms) param_rare_ |= param_restrict_forms;
     if (rest.size() > hp.token_room || lx_.plugin_attr_lists) give_up();
     for (usize k = attrs; k < lx_.attrs.size(); ++k) {
         if (lx_.attrs[k].fn & FnAttr::Weak) give_up();
