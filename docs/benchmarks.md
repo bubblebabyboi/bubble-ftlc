@@ -95,8 +95,9 @@ The script for the `ftlc run` table is not in this repository. The one for the o
   with both scripts, FTLC took 0.1 to 3.8 ms longer with the old one, and bubble-ftlc 0.3 to 0.6 ms. This was not
   checked for GCC and Clang.
 - **No caches**, so no header cache either, and no precompiled headers.
-- **Same output:** FTLC and bubble-ftlc wrote identical programs for all nine codebases at `-O0`, `-O3` and `-Os`. This
-  is about ordinary compiles. The header cache can change the order of functions and data.
+- **Same output:** in the version measured here, FTLC and bubble-ftlc wrote identical programs for all nine codebases at
+  `-O0`, `-O3` and `-Os`. Newer versions write other bytes for programs with tables of function pointers, such as SQLite, Lua
+  and zstd. The header cache can change the order of functions and data.
 
 | Compiler | Version |
 |---|---|
@@ -126,7 +127,7 @@ These are compile times only. They say nothing about how fast the compiled progr
 same work in each compiler. FTLC also has an advantage by design: its standard library is built into the compiler,
 where GCC and Clang read headers from disk.
 
-FTLC and bubble-ftlc can be compared exactly, because they write the same bytes.
+FTLC and bubble-ftlc can be compared exactly, because the versions measured here write the same bytes.
 
 ## On a busy Mac
 

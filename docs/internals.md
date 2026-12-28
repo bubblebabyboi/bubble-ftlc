@@ -126,7 +126,10 @@ to 128 KB from its chunks and keeps the freed ones in lists by size. Larger bloc
 
 ## The rule for changes
 
-A change that makes the compiler faster must not change what it writes. Every one in this fork was checked by
-comparing whole programs byte for byte. The one exception is [header cache](#the-header-cache), where functions and data can
-be in another order. When you compare two compilers, give the outputs the same file name in two
+A change that makes the compiler faster must not change what a compiled program does, and must not give up an optimization.
+The simplest proof is a program that is the same byte for byte, and nearly every change in this fork was checked that way.
+Other bytes are fine if the change saves time that was measured. Then programs are compiled both ways and run, and what
+they print is compared, also with Clang's. The same input must still give the same output every time. There are two such
+cases: calls through tables of pointers on arm64, and the [header cache](#the-header-cache), where functions and data can be
+in another order. When you compare two compilers, give the outputs the same file name in two
 directories: macOS puts the name in the program's signature.

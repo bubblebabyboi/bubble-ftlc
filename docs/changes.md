@@ -2,8 +2,9 @@
 
 ## bubble-ftlc
 
-Based on FTLC 0.4.26. The programs it writes are the same as upstream's, except that
-the [header cache](command-line.md#the-header-cache) can change the order of functions and data.
+Based on FTLC 0.4.26. The programs it writes do the same as upstream's, with the same optimizations. Most are identical, except
+that programs with tables of function pointers call through them [in a shorter way](speed.md#calls-through-tables-of-pointers),
+and that the [header cache](command-line.md#the-header-cache) can change the order of functions and data.
 
 - A changed file compiles again with its headers already read, on by default on a Mac. This also works with `-c`, and for
   programs of several files, where the other files are kept too (in C++, those that come before the changed one). Functions that did not change keep their machine code.
@@ -27,6 +28,10 @@ the [header cache](command-line.md#the-header-cache) can change the order of fun
 - The tokens of large C programs are looked through on all threads.
 - The arm64 back end goes over each function a few times less, and keeps its tables for the next function.
 - What each thread has of its own is found through a register on a Mac, not with a function call.
+- Functions in tables of pointers are called directly on arm64, without a small extra function for each.
+- Less repeated work for templates, and several threads find out which functions can throw.
+- Fixed: a function with several pointers to constant objects could get its constants in another order from one compile to the
+  next. The program did the same. FTLC has this too.
 - Inlining at `-O0` skips the functions that get nothing inlined, and does the others in one step.
 - Functions are inlined as soon as the ones they call are done, and C programs of several files read a header once even if
   different paths lead to it.

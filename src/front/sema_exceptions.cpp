@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #include "front/parser_impl.h"
+#include "support/parallel.h"
 
 namespace Ftl {
 namespace {
@@ -480,6 +481,7 @@ struct ThrowFilter {
 };
 struct TryCalls {
     Vec<Func*> cond, handlers;
+    u32 caller = 0;
 };
 static void collect_calls(Expr* e, Vec<Func*>& out, const ThrowFilter& tf);
 static void collect_calls(Stmt* s, Vec<Func*>& out, const ThrowFilter& tf, Vec<TryCalls>* tries = nullptr) {
@@ -504,9 +506,10 @@ static void collect_calls(Stmt* s, Vec<Func*>& out, const ThrowFilter& tf, Vec<T
 static void collect_calls(Expr* e, Vec<Func*>& out, const ThrowFilter& tf) {
     for (; e; e = e->a) {
         if (e->kind == ExprKind::Call) {
-            if (tf.terminate && e->fn == tf.point && e->ival > 0 && !(*tf.catchable)[e->ival])
-                e->fn = tf.terminate, tf.rewritten->push_back(e);
-            Func* f = e->fn;
+            std::atomic_ref<Func*> fn(e->fn);
+            Func* f = fn.load(std::memory_order_relaxed);
+            if (tf.terminate && f == tf.point && e->ival > 0 && !(*tf.catchable)[e->ival])
+                fn.store(f = tf.terminate, std::memory_order_relaxed), tf.rewritten->push_back(e);
             while (f->link) f = f->link;
             out.push_back(f);
         } else {
@@ -647,83 +650,101 @@ void Parser::finish_exceptions() {
             if (f->name == co_destroy && !f->body) f->exc_checks = true;
         }
     }
-    Vec<Pair<Func*, Vec<Func*>>> graph;
-    Vec<Pair<u32, Vec<TryCalls>>> tries;
-    auto collect = [&](u32 i, const ThrowFilter& filter) {
-        Vec<TryCalls> t;
-        collect_calls(graph[i].first->body, graph[i].second, filter, has_coro_ ? nullptr : &t);
-        if (!t.empty()) tries.push_back({i, std::move(t)});
-    };
+    Vec<Func*> graph;
     for (Func* f : prog_.funcs)
-        if (f->body && !f->may_throw) {
-            graph.push_back({f, {}});
-            collect(u32(graph.size() - 1), tf);
-        }
-    UnorderedMap<Func*, Vec<u32>> callers;
-    auto add_callers = [&](u32 i) {
-        for (Func* c : graph[i].second)
-            if (Vec<u32>& v = callers[c]; v.empty() || v.back() != i) v.push_back(i);
+        if (f->body && !f->may_throw) graph.push_back(f);
+    struct Callee {
+        Func* f;
+        u32 last_edge;
     };
-    for (u32 i = 0; i < graph.size(); ++i) add_callers(i);
+    struct Edge {
+        u32 caller, before;
+    };
+    Vec<Callee> callees;
+    Vec<Edge> edges;
+    Vec<TryCalls> tries;
+    auto add_edge = [&](Func* c, u32 caller) {
+        if (!c->callee_no) callees.push_back({c, 0}), c->callee_no = u32(callees.size());
+        u32& last = callees[c->callee_no - 1].last_edge;
+        if (!last || edges[last - 1].caller != caller) edges.push_back({caller, last}), last = u32(edges.size());
+    };
+    auto for_callers = [&](const Func* c, auto&& fn) {
+        for (u32 e = c->callee_no ? callees[c->callee_no - 1].last_edge : 0; e; e = edges[e - 1].before)
+            fn(graph[edges[e - 1].caller]);
+    };
+    auto collect = [&](ThrowFilter filter) {
+        struct Run {
+            Vec<Func*> calls;
+            Vec<usize> ends;
+            Vec<TryCalls> tries;
+            Vec<Expr*> rewritten;
+        };
+        constexpr usize run = 32;
+        Vec<Run> runs((graph.size() + run - 1) / run);
+        parallel_runs(graph.size(), run, graph.size() * 16 * work_ns, [&](usize r, usize from, usize to) {
+            Run out;
+            ThrowFilter own = filter;
+            own.rewritten = &out.rewritten;
+            for (usize i = from; i < to; ++i) {
+                usize before = out.tries.size();
+                collect_calls(graph[i]->body, out.calls, own, has_coro_ ? nullptr : &out.tries);
+                for (; before < out.tries.size(); ++before) out.tries[before].caller = u32(i);
+                out.ends.push_back(out.calls.size());
+            }
+            runs[r] = std::move(out);
+        });
+        for (Callee& c : callees) c.last_edge = 0;
+        edges.clear(), tries.clear();
+        u32 caller = 0;
+        for (Run& r : runs) {
+            for (usize k = 0; usize end : r.ends) {
+                for (; k < end; ++k) add_edge(r.calls[k], caller);
+                ++caller;
+            }
+            tries.insert(tries.end(), std::make_move_iterator(r.tries.begin()), std::make_move_iterator(r.tries.end()));
+            rewritten.insert(rewritten.end(), r.rewritten.begin(), r.rewritten.end());
+        }
+    };
+    collect(tf);
     if (!rewritten.empty()) {
         UnorderedSet<Func*> seen;
-        Vec<Func*> work;
-        for (auto& [f, calls] : graph)
-            if (contains(calls, tf.terminate)) seen.insert(f), work.push_back(f);
+        Vec<Func*> work{tf.terminate};
         bool barrier = false;
         while (!work.empty() && !barrier) {
-            Func* c = work.back();
-            work.pop_back();
-            if (c->strict_noexcept && !c->runtime) barrier = true;
-            else if (auto it = callers.find(c); it != callers.end())
-                for (u32 i : it->second)
-                    if (seen.insert(graph[i].first).second) work.push_back(graph[i].first);
+            Func* c = take_back(work);
+            if (c != tf.terminate && c->strict_noexcept && !c->runtime) barrier = true;
+            else for_callers(c, [&](Func* f) {
+                if (seen.insert(f).second) work.push_back(f);
+            });
         }
         if (barrier) {
             for (Expr* e : rewritten) e->fn = throw_point_;
             prog_.has_handlers = true;
-            callers.clear();
-            tries.clear();
-            for (u32 i = 0; i < graph.size(); ++i) {
-                graph[i].second.clear();
-                collect(i, ThrowFilter{});
-                add_callers(i);
-            }
+            collect(ThrowFilter{});
         }
     }
     auto spread = [&](bool Func::*flag, auto seed, auto stop) {
         Vec<Func*> work;
-        for (auto& [c, _] : callers)
-            if (seed(c)) work.push_back(c);
-        while (!work.empty()) {
-            Func* c = work.back();
-            work.pop_back();
-            if (auto it = callers.find(c); it != callers.end())
-                for (u32 i : it->second)
-                    if (Func* f = graph[i].first; !(f->*flag) && !stop(f)) {
-                        f->*flag = true;
-                        work.push_back(f);
-                    }
-        }
+        for (const Callee& c : callees)
+            if (seed(c.f)) work.push_back(c.f);
+        while (!work.empty())
+            for_callers(take_back(work), [&](Func* f) {
+                if (!(f->*flag) && !stop(f)) f->*flag = true, work.push_back(f);
+            });
     };
     auto any_throws = [](const Vec<Func*>& v) { return any_of(v, [](Func* c) { return c->may_throw; }); };
     for (bool again = true; again;) {
         spread(&Func::may_throw, [](Func* c) { return c->may_throw; }, [](Func* f) { return f->strict_noexcept; });
         again = false;
-        for (auto& [i, ts] : tries)
-            if (Func* f = graph[i].first; !f->may_throw && !f->strict_noexcept)
-                for (const TryCalls& t : ts)
-                    if (any_throws(t.handlers) && any_throws(t.cond)) {
-                        f->may_throw = again = true;
-                        break;
-                    }
+        for (const TryCalls& t : tries)
+            if (Func* f = graph[t.caller]; !f->may_throw && !f->strict_noexcept && any_throws(t.handlers) && any_throws(t.cond))
+                f->may_throw = again = true;
     }
-    for (auto& [i, ts] : tries) {
-        for (const TryCalls& t : ts) graph[i].second.insert(graph[i].second.end(), t.handlers.begin(), t.handlers.end());
-        add_callers(i);
-    }
+    for (const TryCalls& t : tries)
+        for (Func* c : t.handlers) add_edge(c, t.caller);
     spread(&Func::exc_checks, [](Func* c) { return c->may_throw || c->exc_checks; },
            [](Func* f) { return f->may_throw; });
+    for (const Callee& c : callees) c.f->callee_no = 0;
     for (Func* f : prog_.funcs)
         if (Func* t = f->link) {
             while (t->link) t = t->link;

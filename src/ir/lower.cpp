@@ -704,6 +704,7 @@ class Lowerer {
         irf->keeps_exc_flag = !f->may_throw && (f->body || !f->exc_checks);
         if (f->dispatcher) irf->dispatch_arg = i8(f->fp_id);
         irf->fnptr_thunk = f->fp_thunk;
+        irf->fnptr_many = f->fp_many;
         if (f->dispatcher && f->body && !f->body->clist().empty() && f->body->clist()[0]->kind == StmtKind::Switch)
             irf->dispatch_targets =
                 u16(std::min<usize>(0xffff, f->body->clist()[0]->clist().size()));
