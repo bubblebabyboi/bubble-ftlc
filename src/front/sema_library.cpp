@@ -2179,6 +2179,7 @@ Vec<Expr*> Parser::parse_args() {
     expect(Tok::LParen);
     bool sv_gt = exchange(no_gt_, false), sv_q = exchange(qualified_call_, false);
     if (!accept(Tok::RParen)) {
+        args.reserve(4);
         const Token *t = toks_.data(), *e = t + min(closer(pos_ - 1), toks_.size());
         bool ell = cxx() && std::any_of(t + pos_, e, [](const Token& x) { return x.kind == Tok::Ellipsis; });
         do {
