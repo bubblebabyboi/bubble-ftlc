@@ -5,9 +5,9 @@ programs it writes do the same as upstream's, and most are identical, byte for b
 [tables of function pointers](#calls-through-tables-of-pointers), a few functions of large programs where the optimizer
 [starts with fewer phis](#fewer-phis), and the header cache, which can change the order of functions and data.
 
-Together the changes take about 26% off a full compile. After an edit, a program with large headers compiles 2 to 3
-times as fast as with upstream's compiler, and `ftlc run` is 5 to 7 times as fast. With longer pauses between the edits
-the gain can be smaller. [Benchmarks](benchmarks.md) has these numbers. The ones below are for one change at a time,
+Together the changes take about 31% off a full compile. After an edit, eight of the nine measured programs compile 1.6 to 4.4
+times as fast as with upstream's compiler when the build starts at once, and 3 to 31 times as fast when it starts 0.3 seconds
+later. `ftlc run` is 5 to 7 times as fast. [Benchmarks](benchmarks.md) has these numbers. The ones below are for one change at a time,
 measured when it was made.
 
 ## What we changed
