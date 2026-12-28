@@ -109,7 +109,8 @@ inline constexpr usize arena_chunk_size = usize{512} << 10;
 inline constexpr usize arena_chunk_size = usize{2} << 20;
 #endif
 void* new_arena_chunk();
-void release_arena_chunk(void* m, usize size);
+// `reuse`: new_arena_chunk() may hand it out again. Otherwise the system gets it back.
+void release_arena_chunk(void* m, usize size, bool reuse);
 void enable_arena_chunk_prefault();
 void touch_ahead(void* p, usize n);
 void stop_touching(void* p, usize n);

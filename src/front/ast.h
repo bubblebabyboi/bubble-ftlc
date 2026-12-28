@@ -505,7 +505,7 @@ inline void* ast_alloc(usize size, usize align) {
     ast_arena.cur = p + size;
     return reinterpret_cast<void*>(p);
 }
-void release_ast();
+void release_ast(bool optimize);
 
 struct Expr {
     ExprKind kind;
