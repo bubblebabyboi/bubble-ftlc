@@ -6893,8 +6893,10 @@ bool Parser::deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, Dedu
         if (!default_targ_memoized(td, given, i, got)) return false;
         const TParamDef& p = td->params[i];
         if (!p.is_type && !p.is_template && !p.is_pack && p.type_pos && signature_may_fail(td)) {
+            // Here the caller's class may use its private members. The signature has to be tried without that.
+            u32 access_before = access_asked_;
             if (!nttp_type_ok(td, given, i)) return false;
-            if (i < 32) formed |= 1u << i;
+            if (i < 32 && access_asked_ == access_before) formed |= 1u << i;
         }
         out[i] = got;
     }
