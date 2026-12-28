@@ -334,24 +334,34 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return o->op == Op::Alloca || (o != i && reads_operands(skip_[o->id]) && reads_frame(o));
         });
     }
-    Vec<u8> blocks_needing_frame(bool locations) {
-        frame_facts();
-        usize nb = f_.blocks.size();
-        Vec<u8> need(nb, 0);
+    Vec<u8> frame_need_;
+    void find_frame_need() {
+        Vec<u8>& need = frame_need_;
+        need.assign(f_.blocks.size(), 0);
+        for (const Inst* i : call_insts_)
+            if (!i->dead && i->op == Op::Call && !tail_call(i)) need[i->block->id] = 1;
+        if (allocas_.empty()) return;
         for (Block* b : f_.blocks) {
-            need[b->id] = any_of(b->insts, [&](const Inst* i) {
-                if (i->dead) return false;
-                if (i->op == Op::Call) return !tail_call(i);
-                if (i->op == Op::Phi) return false;
-                return (skip_[i->id] == Fold::None && (i->op == Op::Alloca || reads_frame(i)));
-            });
+            if (need[0]) return;
+            if (!need[b->id])
+                need[b->id] = any_of(b->insts, [&](const Inst* i) {
+                    return !i->dead && i->op != Op::Phi && skip_[i->id] == Fold::None && (i->op == Op::Alloca || reads_frame(i));
+                });
             for (Block* s : b->succs) {
                 usize k = pred_index(s, b);
+                // The address is made at the end of b. A block s before b counts too, one after b does not.
                 for (const Inst* phi : s->phis())
-                    if (phi->ops[k]->op == Op::Alloca) need[b->id] = need[s->id] = 1;
+                    if (phi->ops[k]->op == Op::Alloca) need[b->id] = 1, need[s->id] |= s->id < b->id;
             }
         }
-        if (!locations) return need;
+    }
+    // When the entry block needs the frame, the answer for the other blocks is left out: nobody reads it.
+    Vec<u8> blocks_needing_frame(bool locations) {
+        frame_facts();
+        if (frame_need_.empty()) find_frame_need();
+        usize nb = f_.blocks.size();
+        Vec<u8> need = frame_need_;
+        if (!locations || need[0]) return need;
         auto frame_loc = [&](i32 l) { return l != no_loc && (l < 0 || rf_->preserved(l)); };
         auto slotless = [&](usize v) {
             if (v < remat_.size()) return remat_[v] == RematValue;
@@ -366,7 +376,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 usize first = usize(std::ranges::upper_bound(block_from_, r.from) - block_from_.begin());
                 first = first ? first - 1 : 0;
                 usize past = usize(std::ranges::lower_bound(block_from_, r.to) - block_from_.begin());
-                if (first < past) ++depth[first], --depth[past];
+                if (first >= past) continue;
+                if (first == 0) return need[0] = 1, need;
+                ++depth[first], --depth[past];
             }
         }
         for (i32 k = 0, run = 0; k < i32(nb); ++k)
