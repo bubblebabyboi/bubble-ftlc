@@ -819,6 +819,17 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
         kept.clear();
         return more;
     };
+    auto is_special = [&](usize i) {
+        const usize ns = special.size();
+        return t[i].kind == Tok::Ident ? t[i].sym < ns && special[t[i].sym]
+                                       : t[i].kind == Tok::LBrack && i + 1 < t.size() && t[i + 1].kind == Tok::LBrack;
+    };
+    // Tokens can be added before those that are not read yet, which only moves them.
+    const usize size_marked = t.size();
+    const bool marked = size_marked - from >= long_list && jobs() > 1 && lx.plugins_used.empty();
+    Vec<u32> stops;
+    if (marked) stops = places_where(from, size_marked, is_special);
+    usize stop_at = 0;
     for (usize i = from; i < t.size();) {
         usize stop = t.size();
         if (!lx.pragma_targets.empty()) [[unlikely]] {
@@ -828,14 +839,18 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                                                           : stop;
         }
         if (align_mark.empty() && !packed_mark.sym) {
-            usize n = t.size(), ns = special.size();
-            const u8* sp = special.data();
-            usize s = i;
-            for (; i < stop; ++i) {
-                Tok k = t[i].kind;
-                if (k == Tok::Ident ? t[i].sym < ns && sp[t[i].sym]
-                                    : k == Tok::LBrack && i + 1 < n && t[i + 1].kind == Tok::LBrack)
-                    break;
+            usize n = t.size(), s = i;
+            if (marked) {
+                const usize moved = n - size_marked;
+                while (stop_at < stops.size() && stops[stop_at] + moved < i) ++stop_at;
+                i = stop_at < stops.size() ? min(stop, stops[stop_at] + moved) : stop;
+#ifdef FTL_CHECKED
+                usize k = s;
+                while (k < stop && !is_special(k)) ++k;
+                if (k != i) fatal("internal: strip_attributes: missed a token");
+#endif
+            } else {
+                while (i < stop && !is_special(i)) ++i;
             }
             if (w != s) std::memmove(&t[w], &t[s], (i - s) * sizeof(Token));
             w += i - s;
@@ -1720,18 +1735,21 @@ void Parser::c_names(usize from, usize to_end) {
         name[u8(k)] = 1;
     name[u8(Tok::KwNullptr)] = name[u8(Tok::KwConstexpr)] = c17;
     for (Tok k : {Tok::KwBool, Tok::KwTrue, Tok::KwFalse}) name[u8(k)] = c17 && !stdbool;
-    for (usize i = from; i < to_end; ++i) {
+    auto rename = [&](usize i) {
         Token& t = toks_[i];
         if (t.kind == Tok::Ident) {
             u32 to = t.sym == sym_complex && complex_kw ? sym_complex_kw : t.sym == sym_tls && tls_kw ? sym_tls_kw : 0;
             if (to && !(unit_langs_ && lang_at(i))) t.sym = to;
-            continue;
+            return;
         }
-        if (!name[u8(t.kind)] || (unit_langs_ && lang_at(i))) continue;
+        if (!name[u8(t.kind)] || (unit_langs_ && lang_at(i))) return;
         t.sym = u32(t.kind) - u32(Tok::KwInt);
         t.kind = Tok::Ident;
         t.suffix = 0;
-    }
+    };
+    parallel_runs(to_end - from, usize{1} << 15, (to_end - from) / 16 * work_ns, [&](usize, usize a, usize z) {
+        for (usize i = from + a; i < from + z; ++i) rename(i);
+    });
 }
 
 void Parser::set_lang(bool cxx) {
