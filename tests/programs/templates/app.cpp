@@ -191,6 +191,20 @@ static void tuple_sizes() {
     std::printf("%d %d %d\n", x, y, int(SwappedSize::value));
 }
 
+// The private members of Vault<char> are not for Vault<int>.
+template <class T> class Vault {
+    int secret() { return 1; }
+
+public:
+    template <class U> static constexpr bool opens = requires(Vault<U> v) { v.secret(); };
+    template <class U> static bool tries(Vault<U>& v) { return requires { v.secret(); }; }
+};
+
+static void other_instances() {
+    Vault<char> other;
+    std::printf("%d %d %d\n", Vault<int>::opens<int>, Vault<int>::opens<char>, Vault<int>::tries(other));
+}
+
 int main() {
     late_members();
     private_members();
@@ -198,4 +212,5 @@ int main() {
     later_functions();
     short_range_names();
     tuple_sizes();
+    other_instances();
 }
