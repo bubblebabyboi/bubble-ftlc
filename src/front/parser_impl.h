@@ -3945,7 +3945,7 @@ class Parser {
     static constexpr u32 max_nest_depth = 4096;
     u32 nest_depth_ = 0;
     // A copy of the thread's, which takes a call to find: the parser asks for every operand and statement.
-    uptr stack_floor_ = stack_floor;
+    uptr stack_floor_ = this_thread().stack_floor;
     [[gnu::always_inline]] bool stack_low() const {
         char probe = 0;
         return reinterpret_cast<uptr>(&probe) < stack_floor_;
