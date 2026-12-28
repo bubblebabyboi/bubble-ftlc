@@ -1233,7 +1233,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     static Type* enclosing_instance(Type* c, Vec<u32>* path);
     static const ThinVec<PlainPair<u32, TArg>>& instance_bindings(Type* c);
     usize decl_qual_at(usize k, u32 cname, usize* start = nullptr) const;
-    bool member_path_written(usize k, u32 cname, const Vec<u32>& path, u32 name);
+    static bool names_nested(Type*& c, u32 n, u32 written);
+    bool member_path_written(usize k, u32 cname, const Vec<u32>& path, u32 name, Type* inst);
     bool member_class_member_def(usize k, u32 cname, u32 name);
     bool static_def_for(const TemplateDef* m, Type* inst);
     bool names_own_params(const TemplateDef* m, usize lt, usize end) const;

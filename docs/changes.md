@@ -27,11 +27,11 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
   constructors, destructors, operators, virtual functions and functions that are only declared there, `noexcept(...)` still
   asks too early, but no concept keeps that answer. FTLC has this too.
 - Fixed: a member function of a class inside a class template could not be defined outside if that class also had an alias.
-  FTLC has this too.
+  FTLC has fixed this too, but like us it then rejected `Outer<T>::Alias::f`, a definition that uses the alias. That works again here.
 - Fixed: `requires { f(t); }` in a template said yes for an `int` when `f(int)` was only declared after the template. The call
   itself was an error. FTLC has this too.
 - Fixed: after `using std::ranges::sort;`, `sort(v, {}, &Item::rank)` was an error, and so was the name through a namespace with
-  such a line in it. The same for the other algorithms. FTLC has this too.
+  such a line in it. The same for the other algorithms. FTLC has fixed the first, but not the name through a namespace.
 - Fixed: calling a function template of one's own with the name of a variable in `std`, such as `cerr`, through a `using
   namespace` of its namespace ended with an internal error. FTLC has this too.
 - Fixed: `auto [x, y] = t;` took the members of `t` instead of `get<0>(t)` and `get<1>(t)` when `std::tuple_size` of its class

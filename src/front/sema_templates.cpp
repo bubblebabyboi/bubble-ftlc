@@ -8947,7 +8947,7 @@ void Parser::attach_member_template_def(TemplateDef* td) {
             continue;
         }
         if (!path.empty() ? m->outer->params.size() != inst->sd->bindings.size()
-                                || !member_path_written(m->pos, ct->name, path, name)
+                                || !member_path_written(m->pos, ct->name, path, name, inst)
                           : !encl && member_class_member_def(m->pos, ct->name, name))
             continue;
         if (want == SIZE_MAX) want = fn_params_at(td->pos, name);
@@ -9238,12 +9238,24 @@ usize Parser::decl_qual_at(usize k, u32 cname, usize* start) const {
     return 0;
 }
 
-bool Parser::member_path_written(usize k, u32 cname, const Vec<u32>& path, u32 name) {
+// Whether the name written is that of c's member class n, or an alias of it. c becomes that class.
+bool Parser::names_nested(Type*& c, u32 n, u32 written) {
+    Type *want = nullptr, *have = nullptr;
+    if (c && c->is_struct() && c->sd)
+        for (auto& [sym, t] : c->sd->nested) {
+            if (sym == n) want = t;
+            if (sym == written) have = t;
+        }
+    c = want;
+    return written == n || (want && have == want);
+}
+
+bool Parser::member_path_written(usize k, u32 cname, const Vec<u32>& path, u32 name, Type* inst) {
     usize j = decl_qual_at(k, cname);
     if (!j) return false;
     j = angle_end(j + 1) + 1;
     for (u32 n : path) {
-        if (toks_[j].kind != Tok::Ident || toks_[j].sym != n || toks_[j + 1].kind != Tok::ColonColon) return false;
+        if (toks_[j].kind != Tok::Ident || !names_nested(inst, n, toks_[j].sym) || toks_[j + 1].kind != Tok::ColonColon) return false;
         j += 2;
     }
     return toks_[j].kind == Tok::Ident && toks_[j].sym == name;
@@ -9341,8 +9353,9 @@ bool Parser::attach_out_of_line(Func* f) {
             same_owner = targ_key(written) == targ_key(have);
         }
         expect(Tok::ColonColon);
+        Type* in = inst;
         for (u32 n : path) {
-            same_owner = same_owner && is(Tok::Ident) && peek().sym == n && peek(1).kind == Tok::ColonColon;
+            same_owner = same_owner && is(Tok::Ident) && names_nested(in, n, peek().sym) && peek(1).kind == Tok::ColonColon;
             if (!same_owner) break;
             next(), next();
         }
@@ -9417,7 +9430,8 @@ bool Parser::attach_nested_out_of_line(Func* f, Type* inst, const Vec<u32>& path
             || (!top && (!written_for_instance(m, m, inst, owner) || !written_for_instance(m, m->outer, owner))))
             continue;
         usize j = angle_end(e + 2) + 1;
-        for (u32 n : path) j = j && toks_[j].sym == n && toks_[j + 1].kind == Tok::ColonColon ? j + 2 : 0;
+        Type* in = inst;
+        for (u32 n : path) j = j && names_nested(in, n, toks_[j].sym) && toks_[j + 1].kind == Tok::ColonColon ? j + 2 : 0;
         if (!j) continue;
         SavedState s = save();
         split_pos_ = SIZE_MAX;
