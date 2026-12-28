@@ -220,14 +220,27 @@ static void finish_tokens(Vec<Token>& toks, LexResult& out, usize base, bool che
     auto passes = [](const Token& t) {
         return !finish_kinds[u8(t.kind)] || (t.kind == Tok::Ident && t.sym != sym_pragma);
     };
+    // The kinds and names of the tokens that are not read yet do not change.
+    const bool marked = toks.size() - base >= Ftl::long_list && Ftl::jobs() > 1;
+    Vec<u32> stops;
+    if (marked) stops = Ftl::places_where(base, toks.size(), [&](usize k) { return !passes(toks[k]); });
+    usize stop_at = 0;
+    auto next_stop = [&](usize e) {
+        usize n = toks.size();
+        if (marked) {
+            while (stop_at < stops.size() && stops[stop_at] < e) ++stop_at;
+            return stop_at < stops.size() ? usize(stops[stop_at]) : n;
+        }
+        while (e < n && passes(toks[e])) ++e;
+        return e;
+    };
     for (; r < toks.size(); ++r) {
         Tok k = toks[r].kind;
         if (passes(toks[r])) {
             if (spill) {
                 res.push_back(toks[r]);
             } else {
-                usize e = r + 1, n = toks.size();
-                while (e < n && passes(toks[e])) ++e;
+                usize e = next_stop(r + 1);
                 if (w != r) std::memmove(&toks[w], &toks[r], (e - r) * sizeof(Token));
                 w += e - r;
                 r = e - 1;

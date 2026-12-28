@@ -134,6 +134,18 @@ One pass looks for arguments that point at the same constant data in every call.
 when ftlc compiled itself. Each function is now looked at on any thread, and the changes are still made one after
 another in the same order. Large programs compile in about 1% less time at `-O3`.
 
+### The fast lexer loop on Apple silicon
+
+FTLC has a lexer loop that takes 16 bytes at once, finds the end of a name in them, and looks short names up by those bytes
+without a hash. It was written for x86-64 only, so on a Mac every token went the slow way. It now has a NEON version.
+
+After the lexer, one thread went over all tokens of a program four times: to number the lines, to number the strings, to find
+the few tokens that need work, and to turn C++ keywords back into names in C. For large programs all threads now do
+this, and the one thread that is left goes straight from one token that needs work to the next. The text is also searched
+for `#define` once, and not once for each macro that an `#include` uses.
+
+On an M4 SQLite compiles in 8% less time at `-O0` and 3% less at `-O3`, and Lua and zstd in 1 to 2% less.
+
 ### Functions inlined without waiting for a whole level
 
 A function is inlined into its callers after it is finished itself. The compiler went through the program level by level, and
@@ -174,6 +186,11 @@ Together: 2 to 4% less time at `-O3` and 1 to 3% less at `-O0` on an M4, for up 
 - Clang's `-O3` in place of `-O2` for the compiler itself. With the settings above it is 1% slower.
 - A second, context-sensitive profile. It gains 0.5% without `-flto` and nothing with it.
 - Other orders of the functions. Even a random one costs only 0.9%, and no order at all 0.5%.
+- Generating code for the first functions while the rest is still parsed. In a prototype for C, 94% of SQLite's functions
+  were ready early, but the parser became slower by as much as was saved, and code can only be generated when the whole
+  program is known, because of inlining.
+- Skipping optimizer passes that will find nothing, by first noting what a function contains. Most passes do change
+  something. At most 2% of a SQLite build at `-O3` could be saved.
 - Splitting cold code from hot functions, more code without branches, no jump tables, no vectorizing, other alignments.
 
 ## What is left

@@ -111,6 +111,25 @@ void parallel_runs(usize n, usize run, u64 work, F&& fn) {
     });
 }
 
+// The numbers from `from` to `to` that `test` accepts, in order. Meant for the tokens of a large program: below
+// long_list the caller had better look at them one by one.
+constexpr usize long_list = usize{1} << 17;
+template <class Test>
+Vec<u32> places_where(usize from, usize to, Test&& test) {
+    constexpr usize run = usize{1} << 15;
+    Vec<Vec<u32>> found((to - from + run - 1) / run);
+    parallel_runs(to - from, run, (to - from) / 16 * work_ns, [&](usize c, usize a, usize z) {
+        for (usize k = from + a; k < from + z; ++k)
+            if (test(k)) found[c].push_back(u32(k));
+    });
+    Vec<u32> all;
+    usize n = 0;
+    for (const Vec<u32>& f : found) n += f.size();
+    all.reserve(n);
+    for (const Vec<u32>& f : found) all.insert(all.end(), f.begin(), f.end());
+    return all;
+}
+
 struct DeferredTask {
     Function<void()> fn;
     std::atomic<u8> state{0};

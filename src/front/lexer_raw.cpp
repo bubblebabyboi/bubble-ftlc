@@ -38,7 +38,8 @@ struct CharClassTable {
     }
 };
 constexpr CharClassTable char_class;
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(FTL_SCAN_NEON)
+#define FTL_FAST_LEXER 1
 enum : u8 { FastSlow, FastIdent, FastPrefix, FastSingle, FastMulti, FastBlank, FastNewline, FastDigit, FastSlash, FastDot };
 struct FastTable {
     u8 cls[256] = {};
@@ -69,6 +70,44 @@ struct FastTable {
     }
 };
 constexpr FastTable fast;
+
+// 16 bytes at once. The counts are of leading bytes, 16 when all of them are.
+constexpr signed char keep_bytes[32] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+#if defined(__x86_64__)
+using Bytes = __m128i;
+inline Bytes load_bytes(const void* p) { return _mm_loadu_si128(static_cast<const __m128i*>(p)); }
+inline u32 count_blanks(const char* p) {
+    u32 m = u32(_mm_movemask_epi8(_mm_cmpeq_epi8(load_bytes(p), _mm_set1_epi8(' '))));
+    return u32(__builtin_ctz(~m | 0x10000));
+}
+inline u32 count_id_chars(Bytes w) {
+    __m128i lower = _mm_or_si128(w, _mm_set1_epi8(0x20));
+    __m128i alpha = _mm_cmpgt_epi8(_mm_add_epi8(lower, _mm_set1_epi8(127 - 'z')), _mm_set1_epi8(127 - 26));
+    __m128i digit = _mm_cmpgt_epi8(_mm_add_epi8(w, _mm_set1_epi8(127 - '9')), _mm_set1_epi8(127 - 10));
+    __m128i other = _mm_or_si128(_mm_cmpeq_epi8(w, _mm_set1_epi8('_')), _mm_cmpeq_epi8(w, _mm_set1_epi8('$')));
+    return u32(__builtin_ctz(~u32(_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(alpha, digit), other)))));
+}
+inline void first_bytes(Bytes w, u32 n, u64& lo, u64& hi) {
+    w = _mm_and_si128(w, load_bytes(keep_bytes + 16 - n));
+    lo = u64(_mm_cvtsi128_si64(w)), hi = u64(_mm_cvtsi128_si64(_mm_unpackhi_epi64(w, w)));
+}
+#else
+using Bytes = uint8x16_t;
+inline Bytes load_bytes(const void* p) { return vld1q_u8(static_cast<const u8*>(p)); }
+inline u32 count_blanks(const char* p) {
+    return u32(std::countr_one(ScanDetail::nibbles(vceqq_u8(load_bytes(p), vdupq_n_u8(' ')))) / 4);
+}
+inline u32 count_id_chars(Bytes w) {
+    uint8x16_t alpha = vcltq_u8(vsubq_u8(vorrq_u8(w, vdupq_n_u8(0x20)), vdupq_n_u8('a')), vdupq_n_u8(26));
+    uint8x16_t digit = vcltq_u8(vsubq_u8(w, vdupq_n_u8('0')), vdupq_n_u8(10));
+    uint8x16_t other = vorrq_u8(vceqq_u8(w, vdupq_n_u8('_')), vceqq_u8(w, vdupq_n_u8('$')));
+    return u32(std::countr_one(ScanDetail::nibbles(vorrq_u8(vorrq_u8(alpha, digit), other))) / 4);
+}
+inline void first_bytes(Bytes w, u32 n, u64& lo, u64& hi) {
+    uint64x2_t v = vreinterpretq_u64_u8(vandq_u8(w, load_bytes(keep_bytes + 16 - n)));
+    lo = vgetq_lane_u64(v, 0), hi = vgetq_lane_u64(v, 1);
+}
+#endif
 #endif
 inline bool is_id_start(char c) { return char_class.c[u8(c)] & CcIdStart; }
 inline bool is_digit(char c) { return c >= '0' && c <= '9'; }
@@ -525,12 +564,8 @@ struct RawLexer {
             char c = *q;
             if (c == ' ' || c == '\t') {
                 ++q;
-#if defined(__x86_64__)
-                if (e - q >= 16 && *q == ' ') {
-                    __m128i w = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q));
-                    u32 m = u32(_mm_movemask_epi8(_mm_cmpeq_epi8(w, _mm_set1_epi8(' '))));
-                    q += __builtin_ctz(~m);
-                }
+#ifdef FTL_FAST_LEXER
+                if (e - q >= 16 && *q == ' ') q += count_blanks(q);
 #endif
             } else if (c == '\n') {
                 ++q;
@@ -1273,7 +1308,7 @@ struct RawLexer {
         e = {h, kept.data(), u32(kept.size()), sym};
         return sym;
     }
-#if defined(__x86_64__)
+#ifdef FTL_FAST_LEXER
     struct ShortName {
         u64 lo, hi;
         u32 sym;
@@ -1298,14 +1333,6 @@ struct RawLexer {
         shorts = thread_short_cache(true);
         std::memset(static_cast<void*>(shorts), 0, short_cache_size * sizeof(ShortName));
     }
-    static u32 id_char_mask(__m128i w) {
-        __m128i lower = _mm_or_si128(w, _mm_set1_epi8(0x20));
-        __m128i alpha = _mm_cmpgt_epi8(_mm_add_epi8(lower, _mm_set1_epi8(127 - 'z')), _mm_set1_epi8(127 - 26));
-        __m128i digit = _mm_cmpgt_epi8(_mm_add_epi8(w, _mm_set1_epi8(127 - '9')), _mm_set1_epi8(127 - 10));
-        __m128i other = _mm_or_si128(_mm_cmpeq_epi8(w, _mm_set1_epi8('_')), _mm_cmpeq_epi8(w, _mm_set1_epi8('$')));
-        return u32(_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(alpha, digit), other)));
-    }
-    static constexpr signed char keep_bytes[32] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     static usize short_slot(u64 lo, u64 hi) {
         static_assert(short_cache_size == usize{1} << 11);
         return (lo ^ (hi * 0x9e3779b97f4a7c15ULL)) * 0xa0761d6478bd642fULL >> 53;
@@ -1313,14 +1340,13 @@ struct RawLexer {
     [[gnu::always_inline]] bool short_ident(u32& sym) {
         const char* s = p;
         if (end - s < 17) [[unlikely]] return false;
-        __m128i w = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
-        u32 n = u32(__builtin_ctz(~id_char_mask(w)));
+        Bytes w = load_bytes(s);
+        u32 n = count_id_chars(w);
         if (n >= 16) return false;
         char after = s[n];
         if (u8(after) >= 0x80 || after == '\\') [[unlikely]] return false;
-        w = _mm_and_si128(w, _mm_loadu_si128(reinterpret_cast<const __m128i*>(keep_bytes + 16 - n)));
-        u64 lo = u64(_mm_cvtsi128_si64(w)),
-            hi = u64(_mm_cvtsi128_si64(_mm_unpackhi_epi64(w, w)));
+        u64 lo, hi;
+        first_bytes(w, n, lo, hi);
         ShortName& e = shorts[short_slot(lo, hi)];
         p = s + n;
         if (e.lo == lo && e.hi == hi) [[likely]] {
@@ -1337,7 +1363,7 @@ struct RawLexer {
     void use_chunk(ChunkLex* c) { chunk = c; }
 #endif
     void ident(Token& t, int first = 1) {
-#if defined(__x86_64__)
+#ifdef FTL_FAST_LEXER
         if (u32 sym; first && short_ident(sym)) {
             if (sym < first_ident_id) {
                 t.kind = static_cast<Tok>(kw_base + sym);
@@ -1645,7 +1671,7 @@ struct RawLexer {
             warning(Warn::InvalidNumberLiteral, loc, "numeric literal '{}' has no digits after its prefix", sp);
     }
 
-#if defined(__x86_64__)
+#ifdef FTL_FAST_LEXER
     [[gnu::noinline]] u32 short_miss(const char* s, u32 n, ShortName& e, u64 lo, u64 hi) const {
         StringView name(s, n);
         u64 h = Interner::hash(name);
@@ -1667,7 +1693,6 @@ struct RawLexer {
         ShortName* const names = shorts;
         u32 ln = line;
         u64 first = at_line_start;
-        const __m128i blanks = _mm_set1_epi8(' ');
         auto flush = [&] {
             const Token* b = reinterpret_cast<const Token*>(buf);
             toks.insert(toks.end(), b, b + (w - buf));
@@ -1687,17 +1712,15 @@ struct RawLexer {
                 c = u8(*++q);
                 k = fast.cls[c];
                 if (k == FastBlank) {
-                    u32 m = u32(_mm_movemask_epi8(
-                        _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(q)), blanks)));
-                    q += __builtin_ctz(~m | 0x10000);
-                    q += !(m & 1);
+                    u32 n = count_blanks(q);
+                    q += n + !n;
                     continue;
                 }
                 if (q >= lim) break;
             }
             if (k == FastIdent || (k == FastPrefix && q[1] != '"' && q[1] != '\'' && q[1] != 'R' && q[1] != '8')) {
-                __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q));
-                u32 n = u32(__builtin_ctz(~id_char_mask(x)));
+                Bytes x = load_bytes(q);
+                u32 n = count_id_chars(x);
                 char after = q[n];
                 if (n >= 16 || u8(after) >= 0x80 || after == '\\') [[unlikely]] {
                     Token t{};
@@ -1709,9 +1732,8 @@ struct RawLexer {
                     if (++w == buf + room) flush();
                     continue;
                 }
-                x = _mm_and_si128(x, _mm_loadu_si128(reinterpret_cast<const __m128i*>(keep_bytes + 16 - n)));
-                u64 lo = u64(_mm_cvtsi128_si64(x)),
-                    hi = u64(_mm_cvtsi128_si64(_mm_unpackhi_epi64(x, x)));
+                u64 lo, hi;
+                first_bytes(x, n, lo, hi);
                 ShortName& e = names[short_slot(lo, hi)];
                 u32 sym = e.lo == lo && e.hi == hi ? e.sym : short_miss(q, n, e, lo, hi);
                 bool kw = sym < first_ident_id;
@@ -1725,9 +1747,7 @@ struct RawLexer {
                 lb = q;
                 first = 1;
                 in_directive = in_define = in_if = false;
-                u32 m = u32(
-                    _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(q)), blanks)));
-                q += __builtin_ctz(~m | 0x10000);
+                q += count_blanks(q);
             } else if (k == FastMulti) {
                 u8 d = u8(q[1]);
                 Tok t = fast.one[c];
@@ -1792,7 +1812,7 @@ struct RawLexer {
 
     void run() {
         for (;;) {
-#if defined(__x86_64__)
+#ifdef FTL_FAST_LEXER
             if (!lazy_bodies && end - p > 32) run_common();
 #endif
             if (p < end && (char_class.c[u8(*p)] & CcBlankCommentOrSplice)) skip_space();

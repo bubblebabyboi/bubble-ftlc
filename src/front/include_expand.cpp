@@ -1085,7 +1085,39 @@ struct IncludePlan : Ftl::ProgramFiles {
         for (usize f = roots; f < begin.size(); ++f)
             if (!reached[f] && id_file[id[f]] == f && search_cxx[search_of[f]]) blank(begin[f], file_end(f));
     }
-    // Where the text says "define NAME" and no '(' follows. Each part of the text is searched once for a name.
+    // Where a word follows "define", and its first bytes. Each part of the text is searched once.
+    struct AfterDefine {
+        usize at;
+        u32 begins;
+    };
+    static u32 first_bytes(const char* p, usize n) {
+        u32 w = 0;
+        std::memcpy(&w, p, min<usize>(n, 4));
+        return w;
+    }
+    usize defines_searched = 0;
+    Vec<AfterDefine> after_define;
+    void find_defines() {
+        usize from = exchange(defines_searched, text.size()), n = text.size() - from;
+        if (!n) return;
+        constexpr StringView word = "define";
+        auto look = [&](usize a, usize z, Vec<AfterDefine>& r) {
+            StringView t = StringView(text).substr(0, min(text.size(), z + word.size() - 1));
+            for (usize at = a; (at = Ftl::find_text(t, word, at)) != StringView::npos; at += word.size()) {
+                usize e = at + word.size();
+                while (e < text.size() && (text[e] == ' ' || text[e] == '\t')) ++e;
+                r.push_back({e, first_bytes(text.data() + e, text.size() - e)});
+            }
+        };
+        constexpr usize part = usize{512} << 10;
+        if (n < 4 * part || Ftl::jobs() <= 1) return look(from, text.size(), after_define);
+        Vec<Vec<AfterDefine>> found((n + part - 1) / part);
+        Ftl::parallel_for(Ftl::iota_order(found.size()), n / 64 * Ftl::work_ns, [&](u32 k) {
+            look(from + k * part, min(text.size(), from + (k + 1) * part), found[k]);
+        });
+        for (const Vec<AfterDefine>& r : found) after_define.insert(after_define.end(), r.begin(), r.end());
+    }
+    // Where the text says "define NAME" and no '(' follows.
     struct Defines {
         usize searched = 0;
         Vec<usize> at;
@@ -1093,27 +1125,19 @@ struct IncludePlan : Ftl::ProgramFiles {
     UnorderedMap<String, Defines> defines;
     const Vec<usize>& defines_of(const String& name) {
         Defines& d = defines[name];
-        usize from = exchange(d.searched, text.size()), n = text.size() - from;
-        if (!n) return d.at;
-        auto look = [&](usize a, usize z, Vec<usize>& r) {
-            StringView t = StringView(text).substr(0, min(text.size(), z + name.size() - 1));
-            for (usize at = a; (at = Ftl::find_text(t, name, at)) != StringView::npos; ++at) {
-                usize b = at, e = at + name.size();
-                while (b > 0 && (text[b - 1] == ' ' || text[b - 1] == '\t')) --b;
-                if (b >= 6 && text.compare(b - 6, 6, "define") == 0 && !(e < text.size() && (is_ident_char(text[e]) || text[e] == '(')))
-                    r.push_back(at);
-            }
-        };
-        constexpr usize part = usize{512} << 10;
-        if (n < 4 * part || Ftl::jobs() <= 1) {
-            look(from, text.size(), d.at);
-            return d.at;
+        usize from = exchange(d.searched, text.size());
+        if (from == text.size()) return d.at;
+        find_defines();
+        const u32 begins = first_bytes(name.data(), name.size());
+        const u32 mask = name.size() >= 4 ? ~0u : (1u << (8 * name.size())) - 1;
+        for (const AfterDefine& w : after_define) {
+            if ((w.begins & mask) != begins || w.at < from || text.compare(w.at, name.size(), name) != 0) continue;
+            usize b = w.at, e = w.at + name.size();
+            while (b > 0 && (text[b - 1] == ' ' || text[b - 1] == '\t')) --b;
+            if (b >= 6 && text.compare(b - 6, 6, "define") == 0
+                && !(e < text.size() && (is_ident_char(text[e]) || text[e] == '(')))
+                d.at.push_back(w.at);
         }
-        Vec<Vec<usize>> found((n + part - 1) / part);
-        Ftl::parallel_for(Ftl::iota_order(found.size()), n / 64 * Ftl::work_ns, [&](u32 k) {
-            look(from + k * part, min(text.size(), from + (k + 1) * part), found[k]);
-        });
-        for (const Vec<usize>& r : found) d.at.insert(d.at.end(), r.begin(), r.end());
         return d.at;
     }
     bool read_computed(bool& ok, String& builtins) {

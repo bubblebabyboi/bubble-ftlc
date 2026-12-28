@@ -3707,20 +3707,29 @@ struct Preprocessor {
         Token* const to = in_place ? const_cast<Token*>(s.p) : own.data();
         static const u32 sym_support = interner().intern("__ftl_support");
         bool support = false;
-        for (usize k = 0; k < s.n; ++k) {
+        auto own_string = [&](Token& t) {
+            String text = lx.strings[t.str];
+            SrcLoc at = support && share ? SrcLoc{~0u, t.str} : t.loc();
+            t.str = u32(lx.strings.size());
+            lx.strings.push_back(std::move(text));
+            copied_strings.push_back({t.str, at});
+        };
+        const bool long_file = in_place && s.n >= Ftl::long_list && Ftl::jobs() > 1;
+        if (long_file)
+            for (u32 k : Ftl::places_where(0, s.n, [&](usize k) {
+                     to[k].line += by;
+                     return to[k].kind == Tok::StrLit || (to[k].kind == Tok::Ident && to[k].sym == sym_support);
+                 }))
+                if (to[k].kind == Tok::StrLit) own_string(to[k]);
+                else support = !support;
+        for (usize k = long_file ? s.n : 0; k < s.n; ++k) {
             // Copied a few pages at a time, so that the copies are still in the cache when their lines are moved.
             constexpr usize piece = 512;
             if (!in_place && k % piece == 0) own.insert(own.end(), s.p + k, s.p + min(s.n, k + piece));
             Token& t = to[k];
             t.line += by;
             if (t.kind == Tok::Ident && t.sym == sym_support) support = !support;
-            if (t.kind == Tok::StrLit) {
-                String text = lx.strings[t.str];
-                SrcLoc at = support && share ? SrcLoc{~0u, t.str} : t.loc();
-                t.str = u32(lx.strings.size());
-                lx.strings.push_back(std::move(text));
-                copied_strings.push_back({t.str, at});
-            }
+            if (t.kind == Tok::StrLit) own_string(t);
         }
         Vec<LineMapEntry>& map = program_files->map;
         const LineMapEntry* at = line_map_find(&map, first);
@@ -3768,11 +3777,14 @@ struct Preprocessor {
         Vec<String> moved(n);
         for (usize j = 0; j < n; ++j) moved[to[j] - strings_from] = std::move(lx.strings[strings_from + j]);
         for (usize j = 0; j < n; ++j) lx.strings[strings_from + j] = std::move(moved[j]);
-        for (usize k = base; k < dst->size(); ++k) {
-            Token& t = (*dst)[k];
+        auto renumber = [&](Token& t) {
             if ((t.kind == Tok::StrLit || t.kind == Tok::PPNumber || t.kind == Tok::EmbedLit) && t.str >= strings_from) t.str = to[t.str - strings_from];
             if (t.spelling > strings_from) t.spelling = to[t.spelling - 1 - strings_from] + 1;
-        }
+        };
+        Ftl::parallel_runs(dst->size() - base, usize{1} << 15, (dst->size() - base) / 16 * Ftl::work_ns,
+                           [&](usize, usize from, usize end) {
+                               for (usize k = from; k < end; ++k) renumber((*dst)[base + k]);
+                           });
     }
     void start_program_files(ProgramFiles* pf) {
         program_files = pf;
