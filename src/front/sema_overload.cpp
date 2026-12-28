@@ -3651,7 +3651,10 @@ u32 Parser::two_phase_at(const Entry* e, const Vec<Expr*>& args, Func* fs, Templ
     if (!loc.line) loc = peek().loc();
     StringView n = interner().name(e->kind == EntryKind::Func ? static_cast<Func*>(e->p)->name
                                                               : static_cast<TemplateDef*>(e->p)->name);
-    if (this_thread().soft_depth > 0) fatal(loc, "use of undeclared identifier '{}'", n);
+    if (this_thread().soft_depth > 0) {
+        if (args.empty()) return UINT32_MAX;  // not a dependent name: the template itself is wrong, "no" is not the answer
+        fatal(loc, "use of undeclared identifier '{}'", n);
+    }
     if (!diag_quiet() && later.line) diag_secondary(later, 0, "declared here, later");
     if (!args.empty())
         diag_note("no declarations were found by argument-dependent lookup at the point of instantiation");
