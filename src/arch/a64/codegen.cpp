@@ -94,6 +94,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
     FuncGen(Function& f, const Module& m, FuncCode& out, bool optimized, bool long_branches)
         : FuncAlloc(f, false), mod_(m), out_(out), a_(out.a), optimized_(optimized), long_(long_branches) {
         rf_ = &a64_register_file();
+        spares([](auto&... c) { borrow_bundle(c...); });
+    }
+    ~FuncGen() {
+        spares([](auto&... c) { give_back_bundle(c...); });
+        if (spare_intervals().empty()) swap(spare_intervals(), intervals_);
+    }
+    template <class F>
+    void spares(F&& f) {
+        f(skip_, post_, ccmp_, chain_, fixes_, block_pos_, alloca_off_, fwd_, allocas_, materials_, frame_need_, loc_, pos_,
+          block_from_, block_to_, live_idx_, live_val_, live_in_, call_positions_, call_insts_, fixed_insts_, uses_.start,
+          uses_.list, remat_, seg_at_, slot_of_, block_segs_, pre_loads_, entry_loads_, home_loc_, child_at_p_, child_at_s_,
+          split_home_, def_slot_, inst_of_, split_stamp_, outer_of_, call_freq_, call_block_, call_saves_, save_stamp_,
+          block_regions_, spill_at_);
     }
 
     bool out_of_range = false;
@@ -137,6 +150,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool facts_ = false, has_call_ = false, needs_fp_ = false, stack_params_ = false;
     Inst* tail_ret_ = nullptr;
     bool small_ = false;
+    Vec<Inst*> allocas_, materials_;
     Vec<u32> saved_int_, saved_fp_;
 
     bool folded(usize id) const { return skip_[id] != Fold::None; }
@@ -239,8 +253,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (i32 l : loc_)
             if (l >= 0) used_mask_ |= RegMask{1} << l;
         remat_.assign(usize(f_.next_id), 0);
-        for (Inst* i : insts_of(f_))
-            if (rematerializable(i) && skip_[i->id] == Fold::None && is_slot(loc_[i->id]))
+        for (const Inst* i : materials_)
+            if (skip_[i->id] == Fold::None && is_slot(loc_[i->id]))
                 skip_[i->id] = Fold::Remat, remat_[i->id] = RematValue;
         if (!opt_) return;
         if (any_split_)
@@ -319,20 +333,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void frame_facts() {
         if (facts_) return;
         facts_ = true;
-        bool alloca = false;
-        for (Inst* i : insts_of(f_)) {
-            if (i->dead) continue;
-            auto tls = [&](const Inst* g) { return tls_global(g); };
-            if (is_asm(i, AsmOp::ReturnAddr) || is_asm(i, AsmOp::FrameAddr) || tls(i) || any_of(i->ops, tls))
-                needs_fp_ = true;
-            if (i->op == Op::Alloca) align_ = max(align_, i->align()), alloca = true;
-        }
-        may_tail_ = !alloca && !f_.calls_setjmp;
+        may_tail_ = allocas_.empty() && !f_.calls_setjmp;
         u32 n[3] = {};
         for (Ty t : f_.params) next_arg(is_fp(t), n);
         stack_params_ = n[2] > 0;
-        for (Inst* i : insts_of(f_))
-            if (!i->dead && i->op == Op::Call && !tail_call(i)) has_call_ = true;
+        has_call_ = any_of(call_insts_, [&](const Inst* i) { return !i->dead && i->op == Op::Call && !tail_call(i); });
     }
     bool stack_params() { return frame_facts(), stack_params_; }
     bool frame_can_move() { return frame_facts(), has_call_ && wrappable(); }
@@ -342,24 +347,34 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return o->op == Op::Alloca || (o != i && reads_operands(skip_[o->id]) && reads_frame(o));
         });
     }
-    Vec<u8> blocks_needing_frame(bool locations) {
-        frame_facts();
-        usize nb = f_.blocks.size();
-        Vec<u8> need(nb, 0);
+    Vec<u8> frame_need_;
+    void find_frame_need() {
+        Vec<u8>& need = frame_need_;
+        need.assign(f_.blocks.size(), 0);
+        for (const Inst* i : call_insts_)
+            if (!i->dead && i->op == Op::Call && !tail_call(i)) need[i->block->id] = 1;
+        if (allocas_.empty()) return;
         for (Block* b : f_.blocks) {
-            need[b->id] = any_of(b->insts, [&](const Inst* i) {
-                if (i->dead) return false;
-                if (i->op == Op::Call) return !tail_call(i);
-                if (i->op == Op::Phi) return false;
-                return (skip_[i->id] == Fold::None && (i->op == Op::Alloca || reads_frame(i)));
-            });
+            if (need[0]) return;
+            if (!need[b->id])
+                need[b->id] = any_of(b->insts, [&](const Inst* i) {
+                    return !i->dead && i->op != Op::Phi && skip_[i->id] == Fold::None && (i->op == Op::Alloca || reads_frame(i));
+                });
             for (Block* s : b->succs) {
                 usize k = pred_index(s, b);
+                // The address is made at the end of b. A block s before b counts too, one after b does not.
                 for (const Inst* phi : s->phis())
-                    if (phi->ops[k]->op == Op::Alloca) need[b->id] = need[s->id] = 1;
+                    if (phi->ops[k]->op == Op::Alloca) need[b->id] = 1, need[s->id] |= s->id < b->id;
             }
         }
-        if (!locations) return need;
+    }
+    // When the entry block needs the frame, the answer for the other blocks is left out: nobody reads it.
+    Vec<u8> blocks_needing_frame(bool locations) {
+        frame_facts();
+        if (frame_need_.empty()) find_frame_need();
+        usize nb = f_.blocks.size();
+        Vec<u8> need = frame_need_;
+        if (!locations || need[0]) return need;
         auto frame_loc = [&](i32 l) { return l != no_loc && (l < 0 || rf_->preserved(l)); };
         auto slotless = [&](usize v) {
             if (v < remat_.size()) return remat_[v] == RematValue;
@@ -374,7 +389,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 usize first = usize(std::ranges::upper_bound(block_from_, r.from) - block_from_.begin());
                 first = first ? first - 1 : 0;
                 usize past = usize(std::ranges::lower_bound(block_from_, r.to) - block_from_.begin());
-                if (first < past) ++depth[first], --depth[past];
+                if (first >= past) continue;
+                if (first == 0) return need[0] = 1, need;
+                ++depth[first], --depth[past];
             }
         }
         for (i32 k = 0, run = 0; k < i32(nb); ++k)
@@ -441,11 +458,33 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
 
     void place_constants() {
-        auto wanted = [](const Inst* c) {
-            return c->op == Op::Const || c->op == Op::FConst || c->op == Op::GlobalAddr || c->op == Op::StrAddr;
-        };
         if (f_.blocks.size() < 2) return;
-        uses_.build(f_);
+        struct Use {
+            Inst* user;
+            u32 operand;
+            i32 at, next;
+        };
+        // The uses that need the constant in a register, those of one constant linked in program order. Built from the end.
+        Scratch<Vec<Use>> uses;
+        Scratch<Vec<i32>> first_use;
+        Scratch<Vec<Inst*>> cs;
+        first_use.assign(usize(f_.next_id), -1);
+        for (usize bi = f_.blocks.size(); bi-- > 0;) {
+            const Vec<Inst*>& insts = f_.blocks[bi]->insts;
+            for (usize at = insts.size(); at-- > 0;) {
+                Inst* u = insts[at];
+                if (rematerializable(u) && !u->dead) cs.push_back(u);
+                for (usize k = u->ops.size(); k-- > 0;) {
+                    const Inst* c = u->ops[k];
+                    if (!rematerializable(c) || (c->op == Op::Const && imm_use(u, c))
+                        || (c->op == Op::FConst && c->fimm == 0 && is_fcompare(u->op) && u->ops[1] == c && u->ops[0] != c))
+                        continue;
+                    uses.push_back({u, u32(k), i32(at), first_use[c->id]});
+                    first_use[c->id] = i32(uses.size() - 1);
+                }
+            }
+        }
+        if (uses.empty()) return;
         usize nb = f_.blocks.size();
         struct Node {
             f32 below = 0;
@@ -459,9 +498,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
             Block* x = take_back(work);
             for (Block* c : x->dom_children) node[c->id].depth = node[x->id].depth + 1, work.push_back(c);
         }
-        Vec<i32> at(usize(f_.next_id), 0);
-        for (Block* b : f_.blocks)
-            for (usize k = 0; k < b->insts.size(); ++k) at[b->insts[k]->id] = i32(k);
         struct New {
             Block* b;
             i32 at;
@@ -469,25 +505,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
         };
         Vec<New> made;
         Vec<Block*> path;
-        Vec<Pair<Inst*, usize>> sites;
-        Vec<Inst*> cs;
-        for (Inst* c : insts_of(f_))
-            if (wanted(c) && !c->dead) cs.push_back(c);
-        for (Inst* c : cs) {
+        Vec<Use> sites;
+        for (usize ci = cs.size(); ci-- > 0;) {
+            const Inst* c = cs[ci];
             sites.clear(), path.clear();
-            const Inst* last = nullptr;
-            for (Inst* u : uses_[c->id]) {
-                if (u == last || (c->op == Op::Const && imm_use(u, c))
-                    || (c->op == Op::FConst && c->fimm == 0 && is_fcompare(u->op) && u->ops[1] == c && u->ops[0] != c))
-                    continue;
-                last = u;
-                for (usize k = 0; k < u->ops.size(); ++k)
-                    if (u->ops[k] == c) sites.push_back({u, k});
-            }
+            for (i32 k = first_use[c->id]; k >= 0; k = uses[k].next) sites.push_back(uses[k]);
             if (sites.empty()) continue;
-            auto home = [](const Pair<Inst*, usize>& s) {
-                return s.first->op == Op::Phi ? s.first->block->preds[s.second] : s.first->block;
-            };
+            auto home = [](const Use& s) { return s.user->op == Op::Phi ? s.user->block->preds[s.operand] : s.user->block; };
             Block* top = home(sites[0]);
             for (const auto& s : sites)
                 for (Block* b = home(s); b != top;) {
@@ -498,7 +522,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (const auto& s : sites) {
                 Block* b = home(s);
                 node[b->id].direct = true;
-                if (s.first->op != Op::Phi) node[b->id].first = std::min(node[b->id].first, at[s.first->id]);
+                if (s.user->op != Op::Phi) node[b->id].first = std::min(node[b->id].first, s.at);
                 for (; !node[b->id].on; b = b->idom) {
                     node[b->id].on = true, path.push_back(b);
                     if (b == top) break;
@@ -526,7 +550,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     --p;
                 made.push_back({b, i32(p), d});
             }
-            for (const auto& s : sites) set_operand(s.first, s.second, node[home(s)->id].rep);
+            for (const auto& s : sites) set_operand(s.user, s.operand, node[home(s)->id].rep);
             for (Block* b : path) node[b->id] = {0, false, false, node[b->id].depth, INT32_MAX, nullptr};
         }
         if (made.empty()) return;
@@ -595,15 +619,64 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (const Inst* o : i->ops)
                 if (o->block && o->block != i->block) f_.cross_valid = false;
         };
+        Scratch<Vec<Inst*>> chains, adds, globals, truncs, selects, operands;
+        auto list = [&](Inst* i) {
+            bool word = i->ty == Ty::I32, wide = i->ty == Ty::I64;
+            switch (i->op) {
+                case Op::Alloca:
+                    allocas_.push_back(i);
+                    align_ = max(align_, i->align());
+                    break;
+                case Op::GlobalAddr:
+                    if (tls_global(i)) needs_fp_ = true;
+                    if (optimized_) globals.push_back(i);
+                    break;
+                case Op::Syscall:
+                    if (is_asm(i, AsmOp::ReturnAddr) || is_asm(i, AsmOp::FrameAddr)) needs_fp_ = true;
+                    break;
+                case Op::Call:
+                case Op::Ret:
+                    if (any_of(i->ops, [](const Inst* o) { return is_vec_ty(o->ty); }))
+                        fatal("{}: vector arguments and results are not supported on arm64", codegen_fn);
+                    break;
+                case Op::Add:
+                    if (wide) adds.push_back(i);
+                    break;
+                case Op::Trunc:
+                    if (word) truncs.push_back(i);
+                    break;
+                case Op::Select:
+                    if (word || wide) selects.push_back(i);
+                    break;
+                case Op::And:
+                    if (word || wide) operands.push_back(i);
+                    [[fallthrough]];
+                case Op::Or:
+                    if (word) chains.push_back(i);
+                    break;
+                case Op::Mul:
+                case Op::Not:
+                case Op::Shl:
+                case Op::Shr:
+                case Op::Sar:
+                case Op::SExt:
+                case Op::ZExt:
+                    if (word || wide) operands.push_back(i);
+                    break;
+                default: break;
+            }
+        };
         for (Block* b : f_.blocks)
             for (Inst* i : b->insts) {
+                if (optimized_ && rematerializable(i)) materials_.push_back(i);
                 if (i->dead) continue;
+                list(i);
                 if (is_vec_ty(i->ty)) slot_ = 16;
-                if ((i->op == Op::Call || i->op == Op::Ret) && any_of(i->ops, [](const Inst* o) { return is_vec_ty(o->ty); }))
-                    fatal("{}: vector arguments and results are not supported on arm64", codegen_fn);
                 auto users = uses_[i->id];
-                for (Inst* o : i->ops)
-                    if (made_in_place(o)) skip_[o->id] = Fold::Remat;
+                for (Inst* o : i->ops) {
+                    if (tls_global(o)) needs_fp_ = true;
+                    if (skip_[o->id] != Fold::Remat && made_in_place(o)) skip_[o->id] = Fold::Remat;
+                }
                 if (made_in_place(i)
                     || (i->op == Op::Const && std::ranges::all_of(users, [&](Inst* u) { return imm_use(u, i); }))
                     || (i->op == Op::FConst && i->fimm == 0 && std::ranges::all_of(users, [&](Inst* u) {
@@ -618,127 +691,123 @@ class FuncGen : public FuncAlloc<FuncGen> {
                          }))
                     fold_reader(i, Fold::Fused);
             }
-        for (Block* b : f_.blocks)
-            for (Inst* i : b->insts) {
-                auto users = uses_[i->id];
-                if (i->dead || skip_[i->id] != Fold::None || !chain(i) || users.empty() || (users.size() == 1 && chain(users[0])))
-                    continue;
-                bool read = std::ranges::all_of(users, [&](Inst* u) { return u->block == b && cond_reader(u, i); });
-                Inst* u = users[0];
-                if (read || (users.size() == 1 && skip_[u->id] == Fold::Fused && (u->op == Op::Eq || u->op == Op::Ne) && u->ops[0] == i
-                             && u->ops[1]->is_const(0)))
-                    mark_chain(i);
-                else
-                    mark_chain(i), skip_[i->id] = Fold::None, chain_[i->id] = true;
-            }
+        for (Inst* i : chains) {
+            Block* b = i->block;
+            auto users = uses_[i->id];
+            if (skip_[i->id] != Fold::None || !chain(i) || users.empty() || (users.size() == 1 && chain(users[0])))
+                continue;
+            bool read = std::ranges::all_of(users, [&](Inst* u) { return u->block == b && cond_reader(u, i); });
+            Inst* u = users[0];
+            if (read || (users.size() == 1 && skip_[u->id] == Fold::Fused && (u->op == Op::Eq || u->op == Op::Ne) && u->ops[0] == i
+                         && u->ops[1]->is_const(0)))
+                mark_chain(i);
+            else
+                mark_chain(i), skip_[i->id] = Fold::None, chain_[i->id] = true;
+        }
         auto sole_use = [&](const Inst* v, const Block* b) {
             return v->block == b && uses_[v->id].size() == 1 && skip_[v->id] == Fold::None;
         };
-        for (Block* b : f_.blocks)
-            for (Inst* i : b->insts) {
-                if (i->dead || i->op != Op::Add || i->ty != Ty::I64) continue;
-                auto users = uses_[i->id];
-                Inst* base = i->ops[0];
-                Inst* x = i->ops[1];
-                bool anywhere = optimized_;
-                if (anywhere) f_.cross_valid = false;
-                if (users.empty() || !std::ranges::all_of(users, [&](Inst* u) { return (u->block == b || anywhere) && mem_user(u, i); })
-                    || base == x || (skip_[base->id] != Fold::None && base->op != Op::Alloca))
-                    continue;
-                if (x->op == Op::Const) {
-                    i64 k = x->imm;
-                    if (skip_[x->id] == Fold::Remat
-                        && std::ranges::all_of(users, [&](Inst* u) { return k >= -256 && k < (i64{4096} << access_log2(u)); }))
-                        fold_reader(i, Fold::Address);
-                    continue;
-                }
-                auto scales = [&](const Inst* s) {
-                    return s->op == Op::Shl && s->ops[1]->op == Op::Const && s->ops[0] != s && std::ranges::all_of(uses_[s->id], [&](const Inst* a) {
-                        return a->op == Op::Add && a->ty == Ty::I64 && a->ops[1] == s && a->ops[0] != s && !uses_[a->id].empty()
-                            && skip_[a->ops[0]->id] == Fold::None
-                            && std::ranges::all_of(uses_[a->id], [&](Inst* u) { return mem_user(u, a) && i64(access_log2(u)) == s->ops[1]->imm; });
-                    });
-                };
-                if ((skip_[x->id] != Fold::None && !(skip_[x->id] == Fold::Index && scales(x))) || (base->op == Op::Alloca && skip_[base->id] != Fold::None)) continue;
-                Inst* scaled = scales(x) && (anywhere || sole_use(x, b)) ? x : nullptr;
-                Inst* index = scaled ? x->ops[0] : x;
-                bool extended = (index->op == Op::SExt || index->op == Op::ZExt) && uses_[index->id].size() == 1
-                    && skip_[index->id] == Fold::None && (anywhere || index->block == b);
-                fold_reader(i, Fold::Address);
-                if (scaled) fold_reader(scaled, Fold::Index);
-                if (extended) fold_reader(index, Fold::Index);
+        for (Inst* i : adds) {
+            Block* b = i->block;
+            auto users = uses_[i->id];
+            Inst* base = i->ops[0];
+            Inst* x = i->ops[1];
+            bool anywhere = optimized_;
+            if (anywhere) f_.cross_valid = false;
+            if (users.empty() || !std::ranges::all_of(users, [&](Inst* u) { return (u->block == b || anywhere) && mem_user(u, i); })
+                || base == x || (skip_[base->id] != Fold::None && base->op != Op::Alloca))
+                continue;
+            if (x->op == Op::Const) {
+                i64 k = x->imm;
+                if (skip_[x->id] == Fold::Remat
+                    && std::ranges::all_of(users, [&](Inst* u) { return k >= -256 && k < (i64{4096} << access_log2(u)); }))
+                    fold_reader(i, Fold::Address);
+                continue;
             }
-        for (Block* b : f_.blocks)
-            for (Inst* g : b->insts) {
-                if (g->dead || g->op != Op::GlobalAddr || g->imm < 0 || tls_global(g)
-                    || skip_[g->id] != Fold::None || uses_[g->id].size() != 1)
-                    continue;
-                Inst* u = uses_[g->id][0];
-                if (u->block == b && (mem_user(u, g) || (skip_[u->id] == Fold::Address && u->ops[0] == g && u->ops[1]->op == Op::Const)))
-                    skip_[g->id] = Fold::Page;
-            }
+            auto scales = [&](const Inst* s) {
+                return s->op == Op::Shl && s->ops[1]->op == Op::Const && s->ops[0] != s && std::ranges::all_of(uses_[s->id], [&](const Inst* a) {
+                    return a->op == Op::Add && a->ty == Ty::I64 && a->ops[1] == s && a->ops[0] != s && !uses_[a->id].empty()
+                        && skip_[a->ops[0]->id] == Fold::None
+                        && std::ranges::all_of(uses_[a->id], [&](Inst* u) { return mem_user(u, a) && i64(access_log2(u)) == s->ops[1]->imm; });
+                });
+            };
+            if ((skip_[x->id] != Fold::None && !(skip_[x->id] == Fold::Index && scales(x))) || (base->op == Op::Alloca && skip_[base->id] != Fold::None)) continue;
+            Inst* scaled = scales(x) && (anywhere || sole_use(x, b)) ? x : nullptr;
+            Inst* index = scaled ? x->ops[0] : x;
+            bool extended = (index->op == Op::SExt || index->op == Op::ZExt) && uses_[index->id].size() == 1
+                && skip_[index->id] == Fold::None && (anywhere || index->block == b);
+            fold_reader(i, Fold::Address);
+            if (scaled) fold_reader(scaled, Fold::Index);
+            if (extended) fold_reader(index, Fold::Index);
+        }
+        for (Inst* g : globals) {
+            Block* b = g->block;
+            if (g->imm < 0 || tls_global(g) || skip_[g->id] != Fold::None || uses_[g->id].size() != 1)
+                continue;
+            Inst* u = uses_[g->id][0];
+            if (u->block == b && (mem_user(u, g) || (skip_[u->id] == Fold::Address && u->ops[0] == g && u->ops[1]->op == Op::Const)))
+                skip_[g->id] = Fold::Page;
+        }
         auto low_reader = [&](const Inst* u, const Inst* t) {
             if (u->op == Op::Store) return u->ops[1] == t && u->ops[0] != t && u->mem != Ty::None && !is_fp(u->mem) && ty_size(u->mem) <= 4;
             if (is_int_compare(u->op)) return true;
             return u->ty == Ty::I32 && (u->op == Op::Add || u->op == Op::Sub || u->op == Op::Mul || u->op == Op::And || u->op == Op::Or
                                      || u->op == Op::Xor || u->op == Op::Shl || u->op == Op::Shr || u->op == Op::Sar);
         };
-        for (Block* b : f_.blocks)
-            for (Inst* i : b->insts) {
-                auto users = uses_[i->id];
-                if (i->dead || i->op != Op::Trunc || i->ty != Ty::I32 || skip_[i->id] != Fold::None || users.empty()
-                    || skip_[i->ops[0]->id] != Fold::None)
-                    continue;
-                if (std::ranges::all_of(users, [&](const Inst* u) { return u->block == b && low_reader(u, i); }))
-                    fold_reader(i, Fold::Low);
-            }
-        for (Block* b : f_.blocks)
-            for (Inst* i : b->insts) {
-                if (i->dead || i->op != Op::Select || (i->ty != Ty::I32 && i->ty != Ty::I64)) continue;
-                Inst* x = i->ops[1];
-                Inst* y = i->ops[2];
-                auto arm = [&](const Inst* v) {
-                    return (v->op == Op::Add || v->op == Op::Sub) && v->ty == i->ty && v != i->ops[0] && sole_use(v, b)
-                        && std::ranges::all_of(v->ops, [&](const Inst* o) { return skip_[o->id] == Fold::None || skip_[o->id] == Fold::Remat; });
-                };
-                if (x != y && arm(x) && arm(y) && x->op != y->op && x->ops[0] == y->ops[0] && x->ops[1] == y->ops[1])
-                    fold_reader(x, Fold::Operand), fold_reader(y, Fold::Operand);
-            }
+        for (Inst* i : truncs) {
+            Block* b = i->block;
+            auto users = uses_[i->id];
+            if (skip_[i->id] != Fold::None || users.empty() || skip_[i->ops[0]->id] != Fold::None)
+                continue;
+            if (std::ranges::all_of(users, [&](const Inst* u) { return u->block == b && low_reader(u, i); }))
+                fold_reader(i, Fold::Low);
+        }
+        for (Inst* i : selects) {
+            Block* b = i->block;
+            Inst* x = i->ops[1];
+            Inst* y = i->ops[2];
+            auto arm = [&](const Inst* v) {
+                return (v->op == Op::Add || v->op == Op::Sub) && v->ty == i->ty && v != i->ops[0] && sole_use(v, b)
+                    && std::ranges::all_of(v->ops, [&](const Inst* o) { return skip_[o->id] == Fold::None || skip_[o->id] == Fold::Remat; });
+            };
+            if (x != y && arm(x) && arm(y) && x->op != y->op && x->ops[0] == y->ops[0] && x->ops[1] == y->ops[1])
+                fold_reader(x, Fold::Operand), fold_reader(y, Fold::Operand);
+        }
         auto plain = [&](const Inst* o) { return skip_[o->id] == Fold::None || skip_[o->id] == Fold::Remat; };
-        for (Block* b : f_.blocks)
-            for (Inst* i : b->insts) {
-                if (i->dead || skip_[i->id] != Fold::None || chain_[i->id] || (i->ty != Ty::I32 && i->ty != Ty::I64)) continue;
-                bool shift = (i->op == Op::Shl || i->op == Op::Shr || i->op == Op::Sar) && i->ops[1]->op == Op::Const;
-                bool ext = (i->op == Op::SExt || i->op == Op::ZExt) && i->ty == Ty::I64;
-                if ((i->op != Op::Mul && i->op != Op::And && i->op != Op::Not && !shift && !ext) || !sole_use(i, b)
-                    || (i->ops.size() == 2 && i->ops[0] == i->ops[1]))
-                    continue;
-                Inst* u = uses_[i->id][0];
-                if (i->op == Op::And) {
-                    Inst* z = i->ops[i->ops[0]->is_const(1)];
-                    bool neg = u->op == Op::Neg || (u->op == Op::Sub && u->ops[0]->is_const(0) && u->ops[1] == i);
-                    bool bit = neg && (i->ops[0]->is_const(1) || i->ops[1]->is_const(1))
-                        && (plain(z) || (skip_[z->id] == Fold::Operand && (z->op == Op::Shr || z->op == Op::Sar)));
-                    if (bit || ((u->op == Op::Eq || u->op == Op::Ne) && u->ops[0] == i && u->ops[1]->is_const(0) && !ccmp_[u->id]
-                                && plain(i->ops[0]) && plain(i->ops[1])))
-                        fold_reader(i, Fold::Operand);
-                    continue;
-                }
-                if (u->ty != i->ty || skip_[u->id] != Fold::None || u->ops.size() != 2 || u->ops[0] == u->ops[1]) continue;
-                bool second = u->ops[1] == i;
-                bool add_sub = u->op == Op::Add || (u->op == Op::Sub && second);
-                bool logic = u->op == Op::And || u->op == Op::Or || u->op == Op::Xor;
-                bool ok = i->op == Op::Mul ? add_sub : ext ? add_sub : i->op == Op::Not ? logic : add_sub || logic;
-                Inst* other = u->ops[second ? 0 : 1];
-                if (!ok || !plain(other)) continue;
-                bool ubfx = u->op == Op::And && (i->op == Op::Shr || i->op == Op::Sar) && other->op == Op::Const && other->imm > 0
-                    && std::has_single_bit(u64(other->imm) + 1);
-                if (other->op == Op::Const && skip_[other->id] == Fold::Remat && !ubfx) continue;
-                fold_reader(i, Fold::Operand);
-                if (i->op == Op::Shl && add_sub && u64(i->ops[1]->imm) <= 4
-                    && (i->ops[0]->op == Op::SExt || i->ops[0]->op == Op::ZExt) && sole_use(i->ops[0], b))
-                    fold_reader(i->ops[0], Fold::Operand);
+        for (Inst* i : operands) {
+            Block* b = i->block;
+            if (skip_[i->id] != Fold::None || chain_[i->id]) continue;
+            bool shift = (i->op == Op::Shl || i->op == Op::Shr || i->op == Op::Sar) && i->ops[1]->op == Op::Const;
+            bool ext = (i->op == Op::SExt || i->op == Op::ZExt) && i->ty == Ty::I64;
+            if ((i->op != Op::Mul && i->op != Op::And && i->op != Op::Not && !shift && !ext) || !sole_use(i, b)
+                || (i->ops.size() == 2 && i->ops[0] == i->ops[1]))
+                continue;
+            Inst* u = uses_[i->id][0];
+            if (i->op == Op::And) {
+                Inst* z = i->ops[i->ops[0]->is_const(1)];
+                bool neg = u->op == Op::Neg || (u->op == Op::Sub && u->ops[0]->is_const(0) && u->ops[1] == i);
+                bool bit = neg && (i->ops[0]->is_const(1) || i->ops[1]->is_const(1))
+                    && (plain(z) || (skip_[z->id] == Fold::Operand && (z->op == Op::Shr || z->op == Op::Sar)));
+                if (bit || ((u->op == Op::Eq || u->op == Op::Ne) && u->ops[0] == i && u->ops[1]->is_const(0) && !ccmp_[u->id]
+                            && plain(i->ops[0]) && plain(i->ops[1])))
+                    fold_reader(i, Fold::Operand);
+                continue;
             }
+            if (u->ty != i->ty || skip_[u->id] != Fold::None || u->ops.size() != 2 || u->ops[0] == u->ops[1]) continue;
+            bool second = u->ops[1] == i;
+            bool add_sub = u->op == Op::Add || (u->op == Op::Sub && second);
+            bool logic = u->op == Op::And || u->op == Op::Or || u->op == Op::Xor;
+            bool ok = i->op == Op::Mul ? add_sub : ext ? add_sub : i->op == Op::Not ? logic : add_sub || logic;
+            Inst* other = u->ops[second ? 0 : 1];
+            if (!ok || !plain(other)) continue;
+            bool ubfx = u->op == Op::And && (i->op == Op::Shr || i->op == Op::Sar) && other->op == Op::Const && other->imm > 0
+                && std::has_single_bit(u64(other->imm) + 1);
+            if (other->op == Op::Const && skip_[other->id] == Fold::Remat && !ubfx) continue;
+            fold_reader(i, Fold::Operand);
+            if (i->op == Op::Shl && add_sub && u64(i->ops[1]->imm) <= 4
+                && (i->ops[0]->op == Op::SExt || i->ops[0]->op == Op::ZExt) && sole_use(i->ops[0], b))
+                fold_reader(i->ops[0], Fold::Operand);
+        }
         compute_positions();
         build_intervals(compute_live_out());
     }
@@ -746,13 +815,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void layout_frame() {
         u64 out_area = 0;
         frame_facts();
-        for (Inst* i : insts_of(f_)) {
-            if (i->dead) continue;
-            if (i->op == Op::Call) {
-                u32 n[3] = {};
-                for (Inst* o : i->ops) next_arg(is_fp(o->ty), n);
-                out_area = max<u64>(out_area, 8 * n[2]);
-            }
+        for (const Inst* i : call_insts_) {
+            if (i->dead || i->op != Op::Call) continue;
+            u32 n[3] = {};
+            for (const Inst* o : i->ops) next_arg(is_fp(o->ty), n);
+            out_area = max<u64>(out_area, 8 * n[2]);
         }
         for (u32 r = 19; r <= 28; ++r)
             if (used_mask_ >> r & 1) saved_int_.push_back(r);
@@ -763,8 +830,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         record_ = has_call_ || needs_fp_ || stack_params_ || align_ > 16;
         u64 rec = record_ ? 16 : 0;
         u64 base = align_ > 16 ? out_area : out_area + rec + saved, off = 0;
-        for (Inst* i : insts_of(f_)) {
-            if (i->dead || i->op != Op::Alloca) continue;
+        for (const Inst* i : allocas_) {
             u64 al = max<u64>(i->align(), 8);
             off = (off + al - 1) & ~(al - 1);
             alloca_off_[i->id] = i64(base + off);
