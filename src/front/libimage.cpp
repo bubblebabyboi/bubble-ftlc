@@ -2525,11 +2525,8 @@ struct Filter {
         lx.lib_demand_room = room;
         const usize room_for = count + unit + runtime_source_size / 2 + 65536 + demand_room + room;
         const bool parallel = jobs() > 1 && count >= 65536 && unit >= 65536 && out.empty();
-        if (parallel) {
-            out.resize(room_for);
-            out.resize(count);
-            prefault(out.data(), count * sizeof(Token));
-        } else {
+        if (parallel) out.reserve(room_for);
+        else {
             SmallPages small((count + unit) * sizeof(Token) < (320u << 10));
             out.reserve(room_for);
             small.keep(out.data(), out.capacity() * sizeof(Token));
@@ -2577,8 +2574,18 @@ struct Filter {
             for (usize k = 0, at = 0; k < keep.size(); ++k)
                 if (keep[k].to >= at) runs.push_back(u32(k)), at = keep[k].to + 8192;
             Vec<u8> good(runs.size(), 0);
-            parallel_for(iota_order(runs.size()), count / 8 * work_ns, [&](u32 r) {
-                good[r] = decode_pieces(runs[r], r + 1 < runs.size() ? runs[r + 1] : keep.size());
+            // The first one makes the room, which sets it to zero, run by run; the others follow right behind it.
+            Atomic<u32> sized{0};
+            parallel_for(iota_order(runs.size() + 1), count / 8 * work_ns, [&](u32 k) {
+                if (!k) {
+                    for (u32 r = 0; r < runs.size(); ++r) {
+                        out.resize(r + 1 < runs.size() ? keep[runs[r + 1]].to : count);
+                        sized.store(r + 1, std::memory_order_release);
+                    }
+                    return;
+                }
+                while (sized.load(std::memory_order_acquire) < k) __builtin_ia32_pause();
+                good[k - 1] = decode_pieces(runs[k - 1], k < runs.size() ? runs[k] : keep.size());
             });
             ok = !contains(good, u8{0});
         } else if (ok) {
