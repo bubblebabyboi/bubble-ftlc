@@ -141,8 +141,22 @@ static void unfinished_classes() {
     std::printf("%d %d %d\n", int(Runner::In::runs), Runner::In::bytes == sizeof(Runner), Runner::Alias().get());
 }
 
+// A function that is declared after the template is found through its arguments only.
+template <class T> constexpr bool can_later = requires(T t) { later(t); };
+template <class T> int calls_later(T t) {
+    if constexpr (requires { later(t); }) return later(t);
+    return 0;
+}
+int later(int) { return 1; }
+int later(Runner) { return 2; }
+
+static void later_functions() {
+    std::printf("%d %d %d %d\n", can_later<int>, can_later<Runner>, calls_later(1), calls_later(Runner()));
+}
+
 int main() {
     late_members();
     private_members();
     unfinished_classes();
+    later_functions();
 }
