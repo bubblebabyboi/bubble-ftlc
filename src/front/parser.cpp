@@ -1440,6 +1440,7 @@ void Parser::end_translation_unit() {
             if (k->is_ctor) any = true, used |= k->body || k->referenced || k->queued;
         return !any || used;
     };
+    Override later(more_dispatch_, !cxx() && !unit_langs_);
     drain_lazy();
     unit_weak_end();
     for (usize i = unit_member_defs_ ? 0 : poly_unit_start_; i < poly_classes_.size(); ++i)

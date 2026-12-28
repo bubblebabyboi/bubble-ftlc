@@ -1314,7 +1314,9 @@ bool Parser::lone_undeclared_name() const {
 }
 
 void Parser::check_template_names() {
-    if (tmpl_at_.empty() || !lone_undeclared_name()) return;
+    if (tmpl_at_.empty()) return;
+    // With few templates the search below is over sooner than a look at the whole program.
+    if (tmpl_at_.size() > (toks_.size() - user_start_) / 4096 && !lone_undeclared_name()) return;
     Vec<Pair<u32, usize>> cands;
     Vec<u32> count;
     Vec<usize> ops, dropped;
