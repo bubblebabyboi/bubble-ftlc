@@ -1,6 +1,6 @@
 # Testing a change
 
-The quick tests compile six small real programs and one of our own. A full round of build, check and timing takes under a minute on a Mac,
+The quick tests compile six small real programs and two of our own. A full round of build, check and timing takes under a minute on a Mac,
 so you can run it after every edit. You need nothing but an `ftlc`: the test program is C++, and the code it compiles is
 in the repository.
 
@@ -13,6 +13,7 @@ in the repository.
 | `json` | a small program that uses nlohmann/json, C++ templates | 3.11.3 | MIT |
 | `fmt` | a small program that uses {fmt}, C++ templates | 11.0.2 | MIT |
 | `inline` | `always_inline` functions in cycles of calls, C++ | ours | MIT |
+| `templates` | what templates ask about classes, and when, C++ | ours | MIT |
 
 They are in [`tests/programs`](../tests/programs), unchanged and with their licenses. The small programs that use the
 libraries (`app.cpp`) and the Lua script are ours.
@@ -34,7 +35,8 @@ ftlc run -O2 tests/small.cpp speed $before $after
 `-O3`. It fails when
 
 - a program does not compile,
-- one of the seven does not do its job when it runs (what they should print was made with Apple's Clang, not with ftlc),
+- one of the eight does not do its job when it runs (what they should print was made with Apple's Clang, not with ftlc;
+  for `templates` with LLVM's Clang 23, since Apple's 21 can still give a concept the rights of the class that asks),
 - a byte differs from what the first compiler wrote,
 - or the stored runtime code is not what the compiler would generate.
 

@@ -1841,29 +1841,42 @@ void Parser::asks_ahead(const Func* f) {
             const Token& t = toks_[k + 1];
             if (t.kind != Tok::Comma && t.kind != Tok::LBrace && t.kind != Tok::Ellipsis && !(t.kind == Tok::Ident && t.sym == S_catch)) break;
         } else if (!d && toks_[k].kind == Tok::Semi) break;
-        // A type or a variable, which a namespace nearer to this one can get as well.
-        if (toks_[k].kind == Tok::Ident && k && toks_[k - 1].kind != Tok::Dot && toks_[k - 1].kind != Tok::Arrow
-            && toks_[k - 1].kind != Tok::ColonColon)
-            asks_nearer(toks_[k].sym, from);
-        if (toks_[k].kind != Tok::Ident || (toks_[k + 1].kind != Tok::LParen && toks_[k + 1].kind != Tok::Lt)) continue;
-        usize first = k;
-        while (toks_[first - 1].kind == Tok::ColonColon && toks_[first - 2].kind == Tok::Ident) first -= 2;
-        const bool global = toks_[first - 1].kind == Tok::ColonColon;
-        if (first == k && !global) {
-            asks_from(toks_[k].sym, from);
-            continue;
-        }
-        if (global && ends_template_args(toks_, first - 2)) continue;
-        // n::f(x): in that namespace. A class has all of its functions already.
-        const Entry* in = nullptr;
-        for (u32 n = global ? 0 : from; first < k && !in; n = nss_[n].parent) {
-            in = lookup_in(n, toks_[first].sym);
-            if (!n) break;
-        }
-        for (usize q = first + 2; q < k && in && in->kind == EntryKind::Namespace; q += 2) in = lookup_in(u32(in->value), toks_[q].sym);
-        if (first == k) asks_in(toks_[k].sym, 0);
-        else if (in && in->kind == EntryKind::Namespace) asks_in(toks_[k].sym, u32(in->value));
+        asks_ahead_at(k, from);
     }
+}
+
+void Parser::asks_ahead(const LateStatic& l) {
+    ahead_user_ = true;
+    for (usize k = l.pos, end = initializer_end(l.pos); k < end; ++k) {
+        if (toks_[k].kind == Tok::Ident) read_names_.insert(toks_[k].sym);
+        asks_ahead_at(k, l.ns);
+    }
+}
+
+void Parser::asks_ahead_at(usize k, u32 from) {
+    // A type or a variable, which a namespace nearer to this one can get as well.
+    if (toks_[k].kind == Tok::Ident && k && toks_[k - 1].kind != Tok::Dot && toks_[k - 1].kind != Tok::Arrow
+        && toks_[k - 1].kind != Tok::ColonColon)
+        asks_nearer(toks_[k].sym, from);
+    if (toks_[k].kind != Tok::Ident || (toks_[k + 1].kind != Tok::LParen && toks_[k + 1].kind != Tok::Lt)) return;
+    usize first = k;
+    while (toks_[first - 1].kind == Tok::ColonColon && toks_[first - 2].kind == Tok::Ident) first -= 2;
+    const bool global = toks_[first - 1].kind == Tok::ColonColon;
+    if (first == k && !global) {
+        asks_from(toks_[k].sym, from);
+        return;
+    }
+    if (global && ends_template_args(toks_, first - 2)) return;
+    // n::f(x): in that namespace. A class has all of its functions already.
+    const Entry* in = nullptr;
+    for (u32 n = global ? 0 : from; first < k && !in; n = nss_[n].parent) {
+        in = lookup_in(n, toks_[first].sym);
+        if (!n) break;
+    }
+    for (usize q = first + 2; q < k && in && in->kind == EntryKind::Namespace; q += 2)
+        in = lookup_in(u32(in->value), toks_[q].sym);
+    if (first == k) asks_in(toks_[k].sym, 0);
+    else if (in && in->kind == EntryKind::Namespace) asks_in(toks_[k].sym, u32(in->value));
 }
 
 void Parser::read_queued() {

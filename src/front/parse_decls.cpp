@@ -1577,6 +1577,7 @@ Type* Parser::struct_spec() {
     if (is(Tok::LBrace) || (cxx() && is(Tok::Colon) && peek(1).kind != Tok::Colon)) {
         if (cxx() && !anon && st->sd->outer && st->sd->outer->is_struct() && st->sd->outer->sd->nested_named(name) != st)
             st->sd->outer->sd->add_nested(name, st);
+        if (nest && !anon && !st->sd->complete && member_class_waits(st, name)) return st;
         if (tu_main_lines_ && (!anon || td_anon) && depth() == 0 && !st->sd->complete && in_tu_main(loc))
             tu_tag_pos_[st] = pos_;
         if (is(Tok::LBrace)) {
@@ -1617,6 +1618,39 @@ Type* Parser::struct_spec() {
         }
     }
     return st;
+}
+
+// A member class of a class template's instance that is made for an unfinished class, such as the one derived from it. If it
+// asks about that class, its body is read when something needs it. Inline static members keep their place at the start.
+bool Parser::member_class_waits(Type* st, u32 name) {
+    Type* in = st->sd->outer;
+    if (!implicit_instance(in->sd) || !defining_argument(in->sd) || in_pattern_ || fn_ || final_pending_ || in_runtime()
+        || at_load())
+        return false;
+    usize body = pos_;
+    while (toks_[body].kind != Tok::LBrace && toks_[body].kind != Tok::Eof) ++body;
+    const usize end = toks_[body].kind == Tok::LBrace ? closer(body) : 0;
+    const Tok before = toks_[pos_ - 3].kind;
+    if (!end || toks_[end + 1].kind != Tok::Semi || toks_[pos_ - 2].suffix
+        || (before != Tok::Semi && before != Tok::LBrace && before != Tok::RBrace && before != Tok::Colon)
+        || !asks_unfinished(pos_, end, false)
+        || any_of(Span(toks_.data() + body, end - body), [](const Token& t) { return t.kind == Tok::KwInline; }))
+        return false;
+    TemplateDef*& def = member_class_defs_[pos_];
+    if (!def) {
+        def = arena().make<TemplateDef>();
+        def->name = name;
+        def->ns = cur_ns_;
+        def->is_class = true;
+        def->body_pos = pos_;
+        def->params = (in->sd->partial ? in->sd->partial : in->sd->tmpl)->params;
+        for (usize i = 0; i < def->params.size() && i < in->sd->bindings.size(); ++i)
+            def->params[i].sym = in->sd->bindings[i].first;
+    }
+    st->sd->lazy = true;
+    nested_pending_[st] = {in, def};
+    skip_to(end);
+    return true;
 }
 
 Type* Parser::out_of_class_nested() {
@@ -3342,6 +3376,7 @@ Type* Parser::ptr_operators(Type* t, u8* cv) {
 
 bool Parser::noexcept_operand(Vec<Var*>* params, const Vec<u32>& packs, bool& ne) {
     bool evaluated = false;
+    Override early(early_look_, early_look_ || class_body_depth_ > 0);
     softly([&] {
         next();
         no_gt_ = false;
@@ -3817,7 +3852,8 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
         if (name && !*name && !param) fatal(peek().loc(), "expected a declarator name");
         next();
         trailing_ret_ = false;
-        bool defer_nx = exchange(nx_defer_ok_, false), skip_nx = params && params == nx_skip_params_;
+        const NxWait may_wait = exchange(nx_defer_ok_, NxWait::No);
+        bool defer_nx = may_wait != NxWait::No, skip_nx = params && params == nx_skip_params_;
         if (defer_nx) nx_defer_at_ = 0, nx_defer_ty_ = nullptr;
         Vec<Type*> ptys;
         if (!is(Tok::RParen)) {
@@ -4208,7 +4244,8 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                         StringView fn = name && *name ? interner().name(*name) : StringView();
                         char c8 = fn.size() > 8 ? fn[8] : ' ';
                         bool op = fn.starts_with("operator") && !std::isalnum(u8(c8)) && c8 != '_';
-                        if (defer_nx && name && *name && !op && !fn.starts_with("~"))
+                        if (defer_nx && name && *name && !op && !fn.starts_with("~")
+                            && (may_wait == NxWait::Yes || asks_unfinished(at + 1, closer(at))))
                             nx_defer_at_ = at;
                         else
                             defer_nx = false;
@@ -4550,7 +4587,14 @@ void Parser::using_declaration() {
         if (u32 mapped = ranges_name(k, &len);
             mapped && (peek(k + len + 1).kind == Tok::Semi || peek(k + len + 1).kind == Tok::Comma)) {
             bool list = peek(k + len + 1).kind == Tok::Comma;
-            range_names_.push_back({depth(), peek(k + len).sym, mapped, cur_ns_});
+            const u32 sym = peek(k + len).sym;
+            u32 called = mapped;
+            const String name(interner().name(sym));
+            if (i64 f = interner().find("__ranges_" + name); f >= 0 && mapped == interner().find("__ranges_obj_" + name)) {
+                if (!lookup(u32(f)) && decl_open_ && pending(u32(f))) declare_pending(u32(f));
+                if (lookup(u32(f))) called = u32(f);
+            }
+            range_names_.push_back({depth(), sym, mapped, cur_ns_, called});
             pos_ += k + len + 2;
             note_lookup_change();
             if (list) using_declaration();
@@ -4634,6 +4678,13 @@ void Parser::using_declaration() {
         add_concept(sym, alias);
         return;
     }
+    if (!e)
+        for (RangeName r : range_names_)
+            if (r.sym == sym && r.ns == u32(q) && !r.depth) {
+                r.depth = depth(), r.ns = cur_ns_;
+                range_names_.push_back(r);
+                return;
+            }
     if (!e)
         fatal(sym_loc, "'{}{}' has not been declared", ns_prefix(u32(q)),
               interner().name(sym));
@@ -4916,6 +4967,7 @@ void Parser::parse_library_at(const Vec<Pair<usize, u32>>& at, bool to_next, boo
     SpecAside sv_spec;
     if (spec_pending_) [[unlikely]] spec_aside(sv_spec);
     fn_ = nullptr;
+    decl_rights_ = {};
     cur_class_ = body_class_ = friend_class_ = nullptr;
     this_var_ = ret_slot_ = nullptr;
     class_body_depth_ = 0;
@@ -5683,7 +5735,10 @@ void Parser::top_level() {
                 explicit_inst_ = sv;
                 complete_lazy(t);
                 if (t->is_struct() && t->sd && t->sd->tmpl)
-                    for (auto& [sym, g] : t->sd->statics) g->referenced = true;
+                    for (auto& [sym, g] : t->sd->statics) {
+                        g->referenced = true;
+                        if (g->late) read_late_static(g);
+                    }
                 auto make = [&](auto& self, Type* c) -> void {
                     complete_lazy(c);
                     for (Func* m : c->sd->methods) {
@@ -6909,7 +6964,8 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         load_variable(g->name, g->ty, false, g->is_const, dloc, g);
         return;
     }
-    if (cxx() && g->has_init && is(Tok::Semi)) return;
+    if (cxx() && (g->has_init || g->late) && is(Tok::Semi)) return;
+    g->late = nullptr;
     if (accept(Tok::Assign) || is(Tok::LBrace)) init = initializer();
     else if (is(Tok::LParen)) args = parse_args(), paren = true, drop_string_allocator(g->ty, args);
     if (paren && args.size() == 1 && g->ty->kind == TypeKind::Ref) init = args[0], paren = false;
