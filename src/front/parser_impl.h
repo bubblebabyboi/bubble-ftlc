@@ -1748,6 +1748,8 @@ class Parser {
     Type* tt_marker(TemplateDef* t);
     void declare_pack_elem(u32 sym, Type* el);
     bool signature_may_fail(TemplateDef* td, const Vec<TArg>* args = nullptr);
+    // The parameters whose types deduction has just formed with the arguments of the next instantiate_func.
+    u32 types_formed_ = 0;
     bool alias_may_fail(u32 sym, u32 ns, int depth, const Type* owner = nullptr);
     bool alias_body_may_fail(const TemplateDef* a, u32 sym, int depth);
     u32 qualifier_ns(usize k, u32 ns) const;
