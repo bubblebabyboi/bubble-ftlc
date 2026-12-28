@@ -1994,6 +1994,7 @@ class Parser {
     __attribute__((noinline)) void check_unreachable_after(usize at);
     __attribute__((noinline)) void note_user_of(Func* f);
     void find_stale();
+    bool lone_undeclared_name() const;
     void check_template_names();
     Vec<Pair<usize, Type*>> tmpl_at_;
     usize prog_end_ = 0;
@@ -3431,6 +3432,9 @@ class Parser {
     Expr* wrapper_copy_source(Type* cls, Expr* c, SrcLoc loc);
     Expr* call_function(Expr* w, Vec<Expr*>& args, SrcLoc loc);
     bool build_fn_dispatchers();
+    // At the end of a C file: the next file can add targets, and the functions whose address was taken are parsed without the
+    // dispatchers. So they are made once, after the last file.
+    bool more_dispatch_ = false;
     struct LiveObj {
         Var* v;
         u32 depth;
