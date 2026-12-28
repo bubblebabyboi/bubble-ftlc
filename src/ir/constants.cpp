@@ -1660,7 +1660,12 @@ static void propagate_constant_copies(Module& m, const Vec<Vec<CallAt>>& calls, 
                       && off + i64(access_bytes(u->mem)) <= 64))
                     bad |= u64{1} << r->imm;
             }
-        for (auto& [r, us] : arg.uses) {
+        // By number: the order of the map depends on addresses, and the new constants are placed in the order of the loads.
+        Vec<const Inst*> roots;
+        for (const auto& [r, us] : arg.uses) roots.push_back(r);
+        sort(roots, [](const Inst* x, const Inst* y) { return x->id < y->id; });
+        for (const Inst* r : roots) {
+            const auto& us = arg.uses.find(r)->second;
             usize k = usize(r->imm);
             if (bad >> k & 1) continue;
             ConstImage all;
