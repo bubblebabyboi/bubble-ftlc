@@ -458,11 +458,33 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
 
     void place_constants() {
-        auto wanted = [](const Inst* c) {
-            return c->op == Op::Const || c->op == Op::FConst || c->op == Op::GlobalAddr || c->op == Op::StrAddr;
-        };
         if (f_.blocks.size() < 2) return;
-        uses_.build(f_);
+        struct Use {
+            Inst* user;
+            u32 operand;
+            i32 at, next;
+        };
+        // The uses that need the constant in a register, those of one constant linked in program order. Built from the end.
+        Scratch<Vec<Use>> uses;
+        Scratch<Vec<i32>> first_use;
+        Scratch<Vec<Inst*>> cs;
+        first_use.assign(usize(f_.next_id), -1);
+        for (usize bi = f_.blocks.size(); bi-- > 0;) {
+            const Vec<Inst*>& insts = f_.blocks[bi]->insts;
+            for (usize at = insts.size(); at-- > 0;) {
+                Inst* u = insts[at];
+                if (rematerializable(u) && !u->dead) cs.push_back(u);
+                for (usize k = u->ops.size(); k-- > 0;) {
+                    const Inst* c = u->ops[k];
+                    if (!rematerializable(c) || (c->op == Op::Const && imm_use(u, c))
+                        || (c->op == Op::FConst && c->fimm == 0 && is_fcompare(u->op) && u->ops[1] == c && u->ops[0] != c))
+                        continue;
+                    uses.push_back({u, u32(k), i32(at), first_use[c->id]});
+                    first_use[c->id] = i32(uses.size() - 1);
+                }
+            }
+        }
+        if (uses.empty()) return;
         usize nb = f_.blocks.size();
         struct Node {
             f32 below = 0;
@@ -476,9 +498,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
             Block* x = take_back(work);
             for (Block* c : x->dom_children) node[c->id].depth = node[x->id].depth + 1, work.push_back(c);
         }
-        Vec<i32> at(usize(f_.next_id), 0);
-        for (Block* b : f_.blocks)
-            for (usize k = 0; k < b->insts.size(); ++k) at[b->insts[k]->id] = i32(k);
         struct New {
             Block* b;
             i32 at;
@@ -486,25 +505,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
         };
         Vec<New> made;
         Vec<Block*> path;
-        Vec<Pair<Inst*, usize>> sites;
-        Vec<Inst*> cs;
-        for (Inst* c : insts_of(f_))
-            if (wanted(c) && !c->dead) cs.push_back(c);
-        for (Inst* c : cs) {
+        Vec<Use> sites;
+        for (usize ci = cs.size(); ci-- > 0;) {
+            const Inst* c = cs[ci];
             sites.clear(), path.clear();
-            const Inst* last = nullptr;
-            for (Inst* u : uses_[c->id]) {
-                if (u == last || (c->op == Op::Const && imm_use(u, c))
-                    || (c->op == Op::FConst && c->fimm == 0 && is_fcompare(u->op) && u->ops[1] == c && u->ops[0] != c))
-                    continue;
-                last = u;
-                for (usize k = 0; k < u->ops.size(); ++k)
-                    if (u->ops[k] == c) sites.push_back({u, k});
-            }
+            for (i32 k = first_use[c->id]; k >= 0; k = uses[k].next) sites.push_back(uses[k]);
             if (sites.empty()) continue;
-            auto home = [](const Pair<Inst*, usize>& s) {
-                return s.first->op == Op::Phi ? s.first->block->preds[s.second] : s.first->block;
-            };
+            auto home = [](const Use& s) { return s.user->op == Op::Phi ? s.user->block->preds[s.operand] : s.user->block; };
             Block* top = home(sites[0]);
             for (const auto& s : sites)
                 for (Block* b = home(s); b != top;) {
@@ -515,7 +522,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (const auto& s : sites) {
                 Block* b = home(s);
                 node[b->id].direct = true;
-                if (s.first->op != Op::Phi) node[b->id].first = std::min(node[b->id].first, at[s.first->id]);
+                if (s.user->op != Op::Phi) node[b->id].first = std::min(node[b->id].first, s.at);
                 for (; !node[b->id].on; b = b->idom) {
                     node[b->id].on = true, path.push_back(b);
                     if (b == top) break;
@@ -543,7 +550,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     --p;
                 made.push_back({b, i32(p), d});
             }
-            for (const auto& s : sites) set_operand(s.first, s.second, node[home(s)->id].rep);
+            for (const auto& s : sites) set_operand(s.user, s.operand, node[home(s)->id].rep);
             for (Block* b : path) node[b->id] = {0, false, false, node[b->id].depth, INT32_MAX, nullptr};
         }
         if (made.empty()) return;
