@@ -8027,6 +8027,14 @@ bool Parser::incomplete_class_in(const Type* t, int depth) {
     return false;
 }
 
+// The same, but only for a class that will be finished. One that is just declared may stay so in the whole program.
+bool Parser::being_defined_in(const Type* t, int depth) const {
+    while (t && (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref || t->kind == TypeKind::Array)) t = t->base;
+    if (!t || !t->is_struct() || !t->sd) return false;
+    if (!t->sd->complete && being_defined(t->sd)) return true;
+    return depth > 0 && t->sd->tmpl && any_of(t->sd->bindings, [&](const auto& b) { return being_defined_in(b.second.ty, depth - 1); });
+}
+
 bool Parser::sat_memo_key(const Vec<TArg>& args, String& key) {
     for (const TArg& a : args)
         if (a.ty && (is_dependent(a.ty) || incomplete_class_in(a.ty, 2))) return false;
@@ -9750,8 +9758,8 @@ bool Parser::nothrow_special(Type* t, int which, bool base) {
     for (const BaseSpec& b : sd->bases)
         if (!nothrow_special(b.ty, which, true)) return false;
     const Field* checked = nullptr;
-    for (const Field& f : sd->fields) {
-        if (which == 0 && (f.init_throws || (f.init && !no_throw(f.init)))) return false;
+    for (Field& f : sd->fields) {
+        if (which == 0 && init_may_throw(f, t)) return false;
         if (which == 0 && f.init_pos && sd->user_class) continue;
         if (f.variant || !f.ty || f.ty->kind == TypeKind::Ref) continue;
         if (checked && f.ty == checked->ty && f.is_const == checked->is_const) continue;

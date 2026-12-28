@@ -121,6 +121,7 @@ struct Field {
     bool zero_size = false;
     bool no_unique = false;
     bool init_throws = false;
+    bool init_waits = false;  // for a class that was not finished: init_throws is not known yet
     Type* ty = nullptr;
     Expr* init = nullptr;
     struct StructDef* anon_of = nullptr;

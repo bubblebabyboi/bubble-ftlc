@@ -1085,6 +1085,8 @@ class Parser {
     bool heads_another_spec(const TemplateDef* m, usize q, const TemplateDef* own, const TemplateDef* ct);
     bool primary_args_written(const TemplateDef* def) const;
     UnorderedMap<Type*, Pair<Type*, TemplateDef*>> nested_pending_;
+    UnorderedMap<usize, TemplateDef*> member_class_defs_;
+    bool member_class_waits(Type* st, u32 name);
     bool lazy_member_skip(StructDef* sd);
     struct LazySkip {
         u32 name = 0;
@@ -1332,6 +1334,11 @@ class Parser {
     Expr* this_object(SrcLoc loc);
     void keep_operand_matches(const Vec<Func*>& cands, usize from, const Vec<Expr*>& operands, Vec<Func*>& out);
     Expr* field_init(const Field& f, Type* cls = nullptr);
+    void check_field_init(Field& f, Type* cls, bool report);
+    bool init_may_throw(Field& f, Type* cls) {
+        if (exchange(f.init_waits, false)) [[unlikely]] check_field_init(f, cls, false);
+        return f.init_throws || (f.init && !no_throw(f.init));
+    }
     Expr* field_init_on(const Field& f, Type* cls, Expr* obj, Expr*& seq, SrcLoc loc);
     Func* synthesized_ctor(Type* cls, Type* fty, Vec<Var*>& params);
     Type* guide_type(TemplateDef* g, const Vec<TArg>& bound, bool params = false);
@@ -1903,6 +1910,8 @@ class Parser {
     bool check_constraints_uncached(TemplateDef* td, const Vec<TArg>& args, DeduceWhy* why);
     bool sat_memo_key(const Vec<TArg>& args, String& key);
     static bool incomplete_class_in(const Type* t, int depth);
+    bool being_defined(StructDef* sd) const;
+    bool being_defined_in(const Type* t, int depth = 2) const;
     bool deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, DeduceWhy* why, const CtadFixed* fixed = nullptr);
     bool never_deduces(Type* pat, const Vec<Expr*>& args, bool pack_param);
     bool class_arg_mismatch(TemplateDef* td, const Vec<Expr*>& args);
@@ -3636,8 +3645,12 @@ class Parser {
         u32 data_at[4];
         bool always;
         bool methods;
+        bool outer;  // when the enclosing classes are finished as well
     };
     Vec<LateNx> late_nx_;
+    bool nx_late_outer_ = false;
+    bool names_unfinished(usize at) const;
+    bool waits_for_class(const Type* cls) const;
     bool nx_defer_ok_ = false;
     // The function declarator with these parameters only shows whether its type can be formed, and that never depends on a
     // noexcept operand. The classes that it instantiates on the way have function declarators of their own.

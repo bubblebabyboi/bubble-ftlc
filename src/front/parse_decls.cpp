@@ -1577,6 +1577,7 @@ Type* Parser::struct_spec() {
     if (is(Tok::LBrace) || (cxx() && is(Tok::Colon) && peek(1).kind != Tok::Colon)) {
         if (cxx() && !anon && st->sd->outer && st->sd->outer->is_struct() && st->sd->outer->sd->nested_named(name) != st)
             st->sd->outer->sd->add_nested(name, st);
+        if (nest && !anon && !st->sd->complete && member_class_waits(st, name)) return st;
         if (tu_main_lines_ && (!anon || td_anon) && depth() == 0 && !st->sd->complete && in_tu_main(loc))
             tu_tag_pos_[st] = pos_;
         if (is(Tok::LBrace)) {
@@ -1617,6 +1618,37 @@ Type* Parser::struct_spec() {
         }
     }
     return st;
+}
+
+// A member class of a class template's instance that is made for an unfinished class, such as the one derived from it. It may
+// ask about that class, so its body is read when something needs it.
+bool Parser::member_class_waits(Type* st, u32 name) {
+    Type* in = st->sd->outer;
+    if (!implicit_instance(in->sd) || !defining_argument(in->sd) || in_pattern_ || fn_ || final_pending_ || in_runtime()
+        || at_load())
+        return false;
+    usize body = pos_;
+    while (toks_[body].kind != Tok::LBrace && toks_[body].kind != Tok::Eof) ++body;
+    const usize end = toks_[body].kind == Tok::LBrace ? closer(body) : 0;
+    const Tok before = toks_[pos_ - 3].kind;
+    if (!end || toks_[end + 1].kind != Tok::Semi || toks_[pos_ - 2].suffix
+        || (before != Tok::Semi && before != Tok::LBrace && before != Tok::RBrace && before != Tok::Colon))
+        return false;
+    TemplateDef*& def = member_class_defs_[pos_];
+    if (!def) {
+        def = arena().make<TemplateDef>();
+        def->name = name;
+        def->ns = cur_ns_;
+        def->is_class = true;
+        def->body_pos = pos_;
+        def->params = (in->sd->partial ? in->sd->partial : in->sd->tmpl)->params;
+        for (usize i = 0; i < def->params.size() && i < in->sd->bindings.size(); ++i)
+            def->params[i].sym = in->sd->bindings[i].first;
+    }
+    st->sd->lazy = true;
+    nested_pending_[st] = {in, def};
+    skip_to(end);
+    return true;
 }
 
 Type* Parser::out_of_class_nested() {
@@ -3384,6 +3416,22 @@ bool Parser::nx_names_later_member(const LateNx& l, StructDef* sd, const Unorder
     return false;
 }
 
+// Whether this noexcept(...) names a class that is being defined, or a template argument that is one. What it asks about that
+// class has another answer later.
+bool Parser::names_unfinished(usize at) const {
+    auto named = [&](u32 s) {
+        return any_of(defining_, [&](const StructDef* d) {
+            return !d->is_closure
+                && (d->name == s || (d->tmpl && d->tmpl->name == s) || any_of(d->bindings, [&](const auto& b) {
+                        return b.first == s && being_defined_in(b.second.ty);
+                    }));
+        });
+    };
+    for (usize k = at + 1, e = closer(at); k < e; ++k)
+        if (toks_[k].kind == Tok::Ident && named(toks_[k].sym)) return true;
+    return false;
+}
+
 u8 Parser::nx_names_member(usize at) {
     if (defining_.empty()) return 0;
     StructDef* sd = defining_.back();
@@ -4212,10 +4260,13 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                             nx_defer_at_ = at;
                         else
                             defer_nx = false;
-                        if (!defer_nx) evaluated = nx_operand_at(params, packs, ne);
+                        const bool waits = !defer_nx && class_body_depth_ > 0 && !in_runtime() && names_unfinished(at);
+                        if (!defer_nx && !waits) evaluated = nx_operand_at(params, packs, ne);
                         if (!defer_nx && class_body_depth_ > 0 && !in_runtime())
-                            if (u8 why = evaluated ? nx_names_member(at) : 1)
+                            if (u8 why = evaluated ? nx_names_member(at) : 1) {
                                 nx_late_at_ = at, nx_late_always_ = !evaluated, nx_late_methods_ = why == 1;
+                                nx_late_outer_ = waits;
+                            }
                         last_noexcept_spec_ = true;
                     }
                     if (cxx() && peek(1).kind == Tok::Ident && peek(2).kind == Tok::RParen)

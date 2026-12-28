@@ -96,7 +96,53 @@ static void private_members() {
     std::printf("%d %d %d\n", answers_inside(Private<4>()), Private<4>::own(), befriended<Private<4>>::value);
 }
 
+// noexcept and the initializers of members are for the finished class. So are member classes of a base class template.
+template <class T> concept HasRun = requires(T t) { t.run(); };
+struct Early {
+    void before() noexcept(HasRun<Early>) {}
+    struct In {
+        int member = HasRun<Early> + has_size<Early>::value;
+        void f() noexcept(has_size<Early>::value) {}
+        void g(int a = HasRun<Early>) { std::printf("%d ", a); }
+    };
+    void run() {}
+    int size() const { return 1; }
+};
+template <class D> struct Runs {
+    int member = HasRun<D> + has_size<D>::value;
+    Runs() noexcept(HasRun<D>) {}
+    void declared() noexcept(has_size<D>::value);
+    struct In {
+        enum { runs = HasRun<D>, bytes = sizeof(D) };
+        int get() const;
+    };
+    using Alias = In;
+};
+template <class D> int Runs<D>::In::get() const { return runs + 10; }
+struct Runner : Runs<Runner> {
+    void run() {}
+    int size() const { return 1; }
+    int more[3];
+};
+
+struct Never;  // is not defined anywhere, so nothing waits for it
+template <class Tag> struct Tagged {
+    void yes() noexcept(std::is_same_v<Tag, Never>) {}
+    void no() noexcept(std::is_same_v<Tag, int>) {}
+};
+
+static void unfinished_classes() {
+    std::printf("%d %d\n", noexcept(Tagged<Never>().yes()), noexcept(Tagged<Never>().no()));
+    Early::In().g();
+    std::printf("%d %d %d %d\n", Early::In().member, noexcept(Early().before()), noexcept(std::declval<Early::In&>().f()),
+                HasRun<Early>);
+    std::printf("%d %d %d\n", Runner().member, std::is_nothrow_default_constructible_v<Runner>,
+                noexcept(std::declval<Runner&>().declared()));
+    std::printf("%d %d %d\n", int(Runner::In::runs), Runner::In::bytes == sizeof(Runner), Runner::Alias().get());
+}
+
 int main() {
     late_members();
     private_members();
+    unfinished_classes();
 }

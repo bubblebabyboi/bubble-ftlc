@@ -819,7 +819,7 @@ Func* Parser::make_method(Type* cls, u32 name, Type* fty, Vec<Var*>& params, boo
         late_nx_.push_back({f, nx_late_at_, params, sd->methods.size(),
                             {u32(sd->fields.size()), u32(sd->nested.size()), u32(sd->statics.size()),
                              u32(sd->enumerators.size())},
-                            nx_late_always_, nx_late_methods_});
+                            nx_late_always_, nx_late_methods_, nx_late_outer_});
     }
     nx_late_at_ = 0;
     f->ref_qual = fty->mref;
@@ -837,11 +837,13 @@ StructDef* Parser::defining_argument(const StructDef* sd) const {
     for (const auto& [sym, a] : sd->bindings) {
         const Type* t = a.ty;
         while (t && (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref)) t = t->base;
-        if (t && t->is_struct() && t->sd && !t->sd->complete)
-            for (const Vec<StructDef*>* v : {&defining_, &basing_})
-                if (std::ranges::contains(*v, t->sd)) return t->sd;
+        if (t && t->is_struct() && t->sd && !t->sd->complete && being_defined(t->sd)) return t->sd;
     }
     return nullptr;
+}
+
+bool Parser::being_defined(StructDef* sd) const {
+    return std::ranges::contains(defining_, sd) || std::ranges::contains(basing_, sd);
 }
 
 void Parser::flush_static_inits(StructDef* owner) {
@@ -2173,6 +2175,58 @@ void Parser::static_member_value(Var* g, Type* ft, Expr* init, const StaticInit&
             g->const_value = c->kind == ExprKind::Int ? c->ival : wrap_int(cv, ft);
         }
     }
+}
+
+// Whether what is only worked out for finished classes, such as noexcept and member initializers, has to wait: this class, one
+// around it or one that it was instantiated with is not finished.
+bool Parser::waits_for_class(const Type* cls) const {
+    for (const Type* o = cls; o && o->is_struct(); o = o->sd->outer)
+        if (!o->sd->complete) return true;
+    return any_of(cls->sd->bindings, [&](const auto& b) { return being_defined_in(b.second.ty); });
+}
+
+void Parser::check_field_init(Field& f, Type* st, bool report) {
+    SavedState s = save();
+    usize mark = temps_.size();
+    Func* sv_fn = exchange(fn_, global_init_func());
+    bool sv_check = exchange(no_exc_check_, true);
+    u32 nn = not_noexcept_;
+    Type* sv_init = init_class_;
+    u32 sv_depth = field_init_depth_, sv_ns = cur_ns_;
+    SavedSite sv_site = enter_site(Site::Member, 0, {});
+    bool sv_sure = exchange(sure_fail_, false);
+    bool ok = softly([&] { return (f.init_throws = !no_throw(field_init(f, st)) || nn != not_noexcept_), true; }, true);
+    auto as_member = [&](bool loud) {
+        Type* sv_cls = cur_class_;
+        Var* sv_this = this_var_;
+        SoftMark m;
+        soft_enter(m);
+        if (loud) --this_thread().soft_depth;
+        jmp_buf* sv_rec = loud ? exchange(recover_jmp, &m.jmp) : recover_jmp;
+        bool done = false;
+        sure_fail_ = false;
+        if (setjmp(m.jmp) == 0) {
+            push_scope();
+            enter_class_scope(st);
+            cur_class_ = st;
+            declare_this(st);
+            field_init(f, st);
+            done = !sfinae_fail_;
+        }
+        recover_jmp = sv_rec;
+        if (loud) ++this_thread().soft_depth;
+        soft_leave(m, false, false);
+        cur_class_ = sv_cls, this_var_ = sv_this;
+        return done || !sure_fail_;
+    };
+    if (!ok && sure_fail_ && report && !as_member(false)) as_member(true);
+    sure_fail_ = sv_sure;
+    leave_site(sv_site);
+    init_class_ = sv_init, field_init_depth_ = sv_depth, cur_ns_ = sv_ns;
+    no_exc_check_ = sv_check;
+    fn_ = sv_fn;
+    temps_.resize(mark);
+    restore(s);
 }
 
 Type* Parser::class_body(Type* st, u32 name) {
@@ -3814,30 +3868,32 @@ Type* Parser::class_body(Type* st, u32 name) {
         restore(s);
     }
     UnorderedMap<u32, usize> last_method;
-    for (usize i = 0; i < late_nx_.size(); ++i) {
-        LateNx& l = late_nx_[i];
-        if (l.f->cls->sd != sd) continue;
+    for (usize i = 0; i < late_nx_.size();) {
+        if (const Type* c = late_nx_[i].f->cls; late_nx_[i].outer ? waits_for_class(c) : c->sd != sd) {
+            ++i;
+            continue;
+        }
+        LateNx l = std::move(late_nx_[i]);
+        late_nx_.erase(late_nx_.begin() + i);
         if (l.methods && last_method.empty())
             for (usize j = 0; j < sd->methods.size(); ++j)
                 if (!sd->methods[j]->is_ctor) last_method[sd->methods[j]->method] = j;
-        if (!l.always && !nx_names_later_member(l, sd, l.methods ? &last_method : nullptr)) {
-            late_nx_.erase(late_nx_.begin() + (i--));
-            continue;
-        }
+        if (!l.always && !nx_names_later_member(l, sd, l.methods ? &last_method : nullptr)) continue;
         SavedState s = save();
         push_scope();
-        enter_class_scope(st);
-        cur_class_ = st;
-        declare_this(st, method_cv(l.f));
+        enter_class_scope(l.f->cls);
+        cur_class_ = l.f->cls;
+        declare_this(l.f->cls, method_cv(l.f));
         fn_ = global_init_func();
         pos_ = l.at;
         if (bool ne = true; noexcept_operand(&l.params, l.f->pack_syms, ne)) {
             l.f->is_noexcept = ne, l.f->noexcept_false = !ne;
             l.f->strict_noexcept = ne && !l.f->runtime;
+            if (l.outer) l.f->ty->nx = ne;
         }
         pop_scope();
         restore(s);
-        late_nx_.erase(late_nx_.begin() + (i--));
+        i = 0;  // that may have finished other classes, which have their own in this list
     }
     if (verify_memos()) [[unlikely]]
         verify_deferred_nx(st, nx_first);
@@ -3848,51 +3904,12 @@ Type* Parser::class_body(Type* st, u32 name) {
                 return false;
         return true;
     };
+    const bool init_waits = waits_for_class(st);
+    const bool report = !class_inst_depth_ && class_body_depth_ <= 1 && !in_template_code() && !in_runtime();
     for (Field& f : sd->fields)
         if (f.init_pos && !f.init && sd->user_class && object_free(f.init_pos)) {
-            SavedState s = save();
-            usize mark = temps_.size();
-            Func* sv_fn = exchange(fn_, global_init_func());
-            bool sv_check = exchange(no_exc_check_, true);
-            u32 nn = not_noexcept_;
-            Type* sv_init = init_class_;
-            u32 sv_depth = field_init_depth_, sv_ns = cur_ns_;
-            SavedSite sv_site = enter_site(Site::Member, 0, {});
-            bool sv_sure = exchange(sure_fail_, false);
-            bool ok = softly([&] { return (f.init_throws = !no_throw(field_init(f, st)) || nn != not_noexcept_), true; }, true);
-            auto as_member = [&](bool loud) {
-                Type* sv_cls = cur_class_;
-                Var* sv_this = this_var_;
-                SoftMark m;
-                soft_enter(m);
-                if (loud) --this_thread().soft_depth;
-                jmp_buf* sv_rec = loud ? exchange(recover_jmp, &m.jmp) : recover_jmp;
-                bool done = false;
-                sure_fail_ = false;
-                if (setjmp(m.jmp) == 0) {
-                    push_scope();
-                    enter_class_scope(st);
-                    cur_class_ = st;
-                    declare_this(st);
-                    field_init(f, st);
-                    done = !sfinae_fail_;
-                }
-                recover_jmp = sv_rec;
-                if (loud) ++this_thread().soft_depth;
-                soft_leave(m, false, false);
-                cur_class_ = sv_cls, this_var_ = sv_this;
-                return done || !sure_fail_;
-            };
-            if (!ok && sure_fail_ && !class_inst_depth_ && class_body_depth_ <= 1 && !in_template_code() && !in_runtime()
-                && !as_member(false))
-                as_member(true);
-            sure_fail_ = sv_sure;
-            leave_site(sv_site);
-            init_class_ = sv_init, field_init_depth_ = sv_depth, cur_ns_ = sv_ns;
-            no_exc_check_ = sv_check;
-            fn_ = sv_fn;
-            temps_.resize(mark);
-            restore(s);
+            if (init_waits) f.init_waits = true;
+            else check_field_init(f, st, report);
         }
     if (incomplete_param_decls_ != incomplete_at && cxx() && sd->user_class && !class_inst_depth_ && class_body_depth_ <= 1
         && !in_runtime() && !in_template_code()
@@ -3954,11 +3971,12 @@ usize Parser::settle_member_nx(Type* ft, Vec<Var*>& params) {
     Override sv_tcv(top_cv_, top_cv_);
     Override sv_tr(trailing_ret_, trailing_ret_);
     Override sv_xt(explicit_this_, explicit_this_);
-    bool ne = true, evaluated = nx_operand_at(&params, packs_of(nt), ne);
+    const bool waits = nt == ft && class_body_depth_ > 0 && !in_runtime() && names_unfinished(at);
+    bool ne = true, evaluated = !waits && nx_operand_at(&params, packs_of(nt), ne);
     nt->nx = ne;
     if (nt != ft) return 0;
     if (u8 why = class_body_depth_ > 0 && !in_runtime() ? evaluated ? nx_names_member(at) : 1 : 0)
-        nx_late_at_ = at, nx_late_always_ = !evaluated, nx_late_methods_ = why == 1;
+        nx_late_at_ = at, nx_late_always_ = !evaluated, nx_late_methods_ = why == 1, nx_late_outer_ = waits;
     last_noexcept_ = ne;
     last_noexcept_strict_ = evaluated && ne;
     return 0;
