@@ -212,6 +212,14 @@ Together: 2 to 4% less time at `-O3` and 1 to 3% less at `-O0` on an M4, for up 
 
 ## What is left
 
-Parsing is the largest part of a small compile and runs on one thread. Much of it is library functions that thousands
-of programs use unchanged. A prototype that stores them already parsed took about 4% off with identical output. It is
-not in this repository yet.
+Parsing is the largest part of a C++ compile and runs on one thread: 20 of 28 ms for nlohmann/json at `-O0`. What we know
+about it:
+
+- About a tenth of that compile parses library functions and classes that every program uses unchanged. A prototype that
+  stores such functions already parsed gave identical output, but only 1.4% less time on average, for a compiler that is
+  3 MB larger.
+- About 60% of the calls that match template arguments or choose an overload repeat an earlier one. They are the cheap ones:
+  7% of the parsing.
+- Function bodies could be parsed on several threads. With four threads and no cost for sharing, the parsing of
+  nlohmann/json would take a third less time and that of {fmt} 43% less. But most of the work in a body makes classes and
+  functions that other bodies need, so nearly all tables of the parser would have to be shared safely.
