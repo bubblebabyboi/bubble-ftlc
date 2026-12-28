@@ -28,6 +28,8 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
   itself was an error. FTLC has this too.
 - Fixed: after `using std::ranges::sort;`, `sort(v, {}, &Item::rank)` was an error, and so was the name through a namespace with
   such a line in it. The same for the other algorithms. FTLC has this too.
+- Fixed: `auto [x, y] = t;` took the members of `t` instead of `get<0>(t)` and `get<1>(t)` when `std::tuple_size` of its class
+  had been named before that class was defined. FTLC has this too.
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from
   using the header cache.
 - The compile already starts when the file is saved.

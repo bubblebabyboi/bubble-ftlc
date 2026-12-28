@@ -5119,7 +5119,7 @@ Type* Parser::instantiate_class_new(TemplateDef* td, Vec<TArg>& args, String& ke
     if (!grows)
         for (const TArg& a : args) owner = min(owner, defining_index(a.ty));
     if (!grows && td->runtime && td->is_class) owner = min(owner, defining_base(td));
-    if (!grows && owner == defining_.size() && !td->runtime)
+    if (!grows && owner == defining_.size() && (!td->runtime || td->class_fwd))
         for (const TArg& a : args)
             if (a.ty && a.ty->is_class() && a.ty->sd && !a.ty->sd->complete && !a.ty->sd->lazy) grows = true;
     bool on_demand = !grows && ((decl_types_lazy_ && !td->runtime) || lib_instance_waits(td, args));

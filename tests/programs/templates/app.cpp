@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <functional>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -173,10 +174,28 @@ static void short_range_names() {
     std::printf("%d\n", sorted([](auto& v) { std::ranges::sort(v, {}, &Item::rank); }));
 }
 
+// std::tuple_size of a class that is only declared so far, which has it later through a concept.
+struct Swapped;
+using SwappedSize = std::tuple_size<Swapped>;
+template <class T> concept Tupled = requires { typename T::tupled; };
+template <Tupled T> struct std::tuple_size<T> : std::integral_constant<std::size_t, 2> {};
+template <std::size_t I, Tupled T> struct std::tuple_element<I, T> { using type = int; };
+struct Swapped {
+    using tupled = void;
+    int a, b;
+    template <std::size_t I> int get() const { return I ? a : b; }
+};
+
+static void tuple_sizes() {
+    auto [x, y] = Swapped{1, 2};
+    std::printf("%d %d %d\n", x, y, int(SwappedSize::value));
+}
+
 int main() {
     late_members();
     private_members();
     unfinished_classes();
     later_functions();
     short_range_names();
+    tuple_sizes();
 }
