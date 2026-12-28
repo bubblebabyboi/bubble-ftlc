@@ -493,10 +493,17 @@ void fold_unwritten_globals(Module& m) {
         for (const Global::Reloc& r : g.relocs)
             if (r.global_index >= 0 && usize(r.global_index) < n)
                 written[r.global_index] = taken[r.global_index] = 1;
-    for (const Function* f : m.funcs) {
-        for (u32 g : f->global_uses.escaped) written[g] = 1;
-        for (u32 g : f->global_uses.taken_in) taken[g] = 1;
-    }
+    // On all threads: another one made each list, so it is seldom in this one's cache.
+    auto mark = [](u8& x) {
+        std::atomic_ref<u8> a(x);
+        if (!a.load(std::memory_order_relaxed)) a.store(1, std::memory_order_relaxed);
+    };
+    parallel_runs(m.funcs.size(), 128, u64{m.funcs.size()} * 400, [&](usize, usize from, usize to) {
+        for (usize k = from; k < to; ++k) {
+            for (u32 g : m.funcs[k]->global_uses.escaped) mark(written[g]);
+            for (u32 g : m.funcs[k]->global_uses.taken_in) mark(taken[g]);
+        }
+    });
     for (usize g = 0; g < n; ++g) {
         const auto& name = m.globals[g].name;
         if (name == "environ" || name == "__ftl_envp" || name == "__ftl_tls_info") written[g] = taken[g] = 1;
