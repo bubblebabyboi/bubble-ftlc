@@ -3872,8 +3872,8 @@ Type* Parser::class_body(Type* st, u32 name) {
     }
     UnorderedMap<u32, usize> last_method;
     for (usize i = 0; i < late_nx_.size(); ++i) {
-        LateNx& l = late_nx_[i];
-        if (l.f->cls->sd != sd) continue;
+        if (late_nx_[i].f->cls->sd != sd) continue;
+        LateNx l = std::move(late_nx_[i]);  // working it out can finish other classes, which add to the list
         if (l.methods && last_method.empty())
             for (usize j = 0; j < sd->methods.size(); ++j)
                 if (!sd->methods[j]->is_ctor) last_method[sd->methods[j]->method] = j;
