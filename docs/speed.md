@@ -1,8 +1,9 @@
 # What makes it faster
 
-Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs without giving up any optimization:
-**the programs it writes are identical, byte for byte, to upstream's.** The header cache, below, is the one exception: it
-can change the order of functions and data.
+Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs without giving up any optimization. The
+programs it writes do the same as upstream's, and most are identical, byte for byte. There are two exceptions: programs with
+[tables of function pointers](#calls-through-tables-of-pointers), and the header cache, which can change the order of
+functions and data.
 
 Together the changes take about 26% off a full compile. After an edit, a program with large headers compiles 2 to 3
 times as fast as with upstream's compiler, and `ftlc run` is 5 to 7 times as fast. With longer pauses between the edits
@@ -162,6 +163,21 @@ On a Mac, each access to a `thread_local` variable calls a function. FTLC did th
 the stack is deep enough, and for each speculative step of the parser. Clang's builds now have all of this in one block, whose
 address is in the table of `pthread_setspecific()`. A register points to that table, so it takes two loads. This saves about 2% of
 the instructions of every compile, and about 1% of the time.
+
+### Calls through tables of pointers
+
+A program such as SQLite calls hundreds of functions through tables of pointers. FTLC makes one function for each such table that picks
+the target. It also made a small extra function for each target, for a jump table that only x86-64 and WebAssembly use: 2,121 of the
+5,653 functions in SQLite at `-O0`. On arm64 they are now left out, and the picking function calls the target itself. SQLite
+compiles in about 5% less time on an M4 and Lua in up to 5%, and SQLite itself runs with 1 to 3% fewer cycles. This
+is the one change so far after which full compiles write other bytes than upstream's.
+
+### Less repeated work for templates and exceptions
+
+To see which functions can throw, the C++ parser goes through all functions once more at the end. It now does so on several threads.
+When the compiler only tries whether a template fits a call, it no longer works out the `noexcept` of a function that it may
+not choose, and it does not form the types of the parameters again that it has just formed. {fmt} and nlohmann/json compile in
+2 to 4% less time on an M4.
 
 ### Functions inlined without waiting for a whole level
 
