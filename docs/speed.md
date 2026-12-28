@@ -146,6 +146,23 @@ for `#define` once, and not once for each macro that an `#include` uses.
 
 On an M4 SQLite compiles in 8% less time at `-O0` and 3% less at `-O3`, and Lua and zstd in 1 to 2% less.
 
+### Fewer walks over each function in the arm64 back end
+
+Before it writes code, the back end looks for instructions that can be folded into others, for what needs a place in the
+stack frame, and for the constants that need a register. It went over all instructions of a function 12 times or more for this.
+Now one walk puts the few instructions that each of these steps wants into lists. The live intervals and about 40 tables were
+also allocated again for each function; now each thread keeps them for its next function, as the x86-64 back end already did.
+Which functions always get the same constant as an argument is now found on several threads.
+
+On an M4 this takes 4 to 6% fewer cycles for C programs at `-O0`, and 3% for nlohmann/json.
+
+### What a thread has of its own
+
+On a Mac, each access to a `thread_local` variable calls a function. FTLC did that for every allocation, for every check that
+the stack is deep enough, and for each speculative step of the parser. Clang's builds now have all of this in one block, whose
+address is in the table of `pthread_setspecific()`. A register points to that table, so it takes two loads. This saves about 2% of
+the instructions of every compile, and about 1% of the time.
+
 ### Functions inlined without waiting for a whole level
 
 A function is inlined into its callers after it is finished itself. The compiler went through the program level by level, and
@@ -195,6 +212,14 @@ Together: 2 to 4% less time at `-O3` and 1 to 3% less at `-O0` on an M4, for up 
 
 ## What is left
 
-Parsing is the largest part of a small compile and runs on one thread. Much of it is library functions that thousands
-of programs use unchanged. A prototype that stores them already parsed took about 4% off with identical output. It is
-not in this repository yet.
+Parsing is the largest part of a C++ compile and runs on one thread: 20 of 28 ms for nlohmann/json at `-O0`. What we know
+about it:
+
+- About a tenth of that compile parses library functions and classes that every program uses unchanged. A prototype that
+  stores such functions already parsed gave identical output, but only 1.4% less time on average, for a compiler that is
+  3 MB larger.
+- About 60% of the calls that match template arguments or choose an overload repeat an earlier one. They are the cheap ones:
+  7% of the parsing.
+- Function bodies could be parsed on several threads. With four threads and no cost for sharing, the parsing of
+  nlohmann/json would take a third less time and that of {fmt} 43% less. But most of the work in a body makes classes and
+  functions that other bodies need, so nearly all tables of the parser would have to be shared safely.

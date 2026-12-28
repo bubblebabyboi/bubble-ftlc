@@ -1102,10 +1102,10 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
         pos_ = resume;
         if (!ok) fatal(loc, "no matching call to the lambda: its requires-clause is not satisfied");
     }
-    for (usize i = 0; soft_depth > 0 && !by_type && !given && i < args.size() && i < fty->params.size(); ++i)
+    for (usize i = 0; this_thread().soft_depth > 0 && !by_type && !given && i < args.size() && i < fty->params.size(); ++i)
         if (conv_seq(nullptr, fty->params[i], args[i], false).kind == ConvSeq::Bad)
             fatal(loc, "no matching call to the lambda");
-    if (sfinae_fail_ && soft_depth > 0) fatal(loc, "no matching call to the lambda");
+    if (sfinae_fail_ && this_thread().soft_depth > 0) fatal(loc, "no matching call to the lambda");
     if (!trailing_ret_ && fty->base != decltype_auto_ret_ && fty->base != auto_ref_ret_) fty->base = auto_ret_;
     last_ret_cv_ = lambda_ret_cv(fty->base, trailing_ret_, decl_cv);
     String sig = "sig:" + type_key(fty) + (self_cls != cls ? "this=" + type_key(self_cls) : "")
@@ -1145,16 +1145,16 @@ Func* Parser::instantiate_generic_lambda(Type* cls, Vec<Expr*>& args, SrcLoc loc
         lambda_body(g, cls, f, params, self_name, self_ty, tb, loc, self_cls, self_from);
     };
     auto placeholder = [&](const Type* r) { return r == auto_ret_ || r == auto_ref_ret_ || r == decltype_auto_ret_; };
-    if (trailing_ret_ && (soft_depth > 0 ? !placeholder(fty->base) : fn_ && placeholder(fn_->ty->base))) {
+    if (trailing_ret_ && (this_thread().soft_depth > 0 ? !placeholder(fty->base) : fn_ && placeholder(fn_->ty->base))) {
         late_lambdas_[f] = std::move(parse_body);
-        if (soft_depth > 0) f->lazy = arena().make<LazyBody>(0, params);
+        if (this_thread().soft_depth > 0) f->lazy = arena().make<LazyBody>(0, params);
         else lazy_queue_.push_back(f);
     } else {
         usize n_queue = lazy_queue_.size();
-        int sv_body_soft = exchange(body_soft_, soft_depth);
+        int sv_body_soft = exchange(body_soft_, this_thread().soft_depth);
         lazy_busy_.push_back({f, nullptr, g});
         parse_body();
-        if (sfinae_fail_ && soft_depth > 0) bail();
+        if (sfinae_fail_ && this_thread().soft_depth > 0) bail();
         lazy_busy_.pop_back();
         for (usize i = n_queue; i < lazy_queue_.size(); ++i) lazy_queue_[i]->body_use = true;
         body_soft_ = sv_body_soft;

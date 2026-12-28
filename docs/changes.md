@@ -25,6 +25,8 @@ the [header cache](command-line.md#the-header-cache) can change the order of fun
 - Clang builds ftlc with `-flto` and settings that were measured one by one.
 - The fast lexer loop, which reads 16 bytes at a time, now also works on Apple silicon.
 - The tokens of large C programs are looked through on all threads.
+- The arm64 back end goes over each function a few times less, and keeps its tables for the next function.
+- What each thread has of its own is found through a register on a Mac, not with a function call.
 - Inlining at `-O0` skips the functions that get nothing inlined, and does the others in one step.
 - Functions are inlined as soon as the ones they call are done, and C programs of several files read a header once even if
   different paths lead to it.

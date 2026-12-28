@@ -470,7 +470,7 @@ bool warn_requested(Warn w) {
     return !d.warn_none && d.enabled[int(w)];
 }
 
-bool diag_quiet() { return soft_depth > 0; }
+bool diag_quiet() { return this_thread().soft_depth > 0; }
 static void diag_label_text(const Message& m) {
     diag_state().pend.d.label = m.text();
 }
@@ -546,20 +546,20 @@ void diag_insert_after(SrcLoc token_loc) {
 }
 
 void diag_kind(DiagKind k, InitList<DiagEntity> entities) {
-    if (soft_depth > 0) return;
+    if (this_thread().soft_depth > 0) return;
     Diagnostic& d = diag_state().pend.d;
     d.kind = k;
     for (const DiagEntity& e : entities)
         if (e.handle) d.entities.push_back(e);
 }
 void diag_entity(DiagEntity::Kind k, const void* handle, SrcLoc at) {
-    if (soft_depth > 0 || !handle) return;
+    if (this_thread().soft_depth > 0 || !handle) return;
     Diagnostic& d = diag_state().pend.d;
     if (at.line) d.entity_at.push_back({u32(d.entities.size()), at});
     d.entities.push_back({k, handle});
 }
 void diag_entity_name(StringView name, SrcLoc at) {
-    if (soft_depth > 0) return;
+    if (this_thread().soft_depth > 0) return;
     char* c = static_cast<char*>(std::malloc(name.size() + 1));
     std::memcpy(c, name.data(), name.size());
     c[name.size()] = 0;
@@ -674,7 +674,7 @@ DIAG_ENTRIES(error, (SrcLoc loc,), (loc,))
 
 static void warning_text(Warn w, SrcLoc loc, const Message& m) {
     DiagState& d = diag_state();
-    u8 level = warn_on(w) && soft_depth == 0 ? pragma_level(w, loc) : PragmaIgnored;
+    u8 level = warn_on(w) && this_thread().soft_depth == 0 ? pragma_level(w, loc) : PragmaIgnored;
     if (level == PragmaIgnored || (level == PragmaNone && !d.enabled[int(w)]) || diag_line_in_system_header(loc.line)
         || line_in_quiet_file(loc.line)) {
         d.pend = Pending{};
@@ -767,11 +767,11 @@ void report_worker_fatal() {
 }
 
 void bail() {
-    if (worker_fatal_jmp && soft_depth == 0) worker_fatal(nullptr, nullptr);
+    if (worker_fatal_jmp && this_thread().soft_depth == 0) worker_fatal(nullptr, nullptr);
     DiagState& d = diag_state();
-    if (soft_depth > 0) {
+    if (this_thread().soft_depth > 0) {
         d.pend = Pending{};
-        longjmp(*soft_jmp, 1);
+        longjmp(*this_thread().soft_jmp, 1);
     }
     if (recover_jmp && user_context()) {
         finish_at_limit();
@@ -783,7 +783,7 @@ void bail() {
 void diag_report(Diagnostic g) {
     DiagState& d = diag_state();
     bool is_error = g.severity == DiagSeverity::Error;
-    if (soft_depth > 0 || (!is_error && (d.warn_none || !d.src))) return;
+    if (this_thread().soft_depth > 0 || (!is_error && (d.warn_none || !d.src))) return;
     u8 pragma = is_error ? PragmaNone : pragma_level(g.flag, g.loc);
     if (pragma == PragmaIgnored) return;
     if (is_error) {
@@ -811,7 +811,7 @@ void diag_report(Diagnostic g) {
     diag_finish();
 }
 void fatal_printf(SrcLoc loc, const char* fmt, ...) {
-    if (soft_depth > 0) bail();
+    if (this_thread().soft_depth > 0) bail();
     DIAG_FORMAT_ARGS(msg);
     fatal_text(loc, std::move(msg));
 }
@@ -821,7 +821,7 @@ void fatal_printf(const char* fmt, ...) {
 }
 void fatal_fmt(const SrcLoc* loc, const char* fmt, InitList<FmtArg> args) {
     if (!loc) fatal_text(fmt_args(fmt, args));
-    if (soft_depth > 0) bail();
+    if (this_thread().soft_depth > 0) bail();
     fatal_text(*loc, fmt_args(fmt, args));
 }
 void fatal(SrcLoc loc, const char* fmt) { fatal_printf(loc, fmt); }

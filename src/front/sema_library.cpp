@@ -3863,7 +3863,7 @@ Expr* Parser::swap_expand(Vec<Expr*>& a, bool own_only, bool std_named, SrcLoc l
             bool constrained = !td->runtime && (td->head_req_pos || td->trailing_req_pos);
             for (const TParamDef& p : td->params) constrained |= p.constraint_pos != 0;
             auto lv = [](Expr* e) { return e->is_lvalue() && !e->xvalue; };
-            if (!constrained && !unevaluated() && soft_depth == 0 && !obj_const(x) && lv(x) && lv(y)) return false;
+            if (!constrained && !unevaluated() && this_thread().soft_depth == 0 && !obj_const(x) && lv(x) && lv(y)) return false;
             for (usize i = pat->params.size() - 2; i < pat->params.size(); ++i) {
                 Type* pt = pat->params[i];
                 if (pt->kind != TypeKind::Ref || !pt->base || (pt->base->kind == TypeKind::TParam && !constrained)) return false;
