@@ -766,78 +766,108 @@ bool Parser::std_modifier(StringView name) {
     const_modifier_error(ptr ? x->ty->base : x->ty, n, loc);
 }
 
-[[gnu::noinline]] Parser::StrArg Parser::string_member_kind(StringView name, const Vec<Expr*>& args, usize i, usize nc,
-                                                             bool search) {
-    auto pos = [&](usize k) { return args[k]->ty->is_integer() && !args[k]->ty->is_ptr(); };
-    const Type* p = i ? args[i - 1]->ty : nullptr;
-    if (name == "push_back"
-        || (p && i + 1 == args.size()
-            && ((args.size() == nc && p->is_integer() && !p->is_ptr()) || (name == "insert" && i == 1 && p->is_ptr()))))
-        return StrArg::Char;
-    if ((args.size() == 3 && i == 0 && (name == "append" || name == "assign"))
-        || (args.size() == 4 && i == 1 && name == "insert") || (args.size() == 5 && i == 2 && (name == "replace" || name == "compare")))
-        return StrArg::Sub;
-    bool find = name.find("find") != StringView::npos;
-    if ((args.size() == 3 && i == 0 && find) || (args.size() == 4 && i == 2 && name == "replace" && !pos(0) && pos(3)))
-        return search ? StrArg::Ptr : StrArg::PtrN;
-    if (search && i == 0) return find ? StrArg::Both : StrArg::BothView;
-    return args.size() == 1 && (name == "append" || name == "assign") ? StrArg::Str : StrArg::Any;
+// Where a member function of std::string takes its arguments, for those that take a position, a text or a count.
+struct Parser::StringMember {
+    StringView name;
+    i8 pos = -1;     // a position in this string is argument number `pos`,
+    i8 pos_from = 0; // when there are at least this many arguments
+    i8 text = -1;    // a text is argument number `text`; a position in that text and a length can follow
+    i8 fill = 0;     // with this many arguments the last two are a count and a character
+
+    static const StringMember& of(StringView name) {
+        static constexpr StringMember members[] = {
+            {.name = "append", .text = 0, .fill = 2},
+            {.name = "assign", .text = 0, .fill = 2},
+            {.name = "compare", .pos = 0, .pos_from = 3, .text = 2},
+            {.name = "copy", .pos = 2, .pos_from = 3},
+            {.name = "erase", .pos = 0, .pos_from = 1},
+            {.name = "insert", .pos = 0, .pos_from = 2, .text = 1, .fill = 3},
+            {.name = "replace", .pos = 0, .pos_from = 1, .text = 2, .fill = 4},
+            {.name = "resize", .fill = 2},
+            {.name = "substr", .pos = 0, .pos_from = 1},
+        };
+        static constexpr StringMember other{};
+        for (const StringMember& m : members)
+            if (m.name == name) return m;
+        return other;
+    }
+};
+
+static bool is_find(StringView name) { return name.find("find") != StringView::npos; }
+static bool is_search(StringView name) { return is_find(name) || name.ends_with("with") || name == "contains"; }
+// Whether argument i is there and is a number: a position or a count.
+static bool number_at(const Vec<Expr*>& args, usize i) {
+    return i < args.size() && args[i]->ty->is_integer() && !args[i]->ty->is_ptr();
+}
+
+// What argument i, an object of a class, may be converted to.
+[[gnu::noinline]] Parser::StrArg Parser::string_member_kind(const StringMember& m, StringView name, const Vec<Expr*>& args,
+                                                             usize i) {
+    const usize n = args.size();
+    if (name == "push_back") return StrArg::Char;
+    if (i && i + 1 == n) {
+        if (n == usize(m.fill) && number_at(args, i - 1)) return StrArg::Char;
+        if (name == "insert" && i == 1 && args[0]->ty->is_ptr()) return StrArg::Char;
+    }
+    if (m.text >= 0 && i == usize(m.text) && n == i + 3) return StrArg::Sub;
+    if (is_find(name) && n == 3 && i == 0) return StrArg::Ptr;
+    // replace(first, last, pointer, length)
+    if (name == "replace" && n == 4 && i == 2 && !number_at(args, 0) && number_at(args, 3)) return StrArg::PtrN;
+    if (is_search(name) && i == 0) return is_find(name) ? StrArg::Both : StrArg::BothView;
+    return n == 1 && m.text == 0 ? StrArg::Str : StrArg::Any;
 }
 
 Expr* Parser::string_method(Expr* s0, StringView name, Vec<Expr*>& args, SrcLoc loc) {
     if (name == "operator=" && args.size() == 1)
         return assign_expr(s0, args[0]->ty->kind == TypeKind::Ref ? deref(args[0], loc) : args[0], loc);
     check_const_modifier(s0, name, loc);
-    bool search = name.find("find") != StringView::npos || name.ends_with("with") || name == "contains";
-    for (Expr*& a : args)
-        if (a->kind == ExprKind::InitList && a->args().size() == 1 && a->args()[0]->ty->is_integer() && search)
-            a = a->args()[0];
-        else if (a->kind == ExprKind::InitList && (name.find("find") != StringView::npos || name == "compare"))
-            a = string_from_list(a, loc);
+    const StringMember& m = StringMember::of(name);
+    for (Expr*& a : args) {
+        if (a->kind != ExprKind::InitList) continue;
+        if (is_search(name) && a->args().size() == 1 && a->args()[0]->ty->is_integer()) a = a->args()[0];
+        else if (is_find(name) || name == "compare") a = string_from_list(a, loc);
+    }
     if (cxx() && name == "push_back" && args.size() == 1 && (args[0]->ty->is_ptr() || args[0]->ty->kind == TypeKind::Array))
         return soft_error(loc, "no matching member function for call to 'push_back' (it takes one character)");
     for (Expr*& a : args)
         if (a->ty->nullp) a = cast(rvalue(a), ptr(name == "copy" ? char_type : Types::qual(char_type, Type::cv_const)));
-    usize nc = name == "append" || name == "assign" || name == "resize" ? 2 : name == "insert" ? 3 : name == "replace" ? 4 : 0;
-    auto pos = [&](usize i) { return args[i]->ty->is_integer() && !args[i]->ty->is_ptr(); };
-    if (Expr* x = args.empty() ? nullptr : args.back(); cxx() && x && x->ty->is_arith() && !x->ty->is_struct()
-        && !(x->kind == ExprKind::Int && x->ival == 0 && x->ty->kind >= TypeKind::Int && x->ty->kind <= TypeKind::ULong)
-        && ((args.size() == 1 && (name == "append" || name == "assign")) || (args.size() == 2 && name == "insert" && pos(0))
-            || (args.size() == 3 && name == "replace" && pos(0) && pos(1))))
-        return soft_error(loc, (String("no matching member function for call to '") + String(name) + "' with a lone '"
-                                + Types::display(x->ty) + "' (it takes a count before a character)").c_str());
+
+    // A lone character where a text belongs, after nothing but numbers. A 0 can be a null pointer.
+    if (cxx() && m.fill && m.text >= 0 && args.size() == usize(m.text) + 1) {
+        const Expr* x = args.back();
+        const bool zero = x->kind == ExprKind::Int && x->ival == 0 && x->ty->kind >= TypeKind::Int && x->ty->kind <= TypeKind::ULong;
+        bool after_numbers = true;
+        for (usize i = 0; i < usize(m.text); ++i) after_numbers &= number_at(args, i);
+        if (x->ty->is_arith() && !x->ty->is_struct() && !zero && after_numbers)
+            return soft_error(loc, (String("no matching member function for call to '") + String(name) + "' with a lone '"
+                                    + Types::display(x->ty) + "' (it takes a count before a character)").c_str());
+    }
     for (usize i = 0; i < args.size(); ++i)
         if (Type* t = args[i]->ty; t->is_struct() && !t->is_string())
-            args[i] = string_arg(args[i], true, loc, string_member_kind(name, args, i, nc, search));
+            args[i] = string_arg(args[i], true, loc, string_member_kind(m, name, args, i));
     if (name == "at" || name == "operator[]" || (name == "compare" && args.size() == 1 && args[0]->ty->is_string()))
         ++not_noexcept_;
     Expr* pre;
     Expr* s = str_bind(s0, &pre);
-    auto is_pos = [&](usize i) { return args.size() > i && args[i]->ty->is_integer() && !args[i]->ty->is_ptr(); };
+    // A position past the end throws std::out_of_range. The checks come first, once every argument has its value.
+    Expr** own = m.pos >= 0 && args.size() >= usize(m.pos_from) && number_at(args, m.pos) ? &args[m.pos] : nullptr;
+    Expr** in_text = m.text >= 0 && number_at(args, m.text + 1) && args[m.text]->ty->is_string() ? &args[m.text + 1] : nullptr;
+    if (own) *own = cast(rvalue(*own), ulong_type);
+    if (in_text) *in_text = cast(rvalue(*in_text), ulong_type);
+    for (usize i = 0; (own || in_text) && i < args.size(); ++i) {
+        Expr*& arg = args[target_args_right_to_left ? args.size() - 1 - i : i];
+        arg = evaluate_first(arg, &pre, loc);
+    }
     auto range_check = [&](Expr* pos, Expr* str, StringView member) {
         Expr* what = str_literal(String(member), loc);
         return cast(lib_call(HookId::lib_str_range, {pos, cast(str_size(str), ulong_type), what}, loc), void_type);
     };
-    usize pi = name == "copy" ? 2 : 0;
-    usize si = name == "append" || name == "assign" ? 0
-        : name == "insert"                          ? 1
-        : name == "replace" || name == "compare"    ? 2
-                                                    : 9;
-    bool at_pos = is_pos(pi)
-        && (name == "substr" || name == "erase" || name == "replace" || (name == "insert" && args.size() >= 2)
-            || (name == "compare" && args.size() >= 3) || name == "copy");
-    bool part = is_pos(si + 1) && args[si]->ty->is_string() && (si != 1 || args.size() >= 3);
-    if (at_pos) args[pi] = cast(rvalue(args[pi]), ulong_type);
-    if (part) args[si + 1] = cast(rvalue(args[si + 1]), ulong_type);
-    for (usize i = 0; (at_pos || part) && i < args.size(); ++i) {
-        Expr*& arg = args[target_args_right_to_left ? args.size() - 1 - i : i];
-        arg = evaluate_first(arg, &pre, loc);
-    }
-    Expr* part_check = part ? range_check(args[si + 1], args[si], name) : nullptr;
-    if (name != "compare") pre = comma(pre, part_check), part_check = nullptr;
-    if (at_pos)
-        pre = comma(pre, range_check(args[pi], s, name == "insert" && !(args.size() == 3 && is_pos(1)) ? StringView("replace") : name));
-    pre = comma(pre, part_check);
+    // The exception names the member of libstdc++ that throws it: insert() calls replace(), except for a count and a character.
+    const bool by_replace = name == "insert" && !(args.size() == 3 && number_at(args, 1));
+    Expr* check_text = in_text ? range_check(*in_text, args[m.text], name) : nullptr;
+    Expr* check_own = own ? range_check(*own, s, by_replace ? "replace" : name) : nullptr;
+    // compare() looks at its own position first, the others at the one in the text.
+    pre = name == "compare" ? comma(comma(pre, check_own), check_text) : comma(comma(pre, check_text), check_own);
     Expr* r = string_method_on(s, name, args, loc);
     if (pre && r->kind == ExprKind::Comma && r->b->kind == ExprKind::Var && r->b->var->prvalue)
         return comma(comma(pre, r->a), r->b);

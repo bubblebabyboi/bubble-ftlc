@@ -4801,7 +4801,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* string_conversion(Expr* e, bool copy_init, SrcLoc loc, bool member = false);
     enum class StrArg : u8 { Any, Str, Char, Both, BothView, Sub, Init, Ptr, PtrN };
     Expr* string_arg(Expr* e, bool copy_init, SrcLoc loc, StrArg kinds = StrArg::Init);
-    StrArg string_member_kind(StringView name, const Vec<Expr*>& args, usize i, usize nc, bool search);
+    struct StringMember;
+    StrArg string_member_kind(const StringMember& m, StringView name, const Vec<Expr*>& args, usize i);
     Expr* once_lvalue(Expr* l, Expr** pre);
     bool char_list(const Expr* list) const;
     Expr* string_from_list(Expr* list, SrcLoc loc, bool direct = false);
