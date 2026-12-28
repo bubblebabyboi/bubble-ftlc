@@ -86,6 +86,14 @@ starts with `FTLC_STAY_AWAKE=0`. It takes 9 seconds and needs the same build.
 ftlc run -O2 tests/small.cpp awake build/clang/plain/ftlc
 ```
 
+`reuse` tests what `--cache` and the header cache do with functions that did not change. It compiles small programs in
+several versions, each after each other one, and compares the bytes with those of a compile without a cache. The programs
+have tables, constants and calls that only show up while a function is optimized.
+
+```sh
+ftlc run -O2 tests/small.cpp reuse $after
+```
+
 The small programs cannot show everything. Large functions, and groups of thousands of functions that call each other,
 only turn up in programs like SQLite. Before a pull request that changes how work is split over threads, also compare
 the output on the programs in [Benchmarks](benchmarks.md).
@@ -94,7 +102,7 @@ the output on the programs in [Benchmarks](benchmarks.md).
 
 Changes reach `master` through a pull request. The [`tests`](../.github/workflows/tests.yml) workflow builds the
 compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two, and `edits`,
-`links`, `sources`, `runs` and `awake` on the new one.
+`links`, `sources`, `reuse`, `runs` and `awake` on the new one.
 Merge when it passes. It runs once more on `master` after the merge.
 
 A change that is meant to alter the output, such as an update from upstream, needs the label `changes-output`. The

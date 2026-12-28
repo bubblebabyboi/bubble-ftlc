@@ -46,15 +46,30 @@ char* map_aligned_chunks(usize n) {
     madvise(reinterpret_cast<void*>(aligned), len, MADV_HUGEPAGE);
     return reinterpret_cast<char*>(aligned);
 }
-void* map_chunk() {
-    constexpr usize per_region = 16;
+Mutex& chunk_mutex() {
     // Never destroyed: other threads still come here for memory while the process exits.
     alignas(Mutex) static char at[sizeof(Mutex)];
     static Mutex& mu = *new (at) Mutex;
+    return mu;
+}
+// Chunks that were given back. Their pages are in memory already: whoever takes one has no page faults.
+struct ReleasedChunk { ReleasedChunk* next; };
+ReleasedChunk* released_chunks = nullptr;
+bool keep_released_chunks = true;
+void* take_released_chunk() {
+    Guard lock(chunk_mutex());
+    ReleasedChunk* c = released_chunks;
+    if (c) released_chunks = c->next;
+    return c;
+}
+// After fork() the pages may be shared with the other process, and a write would copy them.
+void forget_released_chunks() { released_chunks = nullptr, keep_released_chunks = false; }
+void* map_chunk() {
+    constexpr usize per_region = 16;
     static char* next = nullptr;
     static usize left = 0;
     {
-        Guard lock(mu);
+        Guard lock(chunk_mutex());
         if (!left && (next = map_aligned_chunks(per_region))) left = per_region;
         if (left) {
             void* r = next;
@@ -234,7 +249,10 @@ void load_start_ahead(StringView index, const char* tables) {
         for (usize k = std::size(parts); k-- > 0;) h.add(parts[k].data(), parts[k].size(), true);
     });
 }
-void forget_page_helpers() { new (&memory_helper()) MemoryHelper; }
+void forget_page_helpers() {
+    forget_released_chunks();
+    new (&memory_helper()) MemoryHelper;
+}
 static void* new_touched_chunk() {
     MemoryHelper& h = memory_helper();
     void* m = nullptr;
@@ -253,14 +271,20 @@ void stop_touching(void*, usize) {}
 void load_file_ahead(std::initializer_list<StringView>) {}
 StringView own_code(usize, usize) { return {}; }
 void load_start_ahead(StringView, const char*) {}
-void forget_page_helpers() {}
+void forget_page_helpers() { forget_released_chunks(); }
 static void help_with_pages() {}
 static void end_help_with_pages() {}
 #endif
 
 void enable_arena_chunk_prefault() { prefetching = true; }
 
-void release_arena_chunk(void* m, usize size) {
+void release_arena_chunk(void* m, usize size, bool reuse) {
+    if (size == arena_chunk_size && reuse && keep_released_chunks) {
+        // The helper may still touch its pages, which changes nothing in them.
+        Guard lock(chunk_mutex());
+        released_chunks = new (m) ReleasedChunk{released_chunks};
+        return;
+    }
     if (size == arena_chunk_size) {
         stop_touching(m, size);
         munmap(m, size);
@@ -270,6 +294,7 @@ void release_arena_chunk(void* m, usize size) {
 }
 
 void* new_arena_chunk() {
+    if (void* m = take_released_chunk()) return m;
 #if defined(__APPLE__) && !defined(__FTLC__)
     if (prefetching && jobs() > 1) return new_touched_chunk();
 #endif

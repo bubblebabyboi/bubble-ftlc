@@ -6,6 +6,7 @@
 //   ftlc run -O2 tests/small.cpp links NEW                 the same for a link of several .o files, one of them changed
 //   ftlc run -O2 tests/small.cpp sources NEW               the same for several source files in one command
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
+//   ftlc run -O2 tests/small.cpp reuse NEW                 with --cache, a changed program gets the same bytes as without it
 //   ftlc run -O2 tests/small.cpp awake NEW                 a helper that keeps the Mac awake stops when it should
 #include "tools.h"
 
@@ -1078,6 +1079,92 @@ static int runs(const std::string& ftlc) {
 #endif
 }
 
+// Programs whose code names what only a table or a pass brings in: strings and globals out of constant tables, mostly when a loop
+// over the table is unrolled, constants made while optimizing, calls to memset. A version takes the place of the @.
+struct Versions {
+    const char *name, *program;
+    std::vector<const char*> versions;
+};
+static const std::vector<Versions> reused = {
+    {"strings in a table", R"(#include <stdio.h>
+struct S { const char *a, *b; };
+@
+__attribute__((noinline)) int say(const char* a, const char* b, int k) { return printf("%s %s %d\n", a, b, k); }
+__attribute__((noinline)) int all(int k) { int n = 0; for (int i = 0; i < 3; ++i) n += say(t[i].a, t[i].b, k); return n; }
+int main(int argc, char** argv) { return all(argc) == 0; })",
+     {R"(static const struct S t[] = {{"x", "x"}, {"y", "z"}, {"w", "x"}};)", R"(static const struct S t[] = {{"x", "y"}, {"y", "z"}, {"w", "x"}};)",
+      R"(static const struct S t[] = {{"y", "x"}, {"y", "y"}, {"z", "x"}};)", R"(static const struct S t[] = {{"x", "x"}, {"x", "x"}, {"x", "w"}};)",
+      R"(static const char* const more[] = {"z", "y"}; static const struct S t[] = {{"x", "x"}, {"y", "z"}, {"w", "x"}}; const char* const* use = more;)",
+      R"(static struct S t[] = {{"x", "x"}, {"y", "z"}, {"w", "x"}}; void set(void) { t[1].b = "set"; })"}},
+    {"globals in a table", R"(#include <stdio.h>
+int one = 1, two = 2, three = 3;
+@
+__attribute__((noinline)) int say(int* a, int k) { return printf("%d %d\n", *a, k); }
+__attribute__((noinline)) int all(int k) { int n = 0; for (int i = 0; i < 3; ++i) n += say(t[i], k); return n; }
+__attribute__((noinline)) int all_deep(int k) { int n = 0; for (int i = 0; i < 2; ++i) n += say(*deep[i], k); return n; }
+int main(int argc, char** argv) { two += argc; return all(argc) + all_deep(argc) == 0; })",
+     {"static int* const t[] = {&one, &two, &three}; static int* const* const deep[] = {&t[0], &t[1]};",
+      "static int* const t[] = {&two, &one, &three}; static int* const* const deep[] = {&t[0], &t[1]};",
+      "static int* const t[] = {&one, &one, &two}; static int* const* const deep[] = {&t[2], &t[0]};",
+      "static int* const u[] = {&three, &one}; static int* const t[] = {&one, &two, &three}; static int* const* const deep[] = {&t[0], &u[0]};",
+      "static int* t[] = {&one, &two, &three}; static int* const* const deep[] = {&t[0], &t[1]}; void set(void) { t[1] = &one; }"}},
+    {"a thread-local that comes and goes", R"(int one = 1, two = 2, three = 3;
+static const struct { const char* name; int* at; } t[] = {{"one", &one}, {"two", &two}, {"three", &three}};
+@
+__attribute__((noinline)) int say(const char* name, int* at) { return name[1] * *at; }
+__attribute__((noinline)) int all(void) { int n = 0; for (int i = 0; i < 3; ++i) n = n * 3 + say(t[i].name, t[i].at); return n; }
+int main(int argc, char** argv) { two += argc; return (all() + other()) & 127; })",
+     {"int other(void) { return 5; }", "_Thread_local int mine = 4; int other(void) { return ++mine; }", "int other(void) { return 6; }",
+      "_Thread_local int mine[3]; _Thread_local int more = 2; int other(void) { return ++mine[one] + more; }"}},
+    {"calls and constants from the optimizer", R"(#include <stdio.h>
+@
+void clear(char* p, int n) { for (int k = 0; k < n; ++k) p[k] = 0; }
+void ramp(float* p, int n) { for (int k = 0; k < n; ++k) p[k] = p[k] * SCALE + ADD; }
+unsigned sum(const unsigned* p, int n) { unsigned s = 0; for (int k = 0; k < n; ++k) s += (p[k] ^ MASK) * 7; return s; }
+int main(int argc, char** argv) {
+    char c[100]; float f[64]; unsigned u[64];
+    for (int k = 0; k < 64; ++k) f[k] = k, u[k] = k * argc;
+    clear(c, 99 + argc); ramp(f, 63 + argc); printf("%d %g %u\n", c[50], f[33], sum(u, 64));
+})",
+     {"enum { SCALE = 3, ADD = 5, MASK = 0x1234567 };", "enum { SCALE = 3, ADD = 6, MASK = 0x1234567 };", "enum { SCALE = 5, ADD = 3, MASK = 0x7654321 };",
+      "#include <string.h>\nenum { SCALE = 3, ADD = 5, MASK = 0x1234567 }; void also(char* p) { memset(p, 1, 300); }"}},
+};
+
+static int reuse(const std::string& ftlc) {
+    int bad = 0, builds = 0;
+    for (const Versions& v : reused)
+        for (const char* level : {"-O1", "-O2", "-O3", "-Os"}) {
+            const fs::path dir = work / "reuse";
+            fs::create_directories(dir);
+            const std::string file = (dir / "p.c").string(), plain = (dir / "p").string();
+            const std::string cache = "FTLC_CACHE_DIR=" + (dir / "c").string();
+            auto write = [&](size_t k) {
+                std::string text = v.program;
+                text.replace(text.find('@'), 1, v.versions[k]);
+                std::ofstream(file) << text;
+            };
+            const Args with{"/usr/bin/env", "-u", "FTLC_NOCACHE", "FTLC_KEEP_HEADERS=0", cache, ftlc, "--cache", "-w", level, file, "-o", plain};
+            for (size_t to = 0; to < v.versions.size(); ++to) {
+                write(to);
+                const bool made = run({ftlc, "-w", level, file, "-o", plain}).ok();
+                const std::string want = contents(plain);
+                // Each version after each other one. A new cache each time: one that has the whole program does not look at functions.
+                for (size_t from = 0; from < v.versions.size(); ++from) {
+                    if (from == to) continue;
+                    fs::remove_all(dir / "c");
+                    write(from);
+                    bool good = made && run(with).ok();
+                    write(to);
+                    good = good && run(with).ok() && contents(plain) == want;
+                    ++builds, bad += !good;
+                    if (!good) std::println("FAIL {} {}: version {} after {}", v.name, level, to, from);
+                }
+            }
+        }
+    std::println("reuse: {} builds of {} programs, {} wrong", builds, reused.size(), bad);
+    return bad != 0;
+}
+
 // How many seconds the processes with this word in their command have worked.
 static double worked(const std::string& word) {
     double sum = 0;
@@ -1163,9 +1250,9 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
     const bool alone = what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs"
-        || what == "awake";
+        || what == "awake" || what == "reuse";
     if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW | small awake NEW");
+        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW | small awake NEW | small reuse NEW");
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
@@ -1173,7 +1260,7 @@ int main(int argc, char** argv) {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
-        return what == "awake" ? awake(ftlc) : what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
+        return what == "reuse" ? reuse(ftlc) : what == "awake" ? awake(ftlc) : what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";
     for (const std::string& f : {ref, now})

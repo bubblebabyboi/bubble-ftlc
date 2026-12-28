@@ -2565,7 +2565,7 @@ void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode
 
 void hash_code(FuncCode&) {}
 
-String encode_code(const FuncCode& fc, CodeRefs& refs) {
+String encode_code(const FuncCode& fc, CodeRefs& refs, const Vec<Vec<u8>>& consts) {
     String out;
     // Never reused: which functions such code calls depends on the module, not on the body its key has.
     if (fc.handwritten) return out;
@@ -2573,9 +2573,10 @@ String encode_code(const FuncCode& fc, CodeRefs& refs) {
     out.append(reinterpret_cast<const char*>(fc.a.code.data()), fc.a.code.size());
     code_put(out, fc.data.size());
     for (const DataFix& d : fc.data) {
-        i32 k = (d.is_string ? refs.strings : refs.globals).find(d.index);
+        const bool own = d.index < 0 && !d.is_string;
+        i32 k = own ? -1 - d.index : (d.is_string ? refs.strings : refs.globals).find(d.index);
         if (k < 0) return {};
-        code_put(out, u64(d.at) | u64(u8(d.kind)) << 32 | u64(d.is_string) << 40);
+        code_put(out, u64(d.at) | u64(u8(d.kind)) << 32 | u64(d.is_string) << 40 | u64(own) << 41);
         code_put(out, u64(k));
         code_put(out, u64(d.addend));
     }
@@ -2585,10 +2586,11 @@ String encode_code(const FuncCode& fc, CodeRefs& refs) {
         if (k < 0) return {};
         code_put(out, u64(c.at) | u64(k) << 32);
     }
+    put_consts(out, consts);
     return out;
 }
 
-bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc) {
+bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc, Vec<Vec<u8>>& consts) {
     u64 n = 0;
     if (!code_get(in, n) || n > in.size()) return false;
     fc.a.code.resize(n);
@@ -2599,10 +2601,11 @@ bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc) {
     for (u64 k = 0; k < n; ++k) {
         u64 bits, index, addend;
         if (!code_get(in, bits) || !code_get(in, index) || !code_get(in, addend)) return false;
-        bool is_string = bits >> 40 & 1;
+        const bool is_string = bits >> 40 & 1, own = bits >> 41 & 1;
         const Vec<i32>& list = (is_string ? refs.strings : refs.globals).list;
-        if (index >= list.size() || u64(u32(bits)) + 4 > fc.a.code.size() || u8(bits >> 32) > u8(RelocKind::A64Lo12)) return false;
-        fc.data.push_back({u32(bits), list[index], i64(addend), is_string, RelocKind(u8(bits >> 32))});
+        if (index >= (own ? u64{INT32_MAX} : list.size()) || (!own && list[index] < 0)) return false;
+        if (u64(u32(bits)) + 4 > fc.a.code.size() || u8(bits >> 32) > u8(RelocKind::A64Lo12)) return false;
+        fc.data.push_back({u32(bits), own ? -1 - i32(index) : list[index], i64(addend), is_string, RelocKind(u8(bits >> 32))});
     }
     if (!code_get(in, n) || n > in.size() / 8) return false;
     fc.calls.reserve(n);
@@ -2611,7 +2614,8 @@ bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc) {
         if (!code_get(in, c) || c >> 32 >= refs.callees.size() || u64(u32(c)) + 4 > fc.a.code.size()) return false;
         fc.calls.push_back({u32(c), refs.callees.list[c >> 32]});
     }
-    return in.empty();
+    return get_consts(in, consts)
+        && std::ranges::all_of(fc.data, [&](const DataFix& d) { return d.index >= 0 || d.is_string || usize(-1 - d.index) < consts.size(); });
 }
 
 }

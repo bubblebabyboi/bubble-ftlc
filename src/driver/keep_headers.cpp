@@ -49,6 +49,8 @@ constexpr double least_ms = 10, least_edited_ms = 3;
 constexpr usize max_memory = usize{512} << 20;
 constexpr const char* helper_variable = "FTLC_HEADER_HELPER";
 constexpr usize max_text = usize{64} << 20;
+// A file up to this size is written at once.
+constexpr usize one_piece = 4096;
 
 String socket_path;
 enum class Mode { Off, Auto, On };
@@ -124,6 +126,25 @@ void give_up() {
 namespace KeepHeaders {
 bool ident(char c) { return is_ident_char(c); }
 
+// s.find(word, at) for a word of two or more characters: 16 places at once, by the first and the last of them.
+usize find_word(StringView s, StringView word, usize at) {
+#if defined(__ARM_NEON)
+    const usize last = word.size() - 1;
+    const uint8x16_t a = vdupq_n_u8(u8(word[0])), b = vdupq_n_u8(u8(word[last]));
+    const u8* p = reinterpret_cast<const u8*>(s.data());
+    for (; at + last + 16 <= s.size(); at += 16) {
+        const uint8x16_t both = vandq_u8(vceqq_u8(vld1q_u8(p + at), a), vceqq_u8(vld1q_u8(p + at + last), b));
+        // Four bits for each place.
+        for (u64 m = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(both), 4)), 0); m;) {
+            const usize k = usize(std::countr_zero(m)) / 4;
+            if (std::memcmp(p + at + k, word.data(), word.size()) == 0) return at + k;
+            m &= ~(u64{15} << (4 * k));
+        }
+    }
+#endif
+    return s.find(word, at);
+}
+
 // Whether the word at this place is the name of a directive, or could be.
 bool names_directive(StringView s, usize at) {
     if (at && ident(s[at - 1])) return true;
@@ -137,7 +158,7 @@ bool names_directive(StringView s, usize at) {
 }
 
 bool has_directive(StringView s, StringView name) {
-    for (usize at = 0; (at = s.find(name, at)) != StringView::npos; at += name.size())
+    for (usize at = 0; (at = find_word(s, name, at)) != StringView::npos; at += name.size())
         if (names_directive(s, at)) return true;
     return false;
 }
@@ -162,7 +183,7 @@ Line directive_line(StringView s, usize at) {
 // The #includes in the rest of a file, in order. False when one of them is not a plain line with a name.
 bool find_late_includes(StringView s, String& found) {
     constexpr StringView word = "include";
-    for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
+    for (usize at = 0; (at = find_word(s, word, at)) != StringView::npos; at += word.size()) {
         const Line l = directive_line(s, at);
         if (l == Line::Unclear) return false;
         if (l == Line::Other) continue;
@@ -187,7 +208,7 @@ bool find_late_includes(StringView s, String& found) {
 // Whether the rest of a file has only pragmas that do nothing but to the tokens after them.
 bool plain_pragmas(StringView s) {
     constexpr StringView word = "pragma";
-    for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
+    for (usize at = 0; (at = find_word(s, word, at)) != StringView::npos; at += word.size()) {
         const Line l = directive_line(s, at);
         if (l == Line::Unclear) return false;
         if (l == Line::Other) continue;
@@ -271,7 +292,7 @@ usize header_part(StringView s, String* late = nullptr) {
     if (!find_late_includes(rest, found) || !plain_pragmas(rest) || has_directive(rest, "embed")) return 0;
     for (StringView w : {"__import", "__load", "__collect", "co_await", "co_yield", "co_return", "contract_assert",
                          "_Pragma", "__ftl_rest_", "__COUNTER__"})
-        if (rest.find(w) != StringView::npos) return 0;
+        if (find_word(rest, w, 0) != StringView::npos) return 0;
     if (late) *late = std::move(found);
     return end;
 }
@@ -299,7 +320,7 @@ bool names_std_directive(StringView s) {
         while (k < s.size() && (s[k] == ' ' || s[k] == '\t' || s[k] == '\n' || s[k] == '\r')) ++k;
         return k;
     };
-    for (usize at = 0; (at = s.find(word, at)) != StringView::npos; at += word.size()) {
+    for (usize at = 0; (at = find_word(s, word, at)) != StringView::npos; at += word.size()) {
         usize from = at;
         while (from && (s[from - 1] == ' ' || s[from - 1] == '\t' || s[from - 1] == '\n' || s[from - 1] == '\r')) --from;
         const usize name = past_blanks(at + word.size());
@@ -364,22 +385,29 @@ String with_rest(StringView paused, StringView rest) {
     return out;
 }
 
-// The text that messages quote. The headers may come after the rest, and stay on their lines.
-String whole_text(StringView paused, StringView rest) {
-    constexpr StringView last = "\n__ftl_rest_end\n#endif\n";
-    const usize a = paused.find("#if 1-1\n__ftl_rest_begin\n"), b = paused.find(last, a);
-    if (a == StringView::npos || b == StringView::npos) give_up();
-    const usize end = b + last.size();
-    const auto lines = std::ranges::count(paused.substr(a, end - a), '\n'), used = std::ranges::count(rest, '\n');
-    if (used >= lines) give_up();
-    String out;
-    out.reserve(paused.size() + rest.size());
-    out += paused.substr(0, a);
-    out += rest;
-    out.append(usize(lines - used), '\n');
-    out += paused.substr(end);
-    return out;
-}
+// The text that messages quote. The headers may come after the rest, and stay on their lines. The helper makes the part before
+// the rest once, for all versions: that is most of a large program.
+struct Shown {
+    String text;
+    usize before = 0, after = 0, lines = 0;
+    void prepare(StringView paused) {
+        constexpr StringView last = "\n__ftl_rest_end\n#endif\n";
+        const usize a = paused.find("#if 1-1\n__ftl_rest_begin\n"), b = paused.find(last, a);
+        if (a == StringView::npos || b == StringView::npos) give_up();
+        before = a, after = b + last.size();
+        lines = usize(std::ranges::count(paused.substr(a, after - a), '\n'));
+        text.reserve(paused.size());
+        text = paused.substr(0, a);
+    }
+    void put(StringView paused, StringView rest) {
+        const usize used = usize(std::ranges::count(rest, '\n'));
+        if (used >= lines) give_up();
+        text.resize(before);
+        text += rest;
+        text.append(lines - used, '\n');
+        text += paused.substr(after);
+    }
+};
 
 bool write_all(int fd, const void* p, usize n) {
     for (const char* q = static_cast<const char*>(p); n;) {
@@ -403,16 +431,18 @@ bool read_all(int fd, void* p, usize n) {
 struct Request {
     u64 size, dir_device, dir_file;
     u32 mask, version;
-    Hash128 whole;  // of the bytes of the changing file; the helper sets it
+    Hash128 whole;  // of the bytes of the changing file
     Hash128 file;   // of its name
 };
-constexpr u32 request_version = 5;
+constexpr u32 request_version = 6;
 struct Answer {
     // done: 2 when the compile began before the command, and 3 when the command has to compile the file itself, but the
     // helper stays: the file has an error, or the messages would come in another order.
     u32 done = 0, status = 0;
     u64 said = 0;
 };
+// Instead of the outcome: the helper has not compiled this text yet, and the command has to send it.
+constexpr u32 send_text = 4;
 
 // The current directory: another one may have its name by now.
 void name_directory(Request& q) {
@@ -610,6 +640,7 @@ struct StayAwake {
 #if defined(__APPLE__) && !defined(__FTLC__) && defined(__aarch64__)
     static constexpr int seconds = 20, max_seconds = 600;
     Atomic<u64> until{0};
+    Atomic<bool> compiling{false};
     dispatch_semaphore_t more = nullptr;
     u64 length = 0;
     int one = -1;
@@ -645,16 +676,22 @@ struct StayAwake {
     static void* run(void* self) {
         StayAwake& a = *static_cast<StayAwake*>(self);
         pthread_setname_np("stay awake");
-        const u64 look = ticks(100'000'000), least = ticks(50'000'000), most = ticks(1'600'000'000);
+        const u64 look = ticks(20'000'000), least = ticks(50'000'000), most = ticks(1'600'000'000), soon = ticks(2'000'000);
         for (;;) {
             dispatch_semaphore_wait(a.more, DISPATCH_TIME_FOREVER);
             u64 now = mach_absolute_time();
             auto left = [&] { return now < a.until.load(std::memory_order_relaxed); };
             auto rest = [&](u64 n) { mach_wait_until(now + n), now = mach_absolute_time(); };
-            while (left() && flock(a.one, LOCK_EX | LOCK_NB) != 0) rest(look);
+            while (left() && flock(a.one, LOCK_EX | LOCK_NB) != 0) rest(least);
             while (left()) {
+                // A compile keeps the Mac awake itself, and needs this core.
+                if (a.compiling.load(std::memory_order_relaxed)) {
+                    rest(soon);
+                    continue;
+                }
                 const u64 begun = now, before = work();
-                for (; now - begun < look; now = mach_absolute_time()) __asm__ volatile("wfe");
+                for (; now - begun < look && !a.compiling.load(std::memory_order_relaxed); now = mach_absolute_time())
+                    __asm__ volatile("wfe");
                 // When other programs keep more than one of them busy, there is nothing to do.
                 bool busy = work() - before > 2 * (now - begun);
                 for (u64 n = least; busy && left(); n = min(2 * n, most)) {
@@ -683,6 +720,7 @@ struct StayAwake {
         if (pthread_create(&t, &at, run, this) != 0) length = 0;
         pthread_attr_destroy(&at);
     }
+    void compiles(bool yes) { compiling.store(yes, std::memory_order_relaxed); }
     void again() {
         if (!length) return;
         const u64 now = mach_absolute_time();
@@ -690,6 +728,7 @@ struct StayAwake {
     }
 #else
     void begin() {}
+    void compiles(bool) {}
     void again() {}
 #endif
 };
@@ -810,6 +849,8 @@ void wait(HeaderPause&) {
     // `next` waits for a text; `ahead` compiles `saved`, which nobody has asked for yet.
     Worker next, ahead;
     String saved;
+    Hash128 saved_whole;
+    usize saved_size = 0;
     bool saved_same = false, saved_done = false, changed = false;
     Vec<pid_t> gone;
     using Clock = std::chrono::steady_clock;
@@ -829,6 +870,7 @@ void wait(HeaderPause&) {
     auto finish = [&](Worker& w, int c, const Go& go) {
         u8 end = 0;
         bool answered = false;
+        awake.compiles(true);
         for (pollfd p[] = {{c, POLLIN, 0}, {w.from, POLLIN, 0}};;) {
             if (poll(p, 2, -1) < 0) {
                 if (errno == EINTR) continue;
@@ -859,15 +901,31 @@ void wait(HeaderPause&) {
         stop(ahead);
         forget_said();
     };
+    // Whether the file is as it was at `then`. A large one is written in pieces, and a compile of the first ones would use up the
+    // process that is ready: the next one takes 40 ms for SQLite.
+    auto settled = [&](const struct stat& then, Clock::time_point read, usize size) {
+        constexpr auto between_pieces = std::chrono::microseconds(300);
+        if (const auto since = Clock::now() - read; size > one_piece && since < between_pieces)
+            usleep(useconds_t(std::chrono::duration_cast<std::chrono::microseconds>(between_pieces - since).count()));
+        struct stat now;
+        return stat(input, &now) == 0 && now.st_size == then.st_size && now.st_ino == then.st_ino && !later(now.st_mtim, then.st_mtim);
+    };
     // False in a new process.
     auto compile_saved = [&](bool first) {
         String bytes, text;
+        struct stat then;
+        const auto read = Clock::now();
+        if (stat(input, &then) != 0) return true;
         if (unasked >= max_unasked || !read_regular_file(input, bytes) || !source_in(bytes, text) || (!first && text == (ahead.pid ? saved : h.text)))
             return true;
         forget_saved();
         if (text.size() > max_text || (!first && text == h.text) || !fits(text)) return true;
+        saved_whole = hash128(bytes), saved_size = bytes.size();
+        // If not, there is word of another change.
+        if (!settled(then, read, bytes.size())) return true;
         if (!next.pid && !make_worker(next, ahead)) return false;
-        if (!send(next, text, hash128(bytes))) leave();
+        awake.compiles(true);
+        if (!send(next, text, saved_whole)) leave();
         ahead = next, next = {}, saved = std::move(text), ++unasked;
         awake.again();
         saved_same = same_choice(saved), saved_done = false;
@@ -887,7 +945,9 @@ void wait(HeaderPause&) {
     // A helper that follows another one has a text that nobody has compiled yet.
     if (watch.queue >= 0 && !compile_saved(unasked > 0)) return;
     for (;;) {
-        pollfd p[] = {{h.listener, POLLIN, 0}, {watch.queue, POLLIN, 0}, {ahead.pid && !saved_done ? ahead.from : -1, POLLIN, 0}};
+        const bool compiles = ahead.pid && !saved_done;
+        awake.compiles(compiles);
+        pollfd p[] = {{h.listener, POLLIN, 0}, {watch.queue, POLLIN, 0}, {compiles ? ahead.from : -1, POLLIN, 0}};
         int ready = poll(p, 3, changed ? quiet_ms : look_seconds * 1000);
         if (ready < 0 && errno != EINTR) leave();
         if (!ready && changed) {
@@ -936,19 +996,24 @@ void wait(HeaderPause&) {
         bool stay = false;
         if (read_all(c, &q, sizeof q) && q.version == request_version && q.size <= max_text && q.dir_device == here.dir_device
             && q.dir_file == here.dir_file && q.file == hash128(StringView(input))) {
-            bytes.resize(q.size);
-            if (read_all(c, bytes.data(), q.size) && source_in(bytes, h.text) && fits(h.text) && inputs_hold(rec)) {
-                const Hash128 whole = hash128(bytes);
+            const bool known = ahead.pid && q.whole == saved_whole && q.size == saved_size;
+            auto get_text = [&] {
+                const Answer more{send_text};
+                bytes.resize(q.size);
+                return write_all(c, &more, sizeof more) && read_all(c, bytes.data(), q.size) && source_in(bytes, h.text) && fits(h.text);
+            };
+            if (known) h.text = saved;
+            if ((known || get_text()) && inputs_hold(rec)) {
                 int end = not_now;
                 // What was compiled when it was saved can be out of date where a new compile is not.
-                for (bool begun = ahead.pid && saved == h.text;; begun = false) {
+                for (bool begun = known || (ahead.pid && saved == h.text);; begun = false) {
                     if (!begun) forget_saved();
                     if (!begun && !next.pid && !make_worker(next, ahead)) {
                         close(c);
                         return;
                     }
                     Worker& w = begun ? ahead : next;
-                    if (!begun && !send(w, h.text, whole)) leave();
+                    if (!begun && !send(w, h.text, known ? saved_whole : hash128(bytes))) leave();
                     end = finish(w, c, {begun ? saved_same : same_choice(h.text), q.mask, begun});
                     if (end == 0 || !begun || end != not_now) {
                         if (end == 0) answer.done = begun ? 2 : 1;
@@ -1092,32 +1157,32 @@ void leave_helper();
 // Have a waiting helper compile the file: the status of the compile, or -1 if there is none that can.
 int compiled() {
     String text, source;
-    leave_one = read_regular_file(input, text) && source_in(text, source) && header_part(source);
-    if (!leave_one) return -1;
+    if (!read_regular_file(input, text)) return -1;
     struct stat in, out;
     if (stat(input, &in) == 0 && stat(output.c_str(), &out) == 0) edited = later(in.st_mtim, out.st_mtim);
     at_failed_end = leave_helper;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (s < 0) return -1;
     auto old_pipe = signal(SIGPIPE, SIG_IGN);
     sockaddr_un a = address(socket_path);
     Answer answer;
     String words;
-    if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0) {
+    if (s >= 0 && connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0) {
         mode_t mask = umask(0);
         umask(mask);
-        Request q{text.size(), 0, 0, u32(mask), request_version};
-        name_directory(q), q.file = hash128(StringView(input));
-        if (!write_all(s, &q, sizeof q) || !write_all(s, text.data(), text.size()) || !read_all(s, &answer, sizeof answer))
+        Request q{text.size(), 0, 0, u32(mask), request_version, hash128(text), hash128(StringView(input))};
+        name_directory(q);
+        if (!write_all(s, &q, sizeof q) || !read_all(s, &answer, sizeof answer)
+            || (answer.done == send_text && (!write_all(s, text.data(), text.size()) || !read_all(s, &answer, sizeof answer))))
             answer.done = 0;
         if (answer.done) {
             words.resize(answer.said);
             if (!read_all(s, words.data(), words.size())) answer.done = 0;
         }
     }
-    close(s);
+    if (s >= 0) close(s);
     signal(SIGPIPE, old_pipe);
-    leave_one = !answer.done;
+    // This looks through the whole file, so only when it matters.
+    leave_one = !answer.done && source_in(text, source) && header_part(source);
     static constexpr const char* outcome[] = {"none", "used", "used, compiled when it was saved", "not used, there are messages"};
     if (trace) std::fprintf(stderr, "ftlc: kept headers: %s\n", outcome[min(answer.done, 3u)]);
     if (!answer.done || answer.done > 2) return -1;

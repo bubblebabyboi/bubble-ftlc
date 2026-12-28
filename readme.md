@@ -24,7 +24,7 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
 
 The compiled programs do the same as FTLC's and have the same optimizations. Most are the same byte for byte. Programs with
 tables of function pointers, such as SQLite and Lua, are not: [those calls](docs/speed.md#calls-through-tables-of-pointers)
-take a shorter way. After a compile from the header cache, functions and data can be in another order;
+take a shorter way. In other large programs a few functions can differ. After a compile from the header cache, functions and data can be in another order;
 `--keep-headers=off` turns it off. [What makes it faster](docs/speed.md) has the details of each one, and
 [what we tried that did not help](docs/speed.md#what-did-not-help). A helper takes 10 to 150 MB of memory and ends after 10
 minutes without work. [The header cache](docs/command-line.md#the-header-cache) says when there is one.

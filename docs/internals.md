@@ -39,6 +39,12 @@ function, `Executable::memo` in `src/backend/memo.cpp` hashes everything its cod
 the options, and facts about the functions it calls and the data it uses. If the hash is among the stored ones, that
 code is what the compiler would have generated, and it is used. If not, the function is compiled as usual.
 
+With `--cache` and in the helper of the [header cache](#the-header-cache) this holds for every function of the last
+compile. Stored code names a string, a global or a function by its number among those that the intermediate form
+names. The optimizer can bring in more: a string out of a constant table, when a loop over the table is unrolled, or a
+call to `memset`. `name_all()` gives those the numbers after that, in an order that depends on nothing but what is in
+the hash. Constants that the optimizer makes are stored with the code.
+
 `FTLC_RTMEMO_VERIFY=1` generates the code anyway and stops if it differs from the stored code. Use it after changing
 the optimizer or the code generator.
 
@@ -77,7 +83,9 @@ helper makes the next copy. `src/front/header_pause.h` describes the part inside
 
 On a Mac the helper also watches the file (`Watch`, with `kqueue`). When it is saved, the waiting process gets the new
 text at once and compiles it, but stops in `before_output()`, before it writes anything. If a command then asks for
-exactly this text, it gets the go-ahead. If the file is saved again or the command brings another text, that process is
+exactly this text, it gets the go-ahead. The command sends a hash of the file for that, and the text only when the
+helper asks for it. A large file is written in pieces, so the helper first makes sure that the file stays as it is
+(`settled` in `wait()`). If the file is saved again or the command brings another text, that process is
 stopped, and the next copy starts over. If a header changed, the helper starts another one that reads the new header,
 and ends.
 
