@@ -42,18 +42,20 @@ the helper keeps one processor core waiting for events (`wfe`) instead of asleep
 
 Time of a compile after a small edit on an otherwise idle M4 (median of 7), header cache in both columns:
 
-| Program | Options | When | Before | Kept awake |
+| Program | Options | When | Not kept awake | Kept awake |
 |---|---|---|--:|--:|
-| nlohmann/json | `-O0` | 0.3 s after the save | 12.8 ms | **3.0 ms** |
-| nlohmann/json | `-O0` | right after the save | 41.5 ms | **13.2 ms** |
-| Lua | `-O0` | 0.3 s after the save | 14.9 ms | **3.4 ms** |
-| Lua | `-O0` | right after the save | 26.7 ms | **9.2 ms** |
-| SQLite | `-O3` | 0.3 s after the save | 22.8 ms | **9.8 ms** |
-| SQLite | `-O3` | right after the save | 179 ms | **94.7 ms** |
+| nlohmann/json | `-O0` | 0.3 s after the save | 10.7 ms | **2.4 ms** |
+| nlohmann/json | `-O0` | right after the save | 27.3 ms | **13.9 ms** |
+| Lua | `-O0` | 0.3 s after the save | 13.8 ms | **3.1 ms** |
+| Lua | `-O0` | right after the save | 20.1 ms | **11.7 ms** |
+| SQLite | `-O3` | 0.3 s after the save | 14.6 ms | **9.6 ms** |
+| SQLite | `-O3` | right after the save | 121 ms | 121 ms |
 
-These are from a build without a profile, which is a little slower than the one you install. The core that waits takes about 0.4 W. On a
-Mac that is busy with other programs nothing is gained, because its processor is fast already, and the helper does not keep it awake. Waking up now
-and then is not enough: a core that was awake 40% of the time made no difference.
+SQLite right after a save varied too much to show a gain: from 104 to 166 ms, and from 90 to 122 ms when kept awake.
+
+The core that waits takes about 0.4 W. On a Mac that is busy with other programs nothing is gained, because its processor is
+fast already, and the helper does not keep it awake. Waking up now and then is not enough: a core that was awake 40% of the
+time made no difference.
 
 ### Programs started from memory
 

@@ -17,7 +17,7 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from
   using the header cache.
 - The compile already starts when the file is saved.
-- An idle Mac stays awake for 20 seconds after a save or a compile, so that the next one starts at full speed: 3 ms, not 12, for
+- An idle Mac stays awake for 20 seconds after a save or a compile, so that the next one starts at full speed: 2.4 ms, not 10.7, for
   nlohmann/json. `FTLC_STAY_AWAKE=0` turns it off.
 - `ftlc run` starts programs from memory on a Mac, when ftlc was built with Clang, without the wait of 100 ms or more
   for a new executable file. macOS then does not examine that file for malware; `FTLC_RUN_MEMORY=0` turns this off.
