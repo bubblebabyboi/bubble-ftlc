@@ -27,7 +27,7 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     Vec<i32> slot_of(n, -1);
     struct Slot {
         Ty mem = Ty::None, val = Ty::None;
-        u8 ok = 1, punned = 0, wide8 = 0;
+        u8 ok = 1, punned = 0, wide8 = 0, exposed = 0;
         i8 load_signed = -1;
         i32 promo = -1;
     };
@@ -50,9 +50,9 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
             bool fine = false;
             if ((i->op == Op::Load || i->op == Op::Store) && k == 0) {
                 accessed[i->block] = 1;
-                if (i->op == Op::Store && last_store[s] != i->block->id) {
-                    last_store[s] = i->block->id;
-                    stores.push_back({s, i->block});
+                if (last_store[s] != i->block->id) {
+                    if (i->op == Op::Store) last_store[s] = i->block->id, stores.push_back({s, i->block});
+                    else sl[s].exposed = 1;
                 }
                 lifetime_seen |= i->lifetime;
                 if (i->mem == Ty::I8 || i->mem == Ty::I16) narrow.push_back(i);
@@ -135,7 +135,8 @@ static bool promote_allocas_impl(Function& f, bool& lifetime_seen, const Vec<Ins
     Vec<i32> in_work(nb, -1);
     for (usize k = 0; k < allocas.size(); ++k) {
         i32 p = sl[k].promo;
-        if (p < 0) continue;
+        // Without a read of what comes from another block all its phis would be dead. A narrower store reads the rest.
+        if (p < 0 || !(sl[k].exposed || (sl[k].punned & 2))) continue;
         work.assign(def_blocks.begin() + def_at[p], def_blocks.begin() + def_at[p + 1]);
         for (Block* b : work) in_work[b->id] = p;
         while (!work.empty()) {
