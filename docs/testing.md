@@ -105,7 +105,10 @@ the output on the programs in [Benchmarks](benchmarks.md).
 Changes reach `master` through a pull request. The [`tests`](../.github/workflows/tests.yml) workflow builds the
 compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two, and `edits`,
 `links`, `sources`, `reuse`, `runs` and `awake` on the new one.
-Merge when it passes. It runs once more on `master` after the merge.
+Merge when it passes. It runs once more on `master` after the merge, and the run of the pull request ends.
+
+GitHub does not always have a Mac free. A run that got none is red although no test failed.
+[`tests-again`](../.github/workflows/tests-again.yml) starts such a run again by itself, up to ten attempts in all.
 
 A change that is meant to alter the output, such as an update from upstream, needs the label `changes-output`. The
 programs then still have to compile and work, but the bytes may differ.

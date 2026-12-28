@@ -3,6 +3,8 @@ name: tests
 on:
   pull_request:
     branches: [master]
+    # When it is merged or closed, a run without any job takes the place of the one that may still wait for a Mac.
+    types: [opened, synchronize, reopened, closed]
   push:
     branches: [master]
   workflow_dispatch:
@@ -13,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   small:
-    if: github.repository != 'rysana-os/ftlc'
+    if: github.repository != 'rysana-os/ftlc' && github.event.action != 'closed'
     runs-on: macos-15
     timeout-minutes: 20
     env:
