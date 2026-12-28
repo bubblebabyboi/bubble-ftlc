@@ -1160,7 +1160,7 @@ struct IncludePlan : Ftl::ProgramFiles, DirectiveMarks {
     }
     usize next_define(const String& name, usize& i) const {
         if (odd_directive) {
-            usize at = text.find(name, i);
+            usize at = Ftl::find_text(text, name, i);
             i = at + 1;
             return at;
         }

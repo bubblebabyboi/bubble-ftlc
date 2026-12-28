@@ -1,7 +1,17 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
-static void tabulate_string_lengths(Module& m) {
+// strlen of a string out of a table of constants, which the table of their lengths answers.
+static bool strlen_of_load(const Inst* c) {
+    return c->op == Op::Call && c->ops.size() == 1 && c->callee && c->callee->is_runtime && !c->callee->user_body
+        && c->ops[0]->op == Op::Load && c->ops[0]->mem == Ty::I64 && c->callee->name == "strlen";
+}
+static bool has_string_tables(const Module& m) {
+    return any_of(m.funcs, [](const Function* f) { return f->is_runtime && f->name == "strlen"; })
+        && any_of(m.globals, [](const Global& g) { return g.relocs.size() >= 2 && g.relocs.size() * 8 == g.size && g.relocs[0].string_index >= 0; });
+}
+// calls: which functions have such a call.
+static void tabulate_string_lengths(Module& m, const Vec<u8>& calls) {
     usize n = m.globals.size();
     Vec<i32> lengths(n, -1);
     auto table = [&](usize g) {
@@ -23,25 +33,13 @@ static void tabulate_string_lengths(Module& m) {
         m.written_globals.push_back(0), m.address_taken_globals.push_back(0);
         return i32(m.globals.size() - 1);
     };
-    if (none_of(m.funcs, [](const Function* f) { return f->is_runtime && f->name == "strlen"; })
-        || none_of(m.globals, [](const Global& g) { return g.relocs.size() >= 2 && g.relocs.size() * 8 == g.size && g.relocs[0].string_index >= 0; }))
-        return;
-    // Most functions have no such call: found on all threads.
-    Vec<u8> calls(m.funcs.size(), 0);
-    auto fits = [](const Inst* c) {
-        return c->op == Op::Call && c->ops.size() == 1 && c->callee && c->callee->is_runtime && !c->callee->user_body
-            && c->ops[0]->op == Op::Load && c->ops[0]->mem == Ty::I64 && c->callee->name == "strlen";
-    };
-    for_each_function(m, m.funcs, [&](const Function& f, usize k) {
-        calls[k] = !f.is_runtime && any_of(f.blocks, [&](const Block* b) { return any_of(b->insts, fits); });
-    });
-    for (usize fk = 0; fk < m.funcs.size(); ++fk) {
+    for (usize fk = 0; fk < calls.size(); ++fk) {
         if (!calls[fk]) continue;
         Function* f = m.funcs[fk];
         for (Block* b : f->blocks)
             for (usize k = 0; k < b->insts.size(); ++k) {
                 Inst* c = b->insts[k];
-                if (!fits(c)) continue;
+                if (!strlen_of_load(c)) continue;
                 Inst* p = c->ops[0]->ops[0];
                 Inst* off = nullptr;
                 if (p->op == Op::Add) {

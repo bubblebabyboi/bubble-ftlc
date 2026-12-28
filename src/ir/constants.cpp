@@ -505,7 +505,10 @@ void fold_unwritten_globals(Module& m) {
     }
     m.address_taken_globals = std::move(taken);
     m.written_globals = std::move(written);
-    for_each_function(m, m.funcs, [&](Function& f) {
+#if defined(FTL_ARCH_A64)
+    Vec<u8> string_calls(has_string_tables(m) ? m.funcs.size() : 0, 0);
+#endif
+    for_each_function(m, m.funcs, [&](Function& f, [[maybe_unused]] usize fk) {
         Block* b = nullptr;
         usize ki = 0;
         for (auto [lb, i] : f.global_uses.loads) {
@@ -514,9 +517,13 @@ void fold_unwritten_globals(Module& m) {
             fold_unwritten_load(m, f, b, ki, i);
         }
         f.global_uses = {};
+#if defined(FTL_ARCH_A64)
+        if (!string_calls.empty() && !f.is_runtime)
+            string_calls[fk] = any_of(f.blocks, [](const Block* x) { return any_of(x->insts, strlen_of_load); });
+#endif
     });
 #if defined(FTL_ARCH_A64)
-    tabulate_string_lengths(m);
+    tabulate_string_lengths(m, string_calls);
 #endif
     resolve_local_constants(m);
 }
