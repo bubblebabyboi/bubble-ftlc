@@ -4645,10 +4645,11 @@ bool Parser::nttp_type_names_earlier_param(const TemplateDef* td, usize i) const
 
 Type* Parser::nttp_param_type(TemplateDef* td, const Vec<TArg>& given, usize i, bool declared) {
     SavedState st = save();
+    TemplateRights rights(*this, td->is_class ? 0 : td->name);
     split_pos_ = SIZE_MAX;
     push_floor_scope();
     cur_ns_ = td->ns;
-    if (td->owner && td->owner->is_struct()) enter_class_scope_cached(td->owner, td);
+    if (td->owner && td->owner->is_struct()) enter_class_scope_cached(td->owner, td), cur_class_ = td->owner;
     else cur_class_ = body_class_ = nullptr;
     for (usize j = 0; j < i && j < given.size(); ++j) bind_template_param(td->params[j].sym, given[j]);
     pos_ = td->params[i].type_pos;
@@ -4828,6 +4829,7 @@ Vec<TArg> Parser::template_args(TemplateDef* td, Vec<TArg> given, usize upto) {
             fatal(peek().loc(), "too few template arguments for '{}'", n);
         }
         SavedState st = save();
+        TemplateRights rights(*this);
         split_pos_ = SIZE_MAX;
         push_scope();
         if (!td->lambda_sig) floor_ = depth();
@@ -5117,7 +5119,7 @@ Type* Parser::instantiate_class_new(TemplateDef* td, Vec<TArg>& args, String& ke
     if (!grows)
         for (const TArg& a : args) owner = min(owner, defining_index(a.ty));
     if (!grows && td->runtime && td->is_class) owner = min(owner, defining_base(td));
-    if (!grows && owner == defining_.size() && !td->runtime)
+    if (!grows && owner == defining_.size() && (!td->runtime || td->class_fwd))
         for (const TArg& a : args)
             if (a.ty && a.ty->is_class() && a.ty->sd && !a.ty->sd->complete && !a.ty->sd->lazy) grows = true;
     bool on_demand = !grows && ((decl_types_lazy_ && !td->runtime) || lib_instance_waits(td, args));
@@ -5905,6 +5907,8 @@ bool Parser::lazy_members_marked(TemplateDef* td) {
 void Parser::instance_body(TemplateDef* td, TemplateDef* ps, Type* st) {
     StructDef* sd = st->sd;
     SavedState s = enter_template(td->ns);
+    Without friends(friend_class_);
+    Without default_arg(default_arg_fn_);
     cur_class_ = nullptr;
     this_var_ = nullptr;
     bool inner = td->owner && td->is_class;
@@ -6073,6 +6077,8 @@ void Parser::define_nested_class(Type* inst, TemplateDef* def) {
     if (inst->sd->bindings.size() != def->params.size()) return;
     if (!en) nt->sd->lazy = false;
     SavedState s = enter_template(def->ns);
+    Without friends(friend_class_);
+    Without default_arg(default_arg_fn_);
     cur_class_ = nullptr;
     this_var_ = nullptr;
     enter_class_scope(owner);
@@ -6190,8 +6196,10 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     } pattern_undo{in_pattern_, exchange(in_pattern_, false)};
     u32 inst_depth = (fn_ ? fn_->inst_depth : 0) + 1;
     if (inst_depth > max_inst_depth) inst_depth_exceeded("function", interner().name(td->name));
+    Without friends(friend_class_);
     if (signature_may_fail(td, &args)) {
         SavedState s = enter_template(td->ns);
+        decl_rights_ = {nullptr, td->name, true};
         cur_class_ = nullptr;
         if (!friend_tmpls_.contains(td)) body_class_ = nullptr;
         Vec<Pair<u32, TArg>> b;
@@ -6244,6 +6252,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         }
     }
     SavedState s = enter_template(td->ns);
+    decl_rights_ = {nullptr, td->name, true};
     Vec<Pair<u32, TArg>> b;
     if (td->owner && !td->def && (td->fwd_decl || own_member_defs_of(td))) attach_member_template_def(td);
     const TemplateDef* names = td->owner && td->def ? td->def : td;
@@ -6893,7 +6902,6 @@ bool Parser::deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, Dedu
         if (!default_targ_memoized(td, given, i, got)) return false;
         const TParamDef& p = td->params[i];
         if (!p.is_type && !p.is_template && !p.is_pack && p.type_pos && signature_may_fail(td)) {
-            // Here the caller's class may use its private members. The signature has to be tried without that.
             u32 access_before = access_asked_;
             if (!nttp_type_ok(td, given, i)) return false;
             if (i < 32 && access_asked_ == access_before) formed |= 1u << i;
@@ -7300,6 +7308,7 @@ bool Parser::eval_concept(ConceptDef* cd, Vec<TArg> args) {
     Type* tag = nullptr;
     if (lib_redirects_) [[unlikely]] post = concept_redirect(td, cd, args, tag);
     u8& slot = c->second;
+    TemplateRights rights(*this);
     bool r = softly([&] {
         push_floor_scope();
         Type* sv_cls = cur_class_;
@@ -8018,6 +8027,14 @@ bool Parser::incomplete_class_in(const Type* t, int depth) {
     return false;
 }
 
+// The same, but only for a class that will be finished. One that is just declared may stay so in the whole program.
+bool Parser::being_defined_in(const Type* t, int depth) const {
+    while (t && (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref || t->kind == TypeKind::Array)) t = t->base;
+    if (!t || !t->is_struct() || !t->sd) return false;
+    if (!t->sd->complete && being_defined(t->sd)) return true;
+    return depth > 0 && t->sd->tmpl && any_of(t->sd->bindings, [&](const auto& b) { return being_defined_in(b.second.ty, depth - 1); });
+}
+
 bool Parser::sat_memo_key(const Vec<TArg>& args, String& key) {
     for (const TArg& a : args)
         if (a.ty && (is_dependent(a.ty) || incomplete_class_in(a.ty, 2))) return false;
@@ -8118,6 +8135,7 @@ bool Parser::constraint_value(usize at, usize end) {
 }
 
 bool Parser::check_constraints_uncached(TemplateDef* td, const Vec<TArg>& args, DeduceWhy* why) {
+    TemplateRights rights(*this, td->is_class ? 0 : td->name);
     auto in_template_scope = [&](auto&& body) {
         push_floor_scope();
         Type* sv_cls = cur_class_;
@@ -8791,7 +8809,7 @@ Type* Parser::enclosing_instance(Type* c, Vec<u32>* path) {
         u32 n = 0;
         if (o->is_struct() && o->sd)
             for (auto& [sym, t] : o->sd->nested)
-                if (t == c) n = sym;
+                if (t == c && (!n || sym == c->sd->name)) n = sym;  // not an alias of it
         if (!n) return nullptr;
         path->insert(path->begin(), n);
         c = o;
@@ -9367,6 +9385,7 @@ void Parser::parse_lazy_body(Func* f) {
     rename_pos_ = SIZE_MAX;
     no_gt_ = false;
     decl_types_lazy_ = in_type_arg_ = false;
+    decl_rights_ = {};
     Vec<LambdaCtx*> sv_lambdas = std::move(lambdas_);
     lambdas_.clear();
     push_floor_scope();
@@ -9739,8 +9758,8 @@ bool Parser::nothrow_special(Type* t, int which, bool base) {
     for (const BaseSpec& b : sd->bases)
         if (!nothrow_special(b.ty, which, true)) return false;
     const Field* checked = nullptr;
-    for (const Field& f : sd->fields) {
-        if (which == 0 && (f.init_throws || (f.init && !no_throw(f.init)))) return false;
+    for (Field& f : sd->fields) {
+        if (which == 0 && init_may_throw(f, t)) return false;
         if (which == 0 && f.init_pos && sd->user_class) continue;
         if (f.variant || !f.ty || f.ty->kind == TypeKind::Ref) continue;
         if (checked && f.ty == checked->ty && f.is_const == checked->is_const) continue;
@@ -9811,7 +9830,10 @@ bool Parser::trait_probe(char kind, const Vec<Type*>& ts, const Function<Expr*()
     if (probing_.size() > 64) return ++access_asked_, false;
     probing_.push_back(std::move(key));
     ProbeContext outer = exchange(probe_ctx_, {});
-    if (exchange(trait_in_context_, false)) probe_ctx_ = {true, fn_ == global_init_ ? nullptr : fn_, cur_class_, body_class_, friend_class_};
+    if (exchange(trait_in_context_, false)) {
+        if (in_template_decl()) probe_ctx_ = {true, nullptr, cur_class_, nullptr, nullptr};
+        else probe_ctx_ = {true, fn_ == global_init_ ? nullptr : fn_, cur_class_, body_class_, friend_class_};
+    }
     Func* sv_ctor = last_ctor_;
     Vec<LiveObj> live = std::move(live_);
     live_.clear();
@@ -10751,6 +10773,7 @@ bool Parser::match_partial(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& ar
     if (ok && ps->constraints() && !check_constraints(ps, out)) ok = false;
     if (ok && verify) {
         SavedState s3 = save();
+        TemplateRights rights(*this, td->name);
         split_pos_ = SIZE_MAX;
         push_floor_scope();
         cur_ns_ = ps->ns;

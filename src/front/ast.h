@@ -121,6 +121,7 @@ struct Field {
     bool zero_size = false;
     bool no_unique = false;
     bool init_throws = false;
+    bool init_waits = false;  // for a class that was not finished: init_throws is not known yet
     Type* ty = nullptr;
     Expr* init = nullptr;
     struct StructDef* anon_of = nullptr;
@@ -464,6 +465,7 @@ struct Var {
     const struct Field* bf = nullptr;
     Type* sb_decl_ty = nullptr;
     Var* dtor_flag = nullptr;
+    const struct LateStatic* late = nullptr;  // a static member whose initializer has not been read yet
     Vec<u8> data;
     struct Reloc {
         u32 offset;

@@ -1577,6 +1577,7 @@ Type* Parser::struct_spec() {
     if (is(Tok::LBrace) || (cxx() && is(Tok::Colon) && peek(1).kind != Tok::Colon)) {
         if (cxx() && !anon && st->sd->outer && st->sd->outer->is_struct() && st->sd->outer->sd->nested_named(name) != st)
             st->sd->outer->sd->add_nested(name, st);
+        if (nest && !anon && !st->sd->complete && member_class_waits(st, name)) return st;
         if (tu_main_lines_ && (!anon || td_anon) && depth() == 0 && !st->sd->complete && in_tu_main(loc))
             tu_tag_pos_[st] = pos_;
         if (is(Tok::LBrace)) {
@@ -1617,6 +1618,37 @@ Type* Parser::struct_spec() {
         }
     }
     return st;
+}
+
+// A member class of a class template's instance that is made for an unfinished class, such as the one derived from it. It may
+// ask about that class, so its body is read when something needs it.
+bool Parser::member_class_waits(Type* st, u32 name) {
+    Type* in = st->sd->outer;
+    if (!implicit_instance(in->sd) || !defining_argument(in->sd) || in_pattern_ || fn_ || final_pending_ || in_runtime()
+        || at_load())
+        return false;
+    usize body = pos_;
+    while (toks_[body].kind != Tok::LBrace && toks_[body].kind != Tok::Eof) ++body;
+    const usize end = toks_[body].kind == Tok::LBrace ? closer(body) : 0;
+    const Tok before = toks_[pos_ - 3].kind;
+    if (!end || toks_[end + 1].kind != Tok::Semi || toks_[pos_ - 2].suffix
+        || (before != Tok::Semi && before != Tok::LBrace && before != Tok::RBrace && before != Tok::Colon))
+        return false;
+    TemplateDef*& def = member_class_defs_[pos_];
+    if (!def) {
+        def = arena().make<TemplateDef>();
+        def->name = name;
+        def->ns = cur_ns_;
+        def->is_class = true;
+        def->body_pos = pos_;
+        def->params = (in->sd->partial ? in->sd->partial : in->sd->tmpl)->params;
+        for (usize i = 0; i < def->params.size() && i < in->sd->bindings.size(); ++i)
+            def->params[i].sym = in->sd->bindings[i].first;
+    }
+    st->sd->lazy = true;
+    nested_pending_[st] = {in, def};
+    skip_to(end);
+    return true;
 }
 
 Type* Parser::out_of_class_nested() {
@@ -3384,6 +3416,22 @@ bool Parser::nx_names_later_member(const LateNx& l, StructDef* sd, const Unorder
     return false;
 }
 
+// Whether this noexcept(...) names a class that is being defined, or a template argument that is one. What it asks about that
+// class has another answer later.
+bool Parser::names_unfinished(usize at) const {
+    auto named = [&](u32 s) {
+        return any_of(defining_, [&](const StructDef* d) {
+            return !d->is_closure
+                && (d->name == s || (d->tmpl && d->tmpl->name == s) || any_of(d->bindings, [&](const auto& b) {
+                        return b.first == s && being_defined_in(b.second.ty);
+                    }));
+        });
+    };
+    for (usize k = at + 1, e = closer(at); k < e; ++k)
+        if (toks_[k].kind == Tok::Ident && named(toks_[k].sym)) return true;
+    return false;
+}
+
 u8 Parser::nx_names_member(usize at) {
     if (defining_.empty()) return 0;
     StructDef* sd = defining_.back();
@@ -4212,10 +4260,13 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                             nx_defer_at_ = at;
                         else
                             defer_nx = false;
-                        if (!defer_nx) evaluated = nx_operand_at(params, packs, ne);
+                        const bool waits = !defer_nx && class_body_depth_ > 0 && !in_runtime() && names_unfinished(at);
+                        if (!defer_nx && !waits) evaluated = nx_operand_at(params, packs, ne);
                         if (!defer_nx && class_body_depth_ > 0 && !in_runtime())
-                            if (u8 why = evaluated ? nx_names_member(at) : 1)
+                            if (u8 why = evaluated ? nx_names_member(at) : 1) {
                                 nx_late_at_ = at, nx_late_always_ = !evaluated, nx_late_methods_ = why == 1;
+                                nx_late_outer_ = waits;
+                            }
                         last_noexcept_spec_ = true;
                     }
                     if (cxx() && peek(1).kind == Tok::Ident && peek(2).kind == Tok::RParen)
@@ -4550,7 +4601,14 @@ void Parser::using_declaration() {
         if (u32 mapped = ranges_name(k, &len);
             mapped && (peek(k + len + 1).kind == Tok::Semi || peek(k + len + 1).kind == Tok::Comma)) {
             bool list = peek(k + len + 1).kind == Tok::Comma;
-            range_names_.push_back({depth(), peek(k + len).sym, mapped, cur_ns_});
+            const u32 sym = peek(k + len).sym;
+            u32 called = mapped;
+            const String name(interner().name(sym));
+            if (i64 f = interner().find("__ranges_" + name); f >= 0 && mapped == interner().find("__ranges_obj_" + name)) {
+                if (!lookup(u32(f)) && decl_open_ && pending(u32(f))) declare_pending(u32(f));
+                if (lookup(u32(f))) called = u32(f);
+            }
+            range_names_.push_back({depth(), sym, mapped, cur_ns_, called});
             pos_ += k + len + 2;
             note_lookup_change();
             if (list) using_declaration();
@@ -4634,6 +4692,13 @@ void Parser::using_declaration() {
         add_concept(sym, alias);
         return;
     }
+    if (!e)
+        for (RangeName r : range_names_)
+            if (r.sym == sym && r.ns == u32(q) && !r.depth) {
+                r.depth = depth(), r.ns = cur_ns_;
+                range_names_.push_back(r);
+                return;
+            }
     if (!e)
         fatal(sym_loc, "'{}{}' has not been declared", ns_prefix(u32(q)),
               interner().name(sym));
@@ -4916,6 +4981,7 @@ void Parser::parse_library_at(const Vec<Pair<usize, u32>>& at, bool to_next, boo
     SpecAside sv_spec;
     if (spec_pending_) [[unlikely]] spec_aside(sv_spec);
     fn_ = nullptr;
+    decl_rights_ = {};
     cur_class_ = body_class_ = friend_class_ = nullptr;
     this_var_ = ret_slot_ = nullptr;
     class_body_depth_ = 0;
@@ -5683,7 +5749,10 @@ void Parser::top_level() {
                 explicit_inst_ = sv;
                 complete_lazy(t);
                 if (t->is_struct() && t->sd && t->sd->tmpl)
-                    for (auto& [sym, g] : t->sd->statics) g->referenced = true;
+                    for (auto& [sym, g] : t->sd->statics) {
+                        g->referenced = true;
+                        if (g->late) read_late_static(g);
+                    }
                 auto make = [&](auto& self, Type* c) -> void {
                     complete_lazy(c);
                     for (Func* m : c->sd->methods) {
@@ -6865,15 +6934,20 @@ void Parser::leave_bodies(usize n) {
     outer_bodies_.resize(n);
 }
 
-Func* Parser::global_init_func() {
-    if (!global_init_) {
-        global_init_ = arena().make<Func>();
-        global_init_->name = interner().intern("__ftl_global_init");
-        global_init_->ty = func(void_type, {}, false);
-        global_init_->body = mk_stmt(StmtKind::Block, {});
-        global_init_->is_noexcept = global_init_->strict_noexcept = cxx();
-        prog_.funcs.push_back(global_init_);
+Func* Parser::start_up_func() {
+    if (!start_up_) {
+        start_up_ = arena().make<Func>();
+        start_up_->name = interner().intern("__ftl_global_init");
+        start_up_->ty = func(void_type, {}, false);
+        start_up_->body = mk_stmt(StmtKind::Block, {});
+        start_up_->is_noexcept = start_up_->strict_noexcept = cxx();
+        prog_.funcs.push_back(start_up_);
     }
+    return start_up_;
+}
+
+Func* Parser::global_init_func() {
+    if (!global_init_) global_init_ = start_up_func();
     return global_init_;
 }
 
@@ -6891,7 +6965,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         ~TlsRedirect() {
             if (!on) return;
             if (p->global_init_->body->list().size() > before) g->tls_dyn = true;
-            p->global_init_ = saved;
+            p->global_init_ = saved ? saved : p->start_up_;
         }
     } redirect{this, g, g->tls && cxx() && !in_runtime(), global_init_, 0};
     if (redirect.on) global_init_ = tls_lazy_func(dloc), redirect.before = global_init_->body->list().size();
@@ -6909,7 +6983,8 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         load_variable(g->name, g->ty, false, g->is_const, dloc, g);
         return;
     }
-    if (cxx() && g->has_init && is(Tok::Semi)) return;
+    if (cxx() && (g->has_init || g->late) && is(Tok::Semi)) return;
+    g->late = nullptr;
     if (accept(Tok::Assign) || is(Tok::LBrace)) init = initializer();
     else if (is(Tok::LParen)) args = parse_args(), paren = true, drop_string_allocator(g->ty, args);
     if (paren && args.size() == 1 && g->ty->kind == TypeKind::Ref) init = args[0], paren = false;

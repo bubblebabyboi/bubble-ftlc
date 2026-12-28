@@ -4144,6 +4144,7 @@ Expr* Parser::primary_full() {
             return concept_id_expr(loc);
         }
     }
+    if (!range_names_.empty() && qns >= 0 && range_member_rename(u32(qns))) qns = qual_none;
     if (cxx() && peek().kind == Tok::Ident
         && (is_ident(S_views) || is_ident(S_ranges)
             || (!range_aliases_.empty() && range_aliases_.contains(peek().sym)))

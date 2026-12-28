@@ -44,6 +44,22 @@ inline StringView last_name(StringView n) {
 }
 constexpr int qual_none = -1, qual_std = -2;
 
+struct StaticInit {
+    u32 name;
+    bool is_constexpr, is_const, is_inline;
+    bool dyn;   // may be done when the program starts
+    bool lazy;  // of a class template's instance: only if something uses the member
+};
+// An inline static data member of a class template's instance. Its initializer is read when something needs the value: it
+// may ask about a class that is not finished before that, such as the one that is derived from this one.
+struct LateStatic {
+    Type* cls;
+    usize pos;
+    usize order;  // where in the start-up code it belongs
+    u32 ns;
+    StaticInit how;
+};
+
 template <class T>
 struct [[nodiscard]] Override {
     static_assert(sizeof(T) <= sizeof(u64) && std::is_trivially_copyable_v<T>);
@@ -570,6 +586,7 @@ class Parser {
     Vec<Pair<u32, const char*>> range_usings_;
     struct RangeName {
         u32 depth, sym, mapped, ns;
+        u32 called;  // instead of mapped where it is called: that can be an object that stands for the function
     };
     Vec<RangeName> range_names_;
     UnorderedMap<StringView, Func*> runtime_;
@@ -779,6 +796,8 @@ class Parser {
     void asks_from(u32 sym, u32 ns);
     void directive_ahead(u32 in, u32 target);
     void asks_ahead(const Func* f);
+    void asks_ahead(const LateStatic& l);
+    void asks_ahead_at(usize k, u32 from);
     // The rest of the file adds to a template of the headers, which may have been used without that while reading ahead.
     void adds_to(const TemplateDef* t) const {
         if (resumed && ahead_ && t->pos < rest_at_ && !in_runtime()) [[unlikely]] give_up();
@@ -1067,6 +1086,8 @@ class Parser {
     bool heads_another_spec(const TemplateDef* m, usize q, const TemplateDef* own, const TemplateDef* ct);
     bool primary_args_written(const TemplateDef* def) const;
     UnorderedMap<Type*, Pair<Type*, TemplateDef*>> nested_pending_;
+    UnorderedMap<usize, TemplateDef*> member_class_defs_;
+    bool member_class_waits(Type* st, u32 name);
     bool lazy_member_skip(StructDef* sd);
     struct LazySkip {
         u32 name = 0;
@@ -1282,9 +1303,43 @@ class Parser {
     QualSelf qual_self_{};
     UnorderedSet<const Expr*> qual_prvalue_;
     Func* default_arg_fn_ = nullptr;
+    // Whose private members a template may name in its own declaration: its arguments, constraints and signature. That
+    // depends on the template's class (cur_class_) and on who befriends it (name), not on the code that asks for it, which
+    // fn_, body_class_ and friend_class_ still belong to.
+    struct DeclRights {
+        Func* asker = nullptr;  // fn_ there
+        u32 name = 0;
+        bool on = false;
+    } decl_rights_;
+    // null as long as this lives. Most of the time it already is.
+    template <class T>
+    struct Without {
+        Optional<Override<T*>> set;
+        explicit Without(T*& p) {
+            if (p) [[unlikely]] set.emplace(p, nullptr);
+        }
+    };
+    struct TemplateRights {
+        DeclRights& slot;
+        DeclRights old;  // a failed attempt gets it back from its SavedState
+        Without<Type> friends;
+        explicit TemplateRights(Parser& p, u32 name = 0)
+            : slot(p.decl_rights_), old(exchange(slot, {p.fn_, name, true})), friends(p.friend_class_) {}
+        ~TemplateRights() { slot = old; }
+        TemplateRights(const TemplateRights&) = delete;
+    };
+    bool in_template_decl() const {
+        auto outside = [&](const Func* f) { return !f || f == global_init_ || f == trailing_fn_ || f == decl_rights_.asker; };
+        return decl_rights_.on && (outside(fn_) || (fn_ == requires_fn_ && outside(requires_ctx_)));
+    }
     Expr* this_object(SrcLoc loc);
     void keep_operand_matches(const Vec<Func*>& cands, usize from, const Vec<Expr*>& operands, Vec<Func*>& out);
     Expr* field_init(const Field& f, Type* cls = nullptr);
+    void check_field_init(Field& f, Type* cls, bool report);
+    bool init_may_throw(Field& f, Type* cls) {
+        if (exchange(f.init_waits, false)) [[unlikely]] check_field_init(f, cls, false);
+        return f.init_throws || (f.init && !no_throw(f.init));
+    }
     Expr* field_init_on(const Field& f, Type* cls, Expr* obj, Expr*& seq, SrcLoc loc);
     Func* synthesized_ctor(Type* cls, Type* fty, Vec<Var*>& params);
     Type* guide_type(TemplateDef* g, const Vec<TArg>& bound, bool params = false);
@@ -1713,10 +1768,22 @@ class Parser {
         const TemplateDef* def = nullptr;
     };
     Vec<DeferredStaticInit> deferred_static_inits_;
+    void static_member_value(Var* g, Type* ft, Expr* init, const StaticInit& how);
+    bool reads_var(Expr* e, const Var* g, bool deref);
+    void read_late_static(Var* g);
+    void late_static_value(Var* g, const LateStatic& l);
+    // What the start-up code does for late members, and before which of its statements that belongs.
+    UnorderedMap<const Stmt*, usize> late_order_;
+    usize late_before_ = SIZE_MAX;
+    Vec<usize> start_up_order() const;
+    Vec<Pair<Var*, Type*>> late_crtp_;
+    Func* start_up_ = nullptr;  // global_init_, also while that is the function for thread_local variables
+    Func* start_up_func();
     Vec<StructDef*> basing_;
     StructDef* defining_argument(const StructDef* sd) const;
     void flush_static_inits(StructDef* owner);
     bool run_static_inits();
+    void read_array_bound(const Var* g);
     bool use_crtp_members();
     Vec<StructDef*> defining_;
     Vec<StructDef*> instantiating_;
@@ -1845,6 +1912,8 @@ class Parser {
     bool check_constraints_uncached(TemplateDef* td, const Vec<TArg>& args, DeduceWhy* why);
     bool sat_memo_key(const Vec<TArg>& args, String& key);
     static bool incomplete_class_in(const Type* t, int depth);
+    bool being_defined(StructDef* sd) const;
+    bool being_defined_in(const Type* t, int depth = 2) const;
     bool deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, DeduceWhy* why, const CtadFixed* fixed = nullptr);
     bool never_deduces(Type* pat, const Vec<Expr*>& args, bool pack_param);
     bool class_arg_mismatch(TemplateDef* td, const Vec<Expr*>& args);
@@ -3578,8 +3647,12 @@ class Parser {
         u32 data_at[4];
         bool always;
         bool methods;
+        bool outer;  // when the enclosing classes are finished as well
     };
     Vec<LateNx> late_nx_;
+    bool nx_late_outer_ = false;
+    bool names_unfinished(usize at) const;
+    bool waits_for_class(const Type* cls) const;
     bool nx_defer_ok_ = false;
     // The function declarator with these parameters only shows whether its type can be formed, and that never depends on a
     // noexcept operand. The classes that it instantiates on the way have function declarators of their own.
@@ -3714,7 +3787,7 @@ class Parser {
     X(bool, in_type_arg, in_type_arg_) X(bool, ref_return_ctx, ref_return_ctx_) X(u32, decltype_depth, decltype_depth_) \
     X(Func*, no_odr_use_fn, no_odr_use_fn_) X(Func*, no_capture_fn, no_capture_fn_) X(usize, rename_pos, rename_pos_)  \
     X(Token, rename_tok, rename_tok_) X(const ContractScope*, contract, contract_) X(PostExit*, post_exit, post_exit_) \
-    X(usize, last_contracts, last_contracts_)
+    X(usize, last_contracts, last_contracts_) X(DeclRights, decl_rights, decl_rights_)
     struct SavedState {
 #define X(type, field, member) type field;
         FTL_SAVED_STATE(X)
@@ -3754,6 +3827,8 @@ class Parser {
     bool std_child_ns(u32 ns) const;
     u32 ranges_name(usize k, usize* len) const;
     [[gnu::noinline]] void range_using_rename();
+    [[gnu::noinline]] bool range_member_rename(u32 ns);
+    void rename_range(const RangeName& r);
     bool ranges_rename();
     Token gt_tok_{};
     Type* declared_array(Type* base, i64 n);
