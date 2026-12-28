@@ -17,6 +17,8 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from
   using the header cache.
 - The compile already starts when the file is saved.
+- An idle Mac stays awake for 20 seconds after a save or a compile, so that the next one starts at full speed: 2.4 ms, not 10.7, for
+  nlohmann/json. `FTLC_STAY_AWAKE=0` turns it off.
 - `ftlc run` starts programs from memory on a Mac, when ftlc was built with Clang, without the wait of 100 ms or more
   for a new executable file. macOS then does not examine that file for malware; `FTLC_RUN_MEMORY=0` turns this off.
 - A build for Apple silicon Macs with Clang and a profile: `src/tools/macos_clang.sh`.
@@ -30,6 +32,8 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
 - What each thread has of its own is found through a register on a Mac, not with a function call.
 - Functions in tables of pointers are called directly on arm64, without a small extra function for each.
 - Less repeated work for templates, and several threads find out which functions can throw.
+- The search for names that nothing declares goes over a C++ program once, on several threads. The functions that make calls through
+  pointers are built once for all files of a C program.
 - Fixed: a function with several pointers to constant objects could get its constants in another order from one compile to the
   next. The program did the same. FTLC has this too.
 - Inlining at `-O0` skips the functions that get nothing inlined, and does the others in one step.

@@ -23,9 +23,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__) && !defined(__FTLC__)
+#include <dispatch/dispatch.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <mach/mach_vm.h>
+#include <pthread.h>
 #include <sys/event.h>
+#include <sys/sysctl.h>
 #include <sys/mman.h>
 #endif
 
@@ -598,6 +602,99 @@ void warm_memory() {
 void warm_memory() {}
 #endif
 
+// An idle Mac slows its processor down within 0.2 s, and speeding up again takes longer than a small compile: a command then
+// needs 12 ms that is done in 3 ms on a Mac that is awake. So for a while after a save or a command the helper keeps one core
+// waiting for events, not asleep. That takes about 0.4 W. One helper does it for all, and on a busy Mac hardly any: there the
+// processor is fast anyway.
+struct StayAwake {
+#if defined(__APPLE__) && !defined(__FTLC__) && defined(__aarch64__)
+    static constexpr int seconds = 20, max_seconds = 600;
+    Atomic<u64> until{0};
+    dispatch_semaphore_t more = nullptr;
+    u64 length = 0;
+    int one = -1;
+
+    static u64 ticks(u64 ns) {
+        static const mach_timebase_info_data_t t = [] {
+            mach_timebase_info_data_t r;
+            mach_timebase_info(&r);
+            return r;
+        }();
+        return ns * t.denom / t.numer;
+    }
+    // How long the fast cores together have been busy. They have the highest numbers. (host_statistics() would be simpler, but it
+    // gives the same answer again for up to a second.)
+    static u64 work() {
+        static const usize fast = [] {
+            int n = 0;
+            usize size = sizeof n;
+            return sysctlbyname("hw.perflevel0.logicalcpu", &n, &size, nullptr, 0) == 0 && n > 0 ? usize(n) : usize{64};
+        }();
+        static const host_t host = mach_host_self();
+        natural_t n = 0;
+        processor_info_array_t info = nullptr;
+        mach_msg_type_number_t size = 0;
+        if (host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &n, &info, &size) != KERN_SUCCESS) return 0;
+        const auto* cpu = reinterpret_cast<const processor_cpu_load_info*>(info);
+        u64 sum = 0;
+        for (usize k = n > fast ? n - fast : 0; k < n; ++k)
+            for (int s : {CPU_STATE_USER, CPU_STATE_SYSTEM, CPU_STATE_NICE}) sum += cpu[k].cpu_ticks[s];
+        vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(info), size * sizeof(integer_t));
+        return ticks(sum * 10'000'000);
+    }
+    static void* run(void* self) {
+        StayAwake& a = *static_cast<StayAwake*>(self);
+        pthread_setname_np("stay awake");
+        const u64 look = ticks(100'000'000), least = ticks(50'000'000), most = ticks(1'600'000'000);
+        for (;;) {
+            dispatch_semaphore_wait(a.more, DISPATCH_TIME_FOREVER);
+            u64 now = mach_absolute_time();
+            auto left = [&] { return now < a.until.load(std::memory_order_relaxed); };
+            auto rest = [&](u64 n) { mach_wait_until(now + n), now = mach_absolute_time(); };
+            while (left() && flock(a.one, LOCK_EX | LOCK_NB) != 0) rest(look);
+            while (left()) {
+                const u64 begun = now, before = work();
+                for (; now - begun < look; now = mach_absolute_time()) __asm__ volatile("wfe");
+                // When other programs keep more than one of them busy, there is nothing to do.
+                bool busy = work() - before > 2 * (now - begun);
+                for (u64 n = least; busy && left(); n = min(2 * n, most)) {
+                    const u64 from = now, had = work();
+                    rest(n);
+                    busy = work() - had > now - from;
+                }
+            }
+            flock(a.one, LOCK_UN);
+        }
+    }
+    void begin() {
+        const char* v = std::getenv("FTLC_STAY_AWAKE");
+        length = ticks(u64(v && *v ? std::clamp(std::atoi(v), 0, max_seconds) : seconds) * 1'000'000'000);
+        if (!length) return;
+        pthread_t t;
+        pthread_attr_t at;
+        // The same for every cache directory: two that stay awake would take each other for work.
+        one = open((temp_root() + "/ftlc-awake").c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (one < 0 || !(more = dispatch_semaphore_create(0))) {
+            length = 0;
+            return;
+        }
+        pthread_attr_init(&at);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&t, &at, run, this) != 0) length = 0;
+        pthread_attr_destroy(&at);
+    }
+    void again() {
+        if (!length) return;
+        const u64 now = mach_absolute_time();
+        if (until.exchange(now + length, std::memory_order_relaxed) <= now) dispatch_semaphore_signal(more);
+    }
+#else
+    void begin() {}
+    void again() {}
+#endif
+};
+StayAwake awake;
+
 void stop(Worker& w) {
     if (!w.pid) return;
     kill(w.pid, SIGKILL);
@@ -772,6 +869,7 @@ void wait(HeaderPause&) {
         if (!next.pid && !make_worker(next, ahead)) return false;
         if (!send(next, text, hash128(bytes))) leave();
         ahead = next, next = {}, saved = std::move(text), ++unasked;
+        awake.again();
         saved_same = same_choice(saved), saved_done = false;
         // The next copy is made when this one is done: making it takes time that a command may be waiting for.
         return true;
@@ -784,6 +882,8 @@ void wait(HeaderPause&) {
     if (!make_worker(next, ahead)) return;
     Watch watch;
     watch.begin(rec);
+    awake.begin();
+    awake.again();
     // A helper that follows another one has a text that nobody has compiled yet.
     if (watch.queue >= 0 && !compile_saved(unasked > 0)) return;
     for (;;) {
@@ -821,6 +921,7 @@ void wait(HeaderPause&) {
             continue;
         }
         last = Clock::now(), unasked = 0, changed = false;
+        awake.again();
         // make_room() goes by the time of the last use.
         utimensat(AT_FDCWD, socket_path.c_str(), nullptr, 0);
         int c = accept(h.listener, nullptr, nullptr);

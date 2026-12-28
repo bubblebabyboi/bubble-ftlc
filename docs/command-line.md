@@ -109,6 +109,12 @@ The helper also starts to compile when you save the file, so part of the work is
 comes. It writes nothing until then. After 8 versions in a row that no command asked for, it stops doing this until the next
 command. It also reads your headers again when you change one. `FTLC_COMPILE_ON_SAVE=0` turns both off.
 
+**It keeps an idle Mac awake for a moment.** A Mac with nothing to do slows its processor down within 0.2 seconds, and even a
+tiny program then takes several times as long. For 20 seconds after a save or a compile, a helper keeps one processor core
+waiting instead of asleep, so the next compile starts at full speed. On an M4 this takes about 0.4 W. The Activity Monitor
+shows it as a busy `ftlc`, though it does next to nothing. When other programs keep the fast cores busy, it stops. `FTLC_STAY_AWAKE=5` makes
+it 5 seconds, `FTLC_STAY_AWAKE=0` turns it off.
+
 A helper ends after 10 minutes without a command, and there are at most 4. One takes 10 to 150 MB of memory,
 depending on the headers. A disk with the project cannot be ejected while a helper is there. A change to a header, to the
 options or to the compiler is noticed, and the file is then compiled in the ordinary way.

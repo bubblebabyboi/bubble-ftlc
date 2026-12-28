@@ -6,6 +6,7 @@
 //   ftlc run -O2 tests/small.cpp links NEW                 the same for a link of several .o files, one of them changed
 //   ftlc run -O2 tests/small.cpp sources NEW               the same for several source files in one command
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
+//   ftlc run -O2 tests/small.cpp awake NEW                 a helper that keeps the Mac awake stops when it should
 #include "tools.h"
 
 #include <atomic>
@@ -1077,6 +1078,43 @@ static int runs(const std::string& ftlc) {
 #endif
 }
 
+// How many seconds the processes with this word in their command have worked.
+static double worked(const std::string& word) {
+    double sum = 0;
+    char line[4096];
+    FILE* ps = popen("ps -axwwo time=,command=", "r");
+    while (ps && std::fgets(line, sizeof line, ps)) {
+        int minutes = 0;
+        double seconds = 0;
+        if (std::strstr(line, word.c_str()) && std::sscanf(line, "%d:%lf", &minutes, &seconds) == 2) sum += minutes * 60 + seconds;
+    }
+    if (ps) pclose(ps);
+    return sum;
+}
+
+static int awake(const std::string& ftlc) {
+    const fs::path dir = work / "awake";
+    fs::remove_all(dir), fs::create_directories(dir);
+    setenv("FTLC_CACHE_DIR", (dir / "cache").c_str(), 1);
+    int bad = 0;
+    for (int seconds : {2, 0}) {
+        setenv("FTLC_STAY_AWAKE", std::to_string(seconds).c_str(), 1);
+        const std::string name = "awake" + std::to_string(seconds) + "-" + std::to_string(getpid()), file = (dir / (name + ".cpp")).string();
+        fs::copy_file(programs / "json/app.cpp", file);
+        if (!run({ftlc, "-w", "--keep-headers", "-Itests/programs/json", file, "-o", (dir / name).string()}).ok()) return std::println("FAIL no program"), 1;
+        // The helper first reads the headers. Then it is awake, unless the Mac has work anyway.
+        auto wait = [](double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); };
+        double at[4];
+        for (int k = 0; k < 4; ++k) wait(k == 2 ? seconds + 1.0 : 1.0), at[k] = worked(name);
+        const bool good = at[0] > 0 && at[3] - at[2] < .05 && (seconds || at[2] - at[0] < .05);
+        bad += !good;
+        std::println("{}FTLC_STAY_AWAKE={}: {:.2f} s of work in the 2nd second, {:.2f} s in the last", good ? "" : "FAIL ", seconds, at[1] - at[0],
+                     at[3] - at[2]);
+    }
+    std::println("awake: {} wrong", bad);
+    return bad != 0;
+}
+
 static int speed(const std::string& ref, const std::string& now, int rounds) {
     struct Case {
         const Program* program;
@@ -1124,9 +1162,10 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
-    const bool alone = what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs";
+    const bool alone = what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs"
+        || what == "awake";
     if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW");
+        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW | small awake NEW");
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
@@ -1134,7 +1173,7 @@ int main(int argc, char** argv) {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
-        return what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
+        return what == "awake" ? awake(ftlc) : what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";
     for (const std::string& f : {ref, now})

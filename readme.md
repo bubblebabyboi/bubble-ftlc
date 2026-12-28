@@ -9,6 +9,9 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
   read. When you change the file, only your own code is compiled.
 - **It starts when you save.** The helper compiles a file as soon as it is saved, so the result is often ready before
   you ask for it.
+- **It keeps an idle Mac awake for a moment.** A Mac with nothing to do slows down so much that even a tiny program takes
+  several times as long. For 20 seconds after a save or a compile the helper prevents that, so the next compile of json is
+  done in 2.4 ms, not 10.7. It takes about 0.4 W, and `FTLC_STAY_AWAKE=0` turns it off.
 - **It works for programs of several files.** When one file changed, the build starts from all the others, already read.
   They can be sources or `.o` files. In C++, the files that come after the changed one in the command are read again.
 - **`ftlc run`, which compiles a program and starts it, starts it from memory.** So macOS does not hold up each new
