@@ -6,6 +6,9 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -293,7 +296,11 @@ void release_arena_chunk(void* m, usize size, bool reuse) {
     std::free(m);
 }
 
-void* new_arena_chunk() {
+void* new_arena_chunk(usize size) {
+    if (size != arena_chunk_size) {
+        if (void* m = std::malloc(size)) return m;
+        fatal("out of memory");
+    }
     if (void* m = take_released_chunk()) return m;
 #if defined(__APPLE__) && !defined(__FTLC__)
     if (prefetching && jobs() > 1) return new_touched_chunk();
@@ -582,7 +589,7 @@ static int cgroup_cpus() {
     }
 }
 
-void set_jobs(int n) { job_request = std::clamp(n, 1, 256); }
+void set_jobs(int n) { job_request = std::clamp(n, 1, 256), job_count = 0; }
 void use_one_job() { job_count = 1; }
 void use_all_jobs() { job_count = 0; }
 static int address_space_jobs() {
@@ -673,6 +680,16 @@ void parallel_for_erased(const Vec<u32>& order, u64 work, void (*fn)(void*, u32)
     }
     if (loop_stats_on) note_loop(work, t, start);
 }
+void parallel_team_erased(usize threads, u64 work, void (*fn)(void*), void* ctx) {
+    u64 start = loop_stats_on ? loop_clock() : 0;
+    if (threads <= 1) {
+        fn(ctx);
+    } else {
+        run_on_workers(threads - 1, [&] { catch_worker_fatal([&] { fn(ctx); }); });
+        report_worker_fatal();
+    }
+    if (loop_stats_on) note_loop(work, threads, start);
+}
 Vec<u32> by_cost(Vec<u64>& c, u64& total) {
     total = 0;
     auto bucket = [](u64 x) -> u32 {
@@ -688,14 +705,32 @@ Vec<u32> by_cost(Vec<u64>& c, u64& total) {
     return order;
 }
 
+#if defined(__linux__)
+SmallPages::SmallPages(bool on) : on_(on && prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) == 0) {
+    if (on_) prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+}
+SmallPages::~SmallPages() {
+    if (on_) prctl(PR_SET_THP_DISABLE, 0, 0, 0, 0);
+}
+void SmallPages::keep(void* p, usize bytes) const {
+    uptr at = (reinterpret_cast<uptr>(p) + 4095) & ~uptr{4095};
+    if (on_ && bytes > 8192) madvise(reinterpret_cast<void*>(at), (bytes - 4096) & ~usize{4095}, MADV_NOHUGEPAGE);
+}
+#else
+SmallPages::SmallPages(bool) : on_(false) {}
+SmallPages::~SmallPages() {}
+void SmallPages::keep(void*, usize) const {}
+#endif
+
 void prefault(void* p, usize bytes) {
-    constexpr usize block = usize{1} << 20;
-    if (bytes < 4 * block || jobs() <= 1) return;
+    constexpr usize block = usize{2} << 20;
+    if (bytes < 2 * block || jobs() <= 1) return;
     char* c = static_cast<char*>(p);
-    usize n = (bytes + block - 1) / block;
+    usize skew = reinterpret_cast<uptr>(p) & (block - 1), n = (skew + bytes + block - 1) / block;
     Vec<u32> order = iota_order(n);
     parallel_for(order, bytes / 64 * work_ns, [&](u32 k) {
-        for (usize o = usize{k} * block, e = min(bytes, o + block); o < e; o += 4096) c[o] = 0;
+        for (usize o = k ? usize{k} * block - skew : 0, e = min(bytes, (usize{k} + 1) * block - skew); o < e; o += 4096)
+            c[o] = 0;
     });
 }
 
@@ -765,6 +800,19 @@ int run_with_large_stack(usize bytes, int (*fn)(void*), void* arg) {
 }
 
 Interner global_interner;
+u32 Interner::add_trial(StringView s, u64 h) {
+    TrialNames& t = *this_thread().trial_names;
+    for (usize k = t.names.size(); k-- > 0;)
+        if (t.names[k].second == h && t.names[k].first == s) return t.base + u32(k);
+    if (t.names.size() == t.room) end_trial();
+    char* copy = static_cast<char*>(arena().alloc(s.size() + 1, 1));
+    std::memcpy(copy, s.data(), s.size());
+    copy[s.size()] = 0;
+    u32 id = t.base + u32(t.names.size());
+    t.names.push_back({StringView(copy, s.size()), h});
+    names_.data()[id - nbase_] = t.names.back().first;
+    return id;
+}
 
 void UndoLog::grow() {
     cap = cap ? cap * 2 : 64;

@@ -1,7 +1,7 @@
 # bubble-ftlc
 
 A C23 and C++23 compiler for Apple silicon Macs, made for editing and running code again and again. It is a fork of
-[FTLC](https://github.com/rysana-os/ftlc) 0.4.26 that compiles in less time, with the same optimizations.
+[FTLC](https://github.com/rysana-os/ftlc) 0.5.1 that compiles in less time, with the same optimizations.
 
 ## What is different from FTLC
 
@@ -67,7 +67,7 @@ curl -fsSL https://ftlc.sh | bash        # upstream FTLC, to build with
 git clone https://github.com/bubblebabyboi/bubble-ftlc
 cd bubble-ftlc
 src/tools/macos_clang.sh build/mac ~/.ftlc/bin/ftlc
-build/mac/fast/ftlc --version            # prints 0.4.26, the same as upstream's
+build/mac/fast/ftlc --version            # prints 0.5.1, the same as upstream's
 ```
 
 It takes several minutes. At the end it checks that the result writes the same bytes as an `ftlc` built without Clang.

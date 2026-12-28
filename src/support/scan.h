@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 #pragma once
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(FTL_LEX_SWAR)
 #include <emmintrin.h>
 #elif defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -23,9 +23,18 @@ inline u64 nibbles(uint8x16_t m) {
 // comparison of the one before, about 14 cycles, where a branch would be predicted.
 [[gnu::always_inline]] inline void keep_branch(const char*& p) { __asm__("" : "+r"(p)); }
 #endif
+#if !defined(__x86_64__) || defined(FTL_LEX_SWAR)
+constexpr u64 ones = 0x0101010101010101, tops = 0x8080808080808080;
+inline u64 equal_bytes(const char* p, char c) {
+    u64 w;
+    std::memcpy(&w, p, 8);
+    w ^= ones * u8(c);
+    return ~(((w & ~tops) + ~tops) | w) & tops;
+}
+#endif
 template <int N>
 inline const char* scan(const char* p, const char* e, char a, char b, char c) {
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(FTL_LEX_SWAR)
     if (e - p >= 16) {
         const __m128i va = _mm_set1_epi8(a), vb = _mm_set1_epi8(b), vc = _mm_set1_epi8(c);
         do {
@@ -52,7 +61,6 @@ inline const char* scan(const char* p, const char* e, char a, char b, char c) {
         } while (e - p >= 16);
     }
 #else
-    constexpr u64 ones = 0x0101010101010101, tops = 0x8080808080808080;
     auto hit = [&](u64 w, char x) {
         w ^= ones * u8(x);
         return (w - ones) & ~w & tops;
@@ -80,7 +88,7 @@ inline const char* find_byte(const char* p, const char* e, char a, char b, char 
     return ScanDetail::scan<3>(p, e, a, b, c);
 }
 inline usize count_byte(const char* p, const char* e, char c) {
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(FTL_LEX_SWAR)
     usize n = 0;
     const __m128i vc = _mm_set1_epi8(c), zero = _mm_setzero_si128();
     auto hits = [&](const char* q) { return _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(q)), vc); };
@@ -106,7 +114,15 @@ inline usize count_byte(const char* p, const char* e, char c) {
     }
     return n + usize(std::count(p, e, c));
 #else
-    return usize(std::count(p, e, c));
+    constexpr u64 pairs = 0x00ff00ff00ff00ff;
+    usize n = 0;
+    while (e - p >= 8) {
+        u64 sums = 0;
+        for (const char* stop = p + min<usize>(usize(e - p) / 8, 255) * 8; p < stop; p += 8)
+            sums += ScanDetail::equal_bytes(p, c) >> 7;
+        n += usize(((sums & pairs) + (sums >> 8 & pairs)) * 0x0001000100010001 >> 48);
+    }
+    return n + usize(std::count(p, e, c));
 #endif
 }
 
@@ -191,25 +207,6 @@ inline const char* find_directive_or_comment(const char* p, const char* e) {
 #endif
     for (; (p = find_byte(p, e, '#', '%', '/')) < e; ++p)
         if (*p == '#' || (p + 1 < e && (*p == '%' ? p[1] == ':' : p[1] == '/' || p[1] == '*'))) return p;
-    return e;
-}
-// The first '#', '/*', '*/' or '\\' before the end of a line from p on.
-inline const char* find_hash_comment_or_splice(const char* p, const char* e) {
-#ifdef FTL_SCAN_NEON
-    const uint8x16_t hash = vdupq_n_u8('#'), slash = vdupq_n_u8('/'), star = vdupq_n_u8('*'),
-                     back = vdupq_n_u8('\\'), nl = vdupq_n_u8('\n'), cr = vdupq_n_u8('\r');
-    if (const char* q = ScanDetail::find_where(p, e, [&](uint8x16_t w, uint8x16_t n) {
-            uint8x16_t open = vandq_u8(vceqq_u8(w, slash), vceqq_u8(n, star)),
-                       close = vandq_u8(vceqq_u8(w, star), vceqq_u8(n, slash)),
-                       splice = vandq_u8(vceqq_u8(w, back), vorrq_u8(vceqq_u8(n, nl), vceqq_u8(n, cr)));
-            return vorrq_u8(vorrq_u8(vceqq_u8(w, hash), splice), vorrq_u8(open, close));
-        }))
-        return q;
-#endif
-    for (; p < e; ++p) {
-        char n = p + 1 < e ? p[1] : '\n';
-        if (*p == '#' || (*p == '\\' && (n == '\n' || n == '\r')) || (*p == '/' && n == '*') || (*p == '*' && n == '/')) return p;
-    }
     return e;
 }
 // Whether one of the two quotes is between the start of p's line, or `from` if that is later, and p.

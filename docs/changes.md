@@ -2,7 +2,7 @@
 
 ## bubble-ftlc
 
-Based on FTLC 0.4.26. The programs it writes do the same as upstream's, with the same optimizations. Most are identical, except
+Based on FTLC 0.5.1. The programs it writes do the same as upstream's, with the same optimizations. Most are identical, except
 that programs with tables of function pointers call through them [in a shorter way](speed.md#calls-through-tables-of-pointers),
 that a few functions of large programs [differ a little](speed.md#fewer-phis), and that the [header cache](command-line.md#the-header-cache) can change the order of functions and data.
 
@@ -82,6 +82,27 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
 [What makes it faster](speed.md) has the details.
 
 ## Upstream releases
+
+### 0.5.1 (2026-12-28)
+
+- Various bug fixes and performance improvements.
+
+### 0.5.0 (2026-12-28)
+
+- Static position-independent executables with `-pie`.
+- The C++17 Bessel functions (`std::cyl_bessel_j` and the others).
+- `[[likely]]` and `[[unlikely]]` on `case` labels, and `__builtin_expect` on a `switch` value, are honored.
+- arm64 Linux: `ftlc` and the programs it builds run on ARMv8.0 CPUs (Raspberry Pi 3 and 4); inline assembly for hints, barriers and system registers.
+- Various bug fixes and performance improvements.
+
+### 0.4.28 (2026-12-27)
+
+- Various bug fixes and performance improvements.
+
+### 0.4.27 (2026-12-27)
+
+- An executable for x64-windows.
+- Various bug fixes and performance improvements.
 
 ### 0.4.26 (2026-12-26)
 

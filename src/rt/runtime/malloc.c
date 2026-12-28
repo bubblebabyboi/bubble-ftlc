@@ -43,6 +43,12 @@ char* __ftl_mmap_raw(long n) {
   if (r < 0 && r > -4096) return 0;
   return (char*)r;
 }
+#if defined(__aarch64__) && defined(__linux__)
+int __ftl_page_size(void);
+#define __FTL_PAGE_MASK ((unsigned long)__ftl_page_size() - 1)
+#else
+#define __FTL_PAGE_MASK 4095UL
+#endif
 void __ftl_huge(char* p, long n) { __builtin_syscall(__FTL_NR_madvise, (long)p, n, 14); }
 __thread char* __ftl_dirty_end;
 void __ftl_zero_dirty(char* p, long n) {
@@ -71,8 +77,8 @@ char* __ftl_spare_lists[106];
 int __ftl_spare_lock;
 void __ftl_mutex_lock_slow(int* m);
 void __ftl_futex_wake(volatile void* a, int n);
-#define __FTL_SPARE_LOCK() do { if (__FTL_CAS4(&__ftl_spare_lock, 0, 1) != 0) __ftl_mutex_lock_slow(&__ftl_spare_lock); } while (0)
-#define __FTL_SPARE_UNLOCK() do { if (__FTL_XCHG4(&__ftl_spare_lock, 0) == 2) __ftl_futex_wake(&__ftl_spare_lock, 1); } while (0)
+#define __FTL_SPARE_LOCK() do { if (__FTL_LOCK4(&__ftl_spare_lock) != 0) __ftl_mutex_lock_slow(&__ftl_spare_lock); } while (0)
+#define __FTL_SPARE_UNLOCK() do { if (__FTL_UNLOCK4(&__ftl_spare_lock) == 2) __ftl_futex_wake(&__ftl_spare_lock, 1); } while (0)
 #define __FTL_PURGE_CLASS 81
 void __ftl_spare_note(long c, char* p);
 void __ftl_spare_put_all_at_exit(void) {
@@ -118,7 +124,7 @@ long __ftl_purge_list(char* p, int drop) {
     char* next = __FTL_HARD ? __ftl_reveal(p) : *(char**)p;
     if (drop) {
 #if !defined(__wasm__)
-      unsigned long a = ((unsigned long)p + 32 + 4095) & ~4095UL, e = ((unsigned long)p + sz) & ~4095UL;
+      unsigned long a = ((unsigned long)p + 32 + __FTL_PAGE_MASK) & ~__FTL_PAGE_MASK, e = ((unsigned long)p + sz) & ~__FTL_PAGE_MASK;
       if (e > a) __builtin_syscall(__FTL_NR_madvise, (long)a, (long)(e - a), 4);
 #endif
       *(long*)(p - 8) = 1;
@@ -538,7 +544,7 @@ __attribute__((noinline)) void __ftl_purge_lists(void) {
   for (long k = __FTL_PURGE_CLASS; k < 105; k++)
     for (char* p = __ftl_free_lists[k]; p && *(long*)(p - 8) != 1; p = *(char**)p) {
       long sz = __FTL_SIZE(*(long*)(p - 16));
-      unsigned long a = ((unsigned long)p + 16 + 4095) & ~4095UL, e = ((unsigned long)p + sz) & ~4095UL;
+      unsigned long a = ((unsigned long)p + 16 + __FTL_PAGE_MASK) & ~__FTL_PAGE_MASK, e = ((unsigned long)p + sz) & ~__FTL_PAGE_MASK;
       if (e > a) __builtin_syscall(__FTL_NR_madvise, (long)a, (long)(e - a), 4);
       *(long*)(p - 8) = 1;
       if (__FTL_HARD) {
@@ -656,10 +662,11 @@ char* __ftl_alloc(long n) {
   return p;
 }
 char* __ftl_alloc_raw(long n) {
-  char* p = (char*)malloc((unsigned long)n);
-  return p ? p : __ftl_alloc(n);
+  char* p = (char*)malloc((unsigned long)n + !n);
+  if (!p) __ftl_out_of_memory();
+  return p;
 }
-void* __ftl_operator_new(unsigned long n) { return __ftl_alloc((long)n); }
+void* __ftl_operator_new(unsigned long n) { return __ftl_alloc_raw((long)n); }
 void __ftl_operator_delete(void* p) { free(p); }
 __thread long __ftl_node_freed[__FTL_HL_MAX + 1];
 char* __ftl_node_take(long n) {
@@ -738,6 +745,25 @@ char* __ftl_alloc_exc(long n) {
   p = __ftl_exc_spare[__FTL_XADD4(&__ftl_exc_turn, 1) & 3] + 16;
   return (char*)memset(p, 0, 496);
 }
+char* __ftl_um_alloc(long n) {
+  char* u = n < 0 ? 0 : (char*)malloc((unsigned long)(n ? n : 1));
+  if (!u) __ftl_out_of_memory();
+  return (char*)memset(u, 0, (unsigned long)n);
+}
+void __ftl_um_node_free(char* p, long n) { (void)n, free(p); }
+void* __ftl_um_calloc(unsigned long n, unsigned long m) {
+  unsigned long t = n * m;
+  if ((m && t / m != n) || t > 0x7fffffffffffUL) { errno = 12; return 0; }
+  void* p = malloc(t ? t : 1);
+  return p ? memset(p, 0, t) : 0;
+}
+char* __ftl_um_alloc_exc(long n) {
+  char* u = (char*)malloc((unsigned long)n);
+  if (u) return (char*)memset(u, 0, (unsigned long)n);
+  if (n > 496) __ftl_out_of_memory();
+  u = __ftl_exc_spare[__FTL_XADD4(&__ftl_exc_turn, 1) & 3] + 16;
+  return (char*)memset(u, 0, 496);
+}
 void* memcpy(void* d, const void* s, unsigned long n);
 void* realloc(void* p, unsigned long n) {
   if (!p) return malloc(n);
@@ -771,9 +797,10 @@ void* realloc(void* p, unsigned long n) {
     if ((long)n > old) len += len / 8 & ~4095L;
 #endif
     long r = __builtin_syscall(__FTL_NR_mremap, (long)(c - 16), old + 16, len, 1);
-    if (r < 0 && r > -4096 && len > exact)
+    if (r == -14) __ftl_huge(c - 16, old + 16);
+    if (r < 0 && r > -4096)
       r = __builtin_syscall(__FTL_NR_mremap, (long)(c - 16), old + 16, len = exact, 1);
-    if (r < 0 && r > -4096) { errno = 12; return 0; }
+    if (r < 0 && r > -4096) goto copy;
     char* h = (char*)r;
     if (len >= 2097152 && old + 16 < 2097152) __ftl_huge(h, len);
     *(long*)h = (len - 16) | (255L << 48);
@@ -781,6 +808,7 @@ void* realloc(void* p, unsigned long n) {
     __ftl_mem_live += len - 16 - old;
     return h + 16;
   }
+copy:;
   void* q = malloc(n);
   if (!q) return (long)n <= old ? p : 0;
   memcpy(q, p, (unsigned long)(old < (long)n ? old : (long)n));
