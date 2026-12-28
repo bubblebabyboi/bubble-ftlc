@@ -28,11 +28,15 @@ struct Ordinals {
     i32 ordinal(T x) {
         i32 k = find(x);
         if (k >= 0) return k;
+        append(x);
+        return i32(list.size() - 1);
+    }
+    // Also when it is there already: then its number stays the first one, and the ones after it do not depend on that.
+    void append(T x) {
         list.push_back(x);
         if (list.size() == few + 1)
             for (usize j = 0; j < list.size(); ++j) at.emplace(list[j], i32(j));
         else if (list.size() > few + 1) at.emplace(x, i32(list.size() - 1));
-        return i32(list.size() - 1);
     }
     [[nodiscard]] usize size() const { return list.size(); }
 };
@@ -81,6 +85,25 @@ bool code_get(StringView& in, u64& v) {
     if (in.size() < 8) return false;
     std::memcpy(&v, in.data(), 8);
     in.remove_prefix(8);
+    return true;
+}
+
+// The constants a function got while it was optimized, such as vectors: at the end, and only when there are any.
+void put_consts(String& out, const Vec<Vec<u8>>& consts) {
+    for (const Vec<u8>& c : consts) {
+        code_put(out, c.size());
+        out.append(reinterpret_cast<const char*>(c.data()), c.size());
+    }
+}
+bool get_consts(StringView in, Vec<Vec<u8>>& consts) {
+    consts.clear();
+    while (!in.empty()) {
+        u64 n = 0;
+        if (!code_get(in, n) || n > in.size()) return false;
+        const u8* p = reinterpret_cast<const u8*>(in.data());
+        consts.emplace_back(p, p + n);
+        in.remove_prefix(n);
+    }
     return true;
 }
 

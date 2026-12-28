@@ -8199,7 +8199,7 @@ void hash_code(FuncCode& fc) {
     fc.code_hash = std::hash<StringView>{}({reinterpret_cast<const char*>(fc.a.code.data()), fc.a.code.size()});
 }
 
-String encode_code(const FuncCode& fc, CodeRefs& refs) {
+String encode_code(const FuncCode& fc, CodeRefs& refs, const Vec<Vec<u8>>& consts) {
     String out;
     code_put(out, fc.a.code.size());
     out.append(reinterpret_cast<const char*>(fc.a.code.data()), fc.a.code.size());
@@ -8227,10 +8227,11 @@ String encode_code(const FuncCode& fc, CodeRefs& refs) {
     }
     code_put(out, fc.pool.size());
     for (const PoolReq& p : fc.pool) code_put(out, p.kind), code_put(out, p.bits);
+    put_consts(out, consts);
     return out;
 }
 
-bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc) {
+bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc, Vec<Vec<u8>>& consts) {
     auto get = [&in](u64& v) { return code_get(in, v); };
     u64 n = 0, v = 0;
     if (!get(n) || n > in.size()) return false;
@@ -8251,6 +8252,7 @@ bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc) {
             const Vec<i32>& list = (r.is_string ? refs.strings : refs.globals).list;
             if (r.index < 0 || usize(r.index) >= list.size()) return false;
             r.index = list[r.index];
+            if (r.index < 0) return false;
         }
         fc.abs.push_back(r);
     }
@@ -8266,7 +8268,7 @@ bool decode_code(StringView in, const CodeRefs& refs, FuncCode& fc) {
         if (!get(kind) || !get(bits) || kind > PoolReq::AbsMask32) return false;
         fc.pool.push_back({static_cast<PoolReq::Kind>(kind), bits});
     }
-    return in.empty();
+    return get_consts(in, consts) && std::ranges::all_of(fc.abs, [&](const SymReloc& r) { return !r.local || usize(r.index) < consts.size(); });
 }
 
 }

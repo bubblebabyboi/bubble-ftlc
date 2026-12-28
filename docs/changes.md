@@ -31,6 +31,9 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
 - The arm64 back end goes over each function a few times less, and keeps its tables for the next function.
 - What each thread has of its own is found through a register on a Mac, not with a function call.
 - Functions in tables of pointers are called directly on arm64, without a small extra function for each.
+- A command whose program is ready asks the helper with a hash of the file, not with the whole text: 3 ms for SQLite, not 10.
+- A large file that is saved in pieces no longer makes the helper start too early, and it reuses the code of every function
+  that did not change, also of those with tables and constants of their own: SQLite at `-O3` right after a save takes 67 ms, not 90.
 - Less repeated work for templates, and several threads find out which functions can throw.
 - The search for names that nothing declares goes over a C++ program once, on several threads. The functions that make calls through
   pointers are built once for all files of a C program.
