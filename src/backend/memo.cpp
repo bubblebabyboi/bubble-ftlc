@@ -244,7 +244,7 @@ static void key_callee_facts(KeyWords& h, const Function& c) {
     key_u64(h, u64(c.ret_bool) | u64(c.vec_alloc) << 1 | u64(c.calls_vec_alloc) << 2 | u64(c.user_body) << 3
                    | u64(c.undefined) << 4 | u64(c.tmpl_inst) << 5 | u64(c.naked_asm) << 6 | u64(c.fnptr_thunk) << 7
                    | u64(c.fnptr_unchecked) << 8 | u64(c.may_div) << 9 | u64(c.stack_vectors) << 10
-                   | u64(c.calls_setjmp) << 11 | u64(c.dispatch_targets) << 16 | u64(c.sret_size) << 32);
+                   | u64(c.calls_setjmp) << 11 | u64(c.fnptr_many) << 12 | u64(c.dispatch_targets) << 16 | u64(c.sret_size) << 32);
     key_bytes(h, c.restrict_params);
     key_bytes(h, c.deref_params);
     key_bytes(h, c.params);

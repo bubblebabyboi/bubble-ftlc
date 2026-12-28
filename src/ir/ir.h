@@ -451,6 +451,8 @@ struct Function {
     bool is_runtime = false;
     bool c_runtime = false;
     bool fnptr_thunk = false;
+    // A dispatcher with enough targets for a table, on a target that has no use for one.
+    bool fnptr_many = false;
     bool fnptr_unchecked = false;
     bool undefined = false;
     bool undefined_called = false;

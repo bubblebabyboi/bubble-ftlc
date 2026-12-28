@@ -101,8 +101,8 @@ String fallback_reason(const Function& f, const Function* g, int level) {
     if (g->calls_setjmp) return "calls setjmp";
     if (never_returns(g) && !g->always_inline) return never_returns_why;
     if (g == &f) return "recursive (calls itself)";
-    if (!g->fnptr_table.empty()) return "function-pointer dispatcher (target not known at the call)";
-    if (g->fnptr_thunk) return "an arm of a function-pointer table";
+    if (g->fnptr_many || !g->fnptr_table.empty()) return "function-pointer dispatcher (target not known at the call)";
+    if (g->fnptr_thunk || f.fnptr_many) return "an arm of a function-pointer table";
     if (g->is_runtime && (g->name == "memset" || g->name == "memcpy" || g->name == "memmove"))
         return "a block copy or fill the code generator expands";
     return "not considered by the inliner (a library string call it leaves to a later rewrite, or a call made "
