@@ -14,25 +14,31 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
   The same for a class template, an enum or a constant that the header only declares, and for functions that only a
   `concept`, a `requires` or a default argument looks for.
   Builds of bubble-ftlc from before this change have the fault. Full compiles never had it.
-- Fixed: the initializer of an inline or `constexpr` static member of a class template was read together with the class. In
-  a base class that gets the derived class as its argument, `static constexpr bool sized = has_size<D>::value;` was always
-  false, and `sizeof(D)` an error. It is now read when something uses the member. FTLC has this too.
+- Fixed: a `constexpr` static member of a class template could ask about a class that was not finished. In a base class that
+  gets the derived class as its argument, `static constexpr bool sized = has_size<D>::value;` was always false, and
+  `sizeof(D)` an error. Such a member is now read when something uses it. A static member that is not `constexpr` still
+  asks too early. FTLC has this too.
 - Fixed: a trait such as `has_impl<T>` said yes to a private member, for the whole program, when a friend or a member of the
   class was the first to ask. A template now has the rights of its own class and its own friends, not of the code that uses
   it. FTLC has this too.
 - Fixed: `noexcept(...)` and the initializers of members asked about a class that was not finished: a class around this one,
   or the class derived from it. The answer was wrong, and for a concept it stayed wrong in the whole program. They now wait
-  until the class is finished, and so do member classes of a base class template. FTLC has this too.
+  until the class is finished, and so do member classes of a base class template that ask about the derived class. For
+  constructors, destructors, operators, virtual functions and functions that are only declared there, `noexcept(...)` still
+  asks too early, but no concept keeps that answer. FTLC has this too.
 - Fixed: a member function of a class inside a class template could not be defined outside if that class also had an alias.
   FTLC has this too.
 - Fixed: `requires { f(t); }` in a template said yes for an `int` when `f(int)` was only declared after the template. The call
   itself was an error. FTLC has this too.
 - Fixed: after `using std::ranges::sort;`, `sort(v, {}, &Item::rank)` was an error, and so was the name through a namespace with
   such a line in it. The same for the other algorithms. FTLC has this too.
+- Fixed: calling a function template of one's own with the name of a variable in `std`, such as `cerr`, through a `using
+  namespace` of its namespace ended with an internal error. FTLC has this too.
 - Fixed: `auto [x, y] = t;` took the members of `t` instead of `get<0>(t)` and `get<1>(t)` when `std::tuple_size` of its class
   had been named before that class was defined. FTLC has this too.
 - Fixed: one instance of a class template could use the private members of another, such as `Box<char>` in `Box<int>`, without
-  being its friend, and a trait that asked there said yes. This is now an error. FTLC has this too.
+  being its friend. This is now an error, except in partial specializations, constraints and signatures of member templates,
+  where Clang allows it. FTLC has this too.
 - Fixed: `sizeof` of a static member `const int list[];` that a base class template defines outside was an error when the base
   gets the derived class as its argument. FTLC has this too.
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from

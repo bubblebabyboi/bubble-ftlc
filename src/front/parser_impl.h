@@ -50,12 +50,12 @@ struct StaticInit {
     bool dyn;   // may be done when the program starts
     bool lazy;  // of a class template's instance: only if something uses the member
 };
-// An inline static data member of a class template's instance. Its initializer is read when something needs the value: it
-// may ask about a class that is not finished before that, such as the one that is derived from this one.
+// A constexpr static data member of a class template's instance whose initializer names a class that is not finished, such as
+// the one that is derived from this one. It is read when something needs the value.
 struct LateStatic {
     Type* cls;
     usize pos;
-    usize order;  // where in the start-up code it belongs
+    Func* init;  // the start-up code at that place, not that of a thread_local variable which needs the value
     u32 ns;
     StaticInit how;
 };
@@ -1310,6 +1310,7 @@ class Parser {
         Func* asker = nullptr;  // fn_ there
         u32 name = 0;
         bool on = false;
+        bool instances = false;  // those of another instance of the class as well, where Clang allows it
     } decl_rights_;
     // null as long as this lives. Most of the time it already is.
     template <class T>
@@ -1323,8 +1324,8 @@ class Parser {
         DeclRights& slot;
         DeclRights old;  // a failed attempt gets it back from its SavedState
         Without<Type> friends;
-        explicit TemplateRights(Parser& p, u32 name = 0)
-            : slot(p.decl_rights_), old(exchange(slot, {p.fn_, name, true})), friends(p.friend_class_) {}
+        explicit TemplateRights(Parser& p, u32 name = 0, bool instances = false)
+            : slot(p.decl_rights_), old(exchange(slot, {p.fn_, name, true, instances})), friends(p.friend_class_) {}
         ~TemplateRights() { slot = old; }
         TemplateRights(const TemplateRights&) = delete;
     };
@@ -1772,13 +1773,6 @@ class Parser {
     bool reads_var(Expr* e, const Var* g, bool deref);
     void read_late_static(Var* g);
     void late_static_value(Var* g, const LateStatic& l);
-    // What the start-up code does for late members, and before which of its statements that belongs.
-    UnorderedMap<const Stmt*, usize> late_order_;
-    usize late_before_ = SIZE_MAX;
-    Vec<usize> start_up_order() const;
-    Vec<Pair<Var*, Type*>> late_crtp_;
-    Func* start_up_ = nullptr;  // global_init_, also while that is the function for thread_local variables
-    Func* start_up_func();
     Vec<StructDef*> basing_;
     StructDef* defining_argument(const StructDef* sd) const;
     void flush_static_inits(StructDef* owner);
@@ -1912,8 +1906,8 @@ class Parser {
     bool check_constraints_uncached(TemplateDef* td, const Vec<TArg>& args, DeduceWhy* why);
     bool sat_memo_key(const Vec<TArg>& args, String& key);
     static bool incomplete_class_in(const Type* t, int depth);
-    bool being_defined(StructDef* sd) const;
-    bool being_defined_in(const Type* t, int depth = 2) const;
+    StructDef* unfinished_class(const Type* t, bool named = false, int depth = 1) const;
+    bool asks_unfinished(usize from, usize end, bool pointers = true, bool named = false) const;
     bool deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, DeduceWhy* why, const CtadFixed* fixed = nullptr);
     bool never_deduces(Type* pat, const Vec<Expr*>& args, bool pack_param);
     bool class_arg_mismatch(TemplateDef* td, const Vec<Expr*>& args);
@@ -3647,13 +3641,12 @@ class Parser {
         u32 data_at[4];
         bool always;
         bool methods;
-        bool outer;  // when the enclosing classes are finished as well
     };
     Vec<LateNx> late_nx_;
-    bool nx_late_outer_ = false;
-    bool names_unfinished(usize at) const;
-    bool waits_for_class(const Type* cls) const;
-    bool nx_defer_ok_ = false;
+    // What is asked now has another answer when the classes that are being defined are finished: a concept does not keep it.
+    bool early_look_ = false;
+    enum class NxWait : u8 { No, Yes, Unfinished };  // Unfinished: only if it asks about a class that is being defined
+    NxWait nx_defer_ok_ = NxWait::No;
     // The function declarator with these parameters only shows whether its type can be formed, and that never depends on a
     // noexcept operand. The classes that it instantiates on the way have function declarators of their own.
     const Vec<Var*>* nx_skip_params_ = nullptr;

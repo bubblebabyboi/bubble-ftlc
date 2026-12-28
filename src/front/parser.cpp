@@ -205,14 +205,14 @@ Program Parser::run() {
                 dtor_regs.push_back(global_init_->body->list().back());
         if (prio <= 65535 && global_init_->body->list().size() > at) init_prio_code_.push_back({prio, at, at + 1});
     }
-    if (!init_prio_code_.empty() || !late_order_.empty()) {
+    if (!init_prio_code_.empty()) {
         std::ranges::stable_sort(init_prio_code_, {}, &PrioCode::prio);
         Vec<Stmt*>& list = global_init_->body->list();
         Vec<Stmt*> order;
         Vec<bool> moved(list.size());
         for (const PrioCode& pc : init_prio_code_)
             for (usize k = pc.begin; k < pc.end; ++k) order.push_back(list[k]), moved[k] = true;
-        for (usize k : start_up_order())
+        for (usize k = 0; k < list.size(); ++k)
             if (!moved[k]) order.push_back(list[k]);
         list = std::move(order);
     }
@@ -1894,18 +1894,6 @@ static bool made_up(StringView n) {
     if (n.ends_with(".guard")) n.remove_suffix(6);
     const usize digits = n.find_last_not_of("0123456789");
     return digits != StringView::npos && digits + 1 < n.size() && n[digits] == '.';
-}
-
-Vec<usize> Parser::start_up_order() const {
-    const Vec<Stmt*>& list = global_init_->body->list();
-    auto place = [&](usize k) {
-        auto late = late_order_.find(list[k]);
-        return late == late_order_.end() ? 2 * k + 1 : 2 * late->second;
-    };
-    Vec<usize> order(list.size());
-    for (usize k = 0; k < order.size(); ++k) order[k] = k;
-    if (!late_order_.empty()) std::ranges::stable_sort(order, {}, place);
-    return order;
 }
 
 // How much there is so far that runs when the program starts or ends.

@@ -29,6 +29,7 @@ usize Parser::template_args_end(usize k) {
     if (!ae) return 0;
     const Entry* en = lookup(toks_[k - 1].sym);
     Tok pre = toks_[k - 2].kind, post = toks_[ae].kind;
+    const bool concept_name = is_concept_sym(toks_[k - 1].sym);
     auto trait_v = [&] {
         StringView nm = interner().name(toks_[k - 1].sym);
         return nm.ends_with("_v") && type_trait_name(nm.substr(0, nm.size() - 2));
@@ -39,11 +40,11 @@ usize Parser::template_args_end(usize k) {
         const Entry* qe = toks_[k - 4].kind != Tok::ColonColon ? lookup(toks_[k - 3].sym) : nullptr;
         if (std_q || qn != cur_ns_ || (qe && qe->kind == EntryKind::Namespace)) {
             const Entry* m = lookup_in(qn, toks_[k - 1].sym);
-            if (m ? m->kind == EntryKind::Template : std_q && trait_v()) return ae;
+            if (m ? m->kind == EntryKind::Template : concept_name || (std_q && trait_v())) return ae;
         }
     }
-    if (!en && pre != Tok::ColonColon && trait_v()) return ae;
-    return (en && en->kind == EntryKind::Template) || pre == Tok::KwTemplate
+    if (!en && pre != Tok::ColonColon && (concept_name || trait_v())) return ae;
+    return (en && (en->kind == EntryKind::Template || en->kind == EntryKind::Type)) || pre == Tok::KwTemplate
             || (pre == Tok::ColonColon && (post == Tok::LParen || post == Tok::LBrace || post == Tok::ColonColon)
                 && (k < 4 || !lt_compares(k, nullptr)))
         ? ae
@@ -333,9 +334,8 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         Func* saved;
         bool& vt;
         bool sv_vt;
-        Func*& start_up;
-        ~InitRedirect() { slot = saved ? saved : start_up, vt = sv_vt; }
-    } redirect{global_init_, global_init_, in_vtmpl_, exchange(in_vtmpl_, true), start_up_};
+        ~InitRedirect() { slot = saved, vt = sv_vt; }
+    } redirect{global_init_, global_init_, in_vtmpl_, exchange(in_vtmpl_, true)};
     if (vds.is_tls && cxx() && !in_runtime()) global_init_ = tls_lazy_func(loc);
     if (is(Tok::Ident) && (peek().sym == sym_load_ || peek().sym == sym_load_lax_) && !any_dep) {
         --pos_;
@@ -819,7 +819,7 @@ Func* Parser::make_method(Type* cls, u32 name, Type* fty, Vec<Var*>& params, boo
         late_nx_.push_back({f, nx_late_at_, params, sd->methods.size(),
                             {u32(sd->fields.size()), u32(sd->nested.size()), u32(sd->statics.size()),
                              u32(sd->enumerators.size())},
-                            nx_late_always_, nx_late_methods_, nx_late_outer_});
+                            nx_late_always_, nx_late_methods_});
     }
     nx_late_at_ = 0;
     f->ref_qual = fty->mref;
@@ -837,13 +837,11 @@ StructDef* Parser::defining_argument(const StructDef* sd) const {
     for (const auto& [sym, a] : sd->bindings) {
         const Type* t = a.ty;
         while (t && (t->kind == TypeKind::Ptr || t->kind == TypeKind::Ref)) t = t->base;
-        if (t && t->is_struct() && t->sd && !t->sd->complete && being_defined(t->sd)) return t->sd;
+        if (t && t->is_struct() && t->sd && !t->sd->complete)
+            for (const Vec<StructDef*>* v : {&defining_, &basing_})
+                if (std::ranges::contains(*v, t->sd)) return t->sd;
     }
     return nullptr;
-}
-
-bool Parser::being_defined(StructDef* sd) const {
-    return std::ranges::contains(defining_, sd) || std::ranges::contains(basing_, sd);
 }
 
 void Parser::flush_static_inits(StructDef* owner) {
@@ -894,17 +892,12 @@ bool Parser::run_static_inits() {
 
 bool Parser::use_crtp_members() {
     usize n = lazy_queue_.size();
-    auto use_members = [&](Type* base) {
-        for (const auto& [sym, a] : base->sd->bindings)
-            if (a.ty && a.ty->is_struct() && a.ty->sd && a.ty->sd->user_class && is_base_of(base, a.ty, nullptr))
-                for (Func* f : a.ty->sd->methods.vec)
-                    if (f->in_class && !f->body) use(f);
-    };
     for (usize i = 0; i < deferred_static_inits_.size(); ++i)
         if (const DeferredStaticInit& d = deferred_static_inits_[i]; d.g && !d.owner && !d.g->referenced && !d.def)
-            use_members(d.cls);
-    for (usize i = 0; i < late_crtp_.size(); ++i)
-        if (late_crtp_[i].first->late) use_members(late_crtp_[i].second);
+            for (const auto& [sym, a] : d.cls->sd->bindings)
+                if (a.ty && a.ty->is_struct() && a.ty->sd && a.ty->sd->user_class && is_base_of(d.cls, a.ty, nullptr))
+                    for (Func* f : a.ty->sd->methods.vec)
+                        if (f->in_class && !f->body) use(f);
     return lazy_queue_.size() > n;
 }
 
@@ -1505,7 +1498,7 @@ bool Parser::in_access_scope(const StructDef* x, const AccessClasses& cl) {
     if (pos_ >= x->body_begin && pos_ < x->body_end) {
         // All instances of a class template have the same body, but only this one has its private members.
         auto other = [&](const StructDef* d) { return d->tmpl == x->tmpl && d->body_begin == x->body_begin; };
-        if (!x->tmpl || std::ranges::none_of(cl, other)) return true;
+        if (!x->tmpl || (in_template_decl() && decl_rights_.instances) || std::ranges::none_of(cl, other)) return true;
     }
     for (const DeriveAccess& d : derive_access_)
         if (d.cls == x && pos_ >= d.begin && pos_ < d.end) return true;
@@ -2017,9 +2010,8 @@ void Parser::late_static_value(Var* g, const LateStatic& l) {
     StructDef* sd = l.cls->sd;
     const bool was_referenced = g->referenced;
     if (reading_ahead_) [[unlikely]] asks_ahead(l);
-    Override init_fn(global_init_, start_up_func());
-    const usize n_code = start_up_->body->list().size(), n_objs = static_objs_.size();
-    Override before(late_before_, min(late_before_, l.order));
+    Override init_fn(global_init_, l.init);
+    const usize n_objs = static_objs_.size();
     if (class_inst_depth_ >= max_inst_depth) inst_depth_exceeded("class", interner().name(sd->name));
     Vec<LambdaCtx*> lambdas = std::move(lambdas_);
     lambdas_.clear();
@@ -2054,8 +2046,6 @@ void Parser::late_static_value(Var* g, const LateStatic& l) {
     static_member_value(g, g->ty, init, l.how);
     static_dtor_only(g, n_objs, g->loc, l.how.lazy);
     global_temps(temps, g->loc);
-    if (const Vec<Stmt*>& code = start_up_->body->list(); late_before_ < n_code)
-        for (usize i = n_code; i < code.size(); ++i) late_order_.try_emplace(code[i], late_before_);
     pop_scope();
     restore(s);
     lambdas_ = std::move(lambdas);
@@ -2190,14 +2180,6 @@ void Parser::static_member_value(Var* g, Type* ft, Expr* init, const StaticInit&
             g->const_value = c->kind == ExprKind::Int ? c->ival : wrap_int(cv, ft);
         }
     }
-}
-
-// Whether what is only worked out for finished classes, such as noexcept and member initializers, has to wait: this class, one
-// around it or one that it was instantiated with is not finished.
-bool Parser::waits_for_class(const Type* cls) const {
-    for (const Type* o = cls; o && o->is_struct(); o = o->sd->outer)
-        if (!o->sd->complete) return true;
-    return any_of(cls->sd->bindings, [&](const auto& b) { return being_defined_in(b.second.ty); });
 }
 
 void Parser::check_field_init(Field& f, Type* st, bool report) {
@@ -2544,7 +2526,10 @@ Type* Parser::class_body(Type* st, u32 name) {
         mark_using = sd->using_members.size(), mark_tmpls = sd->member_templates.size();
         mark_ntmpls = sd->nested_templates.size();
     };
-    bool nx_deferrable = cxx() && !sd->polymorphic && implicit_instance(sd) && !in_pattern_;
+    const NxWait nx_wait = !cxx() || sd->polymorphic || in_pattern_ ? NxWait::No
+        : implicit_instance(sd)                                      ? NxWait::Yes
+        : in_runtime() || fn_ || local_depth                         ? NxWait::No
+                                                                     : NxWait::Unfinished;
     usize nx_first = nx_defer_.size();
     while (!accept(Tok::RBrace)) {
         decl_types_lazy_ = false;
@@ -3194,12 +3179,12 @@ Type* Parser::class_body(Type* st, u32 name) {
             explicit_this_ = nullptr;
             int sv_decl_ns = decl_ns_;
             if (is_friend) decl_ns_ = -1;
-            nx_defer_ok_ = nx_deferrable && !is_virtual;
+            nx_defer_ok_ = is_virtual ? NxWait::No : nx_wait;
             Type* sv_qual = qual_class_;
             Type* ft = declarator(ds, &fname, &params);
             if (is_friend) qual_class_ = sv_qual;
             if (ft == ds.ty && ft->kind == TypeKind::Func) ft = arena().make<Type>(*ft);
-            nx_defer_ok_ = false;
+            nx_defer_ok_ = NxWait::No;
             usize nx_at = nx_defer_at_ ? settle_member_nx(ft, params) : 0;
             usize decl_end = pos_;
             decl_types_lazy_ = false;
@@ -3305,7 +3290,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 if (xobj && f->is_virtual) fatal(peek().loc(), "an explicit object member function cannot be virtual");
                 member_tail(f, params, true);
                 if (!in_runtime() && !class_inst_depth_ && !in_template_code())
-                    for (Func* m : methods_named(sd, fname))
+                    for (Func* m : method_index(sd)->by_name[fname])  // methods_named() would settle noexcept
                         if (m != f && m->cls == st && !m->req_pos && !f->req_pos && m->xobj == xobj
                             && m->is_static == f->is_static && m->const_method == f->const_method
                             && m->vol_method == f->vol_method && m->ref_qual == f->ref_qual && same_signature(m->ty, f->ty))
@@ -3329,9 +3314,8 @@ Type* Parser::class_body(Type* st, u32 name) {
                 struct InitRedirect {
                     Func*& slot;
                     Func* saved;
-                    Func*& start_up;
-                    ~InitRedirect() { slot = saved ? saved : start_up; }
-                } redirect{global_init_, global_init_, start_up_};
+                    ~InitRedirect() { slot = saved; }
+                } redirect{global_init_, global_init_};
                 if (g->tls && cxx() && !in_runtime() && !fn_) {
                     Func* ti = tls_lazy_func(dloc);
                     g->tls_dyn = true;
@@ -3383,17 +3367,21 @@ Type* Parser::class_body(Type* st, u32 name) {
                 };
                 const StaticInit how{fname, is_constexpr || ds.is_constexpr, ds.is_const, is_inline || ds.is_inline,
                                      dyn, lazy_inst};
-                if (dyn && (how.is_constexpr || how.is_inline) && !g->tls && !ds.is_auto && !is_ctad_placeholder(ft)
-                    && ft->kind != TypeKind::Dep && late_statics && !in_pattern_ && !at_load()) {
-                    const usize order = start_up_ ? start_up_->body->list().size() : 0;
-                    g->late = arena().make<LateStatic>(st, pos_, order, cur_ns_, how);
+                // A comma can also be one between template arguments: then it is not certain where the initializer ends.
+                auto ends = [&](usize k) {
+                    return toks_[k].kind == Tok::Semi || (toks_[k + 1].kind == Tok::Ident && toks_[k + 2].kind == Tok::Assign);
+                };
+                if (const usize end = dyn && how.is_constexpr && !g->tls && !ds.is_auto && !is_ctad_placeholder(ft)
+                            && ft->kind != TypeKind::Dep && late_statics && !in_pattern_ && !at_load()
+                        ? initializer_end(pos_) : 0;
+                    end && ends(end) && asks_unfinished(pos_, end, true, true)) {
+                    g->late = arena().make<LateStatic>(st, pos_, global_init_func(), cur_ns_, how);
                     g->ty = ft;
                     g->data.assign(ft->size, 0);
-                    pos_ = initializer_end(pos_);
+                    pos_ = end;
                     prog_.globals.push_back(g);
                     name_static();
                     note_section(g, member_from, decl_end);
-                    if (!how.is_constexpr && defining_argument(sd)) late_crtp_.push_back({g, st});
                     continue;
                 }
                 if (dyn) {
@@ -3883,32 +3871,30 @@ Type* Parser::class_body(Type* st, u32 name) {
         restore(s);
     }
     UnorderedMap<u32, usize> last_method;
-    for (usize i = 0; i < late_nx_.size();) {
-        if (const Type* c = late_nx_[i].f->cls; late_nx_[i].outer ? waits_for_class(c) : c->sd != sd) {
-            ++i;
-            continue;
-        }
-        LateNx l = std::move(late_nx_[i]);
-        late_nx_.erase(late_nx_.begin() + i);
+    for (usize i = 0; i < late_nx_.size(); ++i) {
+        LateNx& l = late_nx_[i];
+        if (l.f->cls->sd != sd) continue;
         if (l.methods && last_method.empty())
             for (usize j = 0; j < sd->methods.size(); ++j)
                 if (!sd->methods[j]->is_ctor) last_method[sd->methods[j]->method] = j;
-        if (!l.always && !nx_names_later_member(l, sd, l.methods ? &last_method : nullptr)) continue;
+        if (!l.always && !nx_names_later_member(l, sd, l.methods ? &last_method : nullptr)) {
+            late_nx_.erase(late_nx_.begin() + (i--));
+            continue;
+        }
         SavedState s = save();
         push_scope();
-        enter_class_scope(l.f->cls);
-        cur_class_ = l.f->cls;
-        declare_this(l.f->cls, method_cv(l.f));
+        enter_class_scope(st);
+        cur_class_ = st;
+        declare_this(st, method_cv(l.f));
         fn_ = global_init_func();
         pos_ = l.at;
         if (bool ne = true; noexcept_operand(&l.params, l.f->pack_syms, ne)) {
             l.f->is_noexcept = ne, l.f->noexcept_false = !ne;
             l.f->strict_noexcept = ne && !l.f->runtime;
-            if (l.outer) l.f->ty->nx = ne;
         }
         pop_scope();
         restore(s);
-        i = 0;  // that may have finished other classes, which have their own in this list
+        late_nx_.erase(late_nx_.begin() + (i--));
     }
     if (verify_memos()) [[unlikely]]
         verify_deferred_nx(st, nx_first);
@@ -3919,7 +3905,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 return false;
         return true;
     };
-    const bool init_waits = waits_for_class(st);
+    const bool init_waits = unfinished_class(st);
     const bool report = !class_inst_depth_ && class_body_depth_ <= 1 && !in_template_code() && !in_runtime();
     for (Field& f : sd->fields)
         if (f.init_pos && !f.init && sd->user_class && object_free(f.init_pos)) {
@@ -3986,12 +3972,11 @@ usize Parser::settle_member_nx(Type* ft, Vec<Var*>& params) {
     Override sv_tcv(top_cv_, top_cv_);
     Override sv_tr(trailing_ret_, trailing_ret_);
     Override sv_xt(explicit_this_, explicit_this_);
-    const bool waits = nt == ft && class_body_depth_ > 0 && !in_runtime() && names_unfinished(at);
-    bool ne = true, evaluated = !waits && nx_operand_at(&params, packs_of(nt), ne);
+    bool ne = true, evaluated = nx_operand_at(&params, packs_of(nt), ne);
     nt->nx = ne;
     if (nt != ft) return 0;
     if (u8 why = class_body_depth_ > 0 && !in_runtime() ? evaluated ? nx_names_member(at) : 1 : 0)
-        nx_late_at_ = at, nx_late_always_ = !evaluated, nx_late_methods_ = why == 1, nx_late_outer_ = waits;
+        nx_late_at_ = at, nx_late_always_ = !evaluated, nx_late_methods_ = why == 1;
     last_noexcept_ = ne;
     last_noexcept_strict_ = evaluated && ne;
     return 0;
