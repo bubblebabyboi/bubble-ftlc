@@ -3942,6 +3942,16 @@ class Parser {
     [[noreturn]] void inst_depth_exceeded(const char* what, StringView name);
     static constexpr u32 max_nest_depth = 4096;
     u32 nest_depth_ = 0;
+    // A copy of the thread's, which takes a call to find: the parser asks for every operand and statement.
+    uptr stack_floor_ = stack_floor;
+    [[gnu::always_inline]] bool stack_low() const {
+        char probe = 0;
+        return reinterpret_cast<uptr>(&probe) < stack_floor_;
+    }
+    [[noreturn]] void stack_overflow(SrcLoc loc) {
+        stack_floor_ = 0;
+        Ftl::stack_overflow(loc);
+    }
     [[noreturn]] void nesting_exceeded();
     Vec<Pair<u32, void*>> member_shadows_;
     u32 decl_seq_ = 0;
