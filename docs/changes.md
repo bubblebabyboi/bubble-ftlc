@@ -37,7 +37,8 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
 - Fixed: `auto [x, y] = t;` took the members of `t` instead of `get<0>(t)` and `get<1>(t)` when `std::tuple_size` of its class
   had been named before that class was defined. FTLC has this too.
 - Fixed: one instance of a class template could use the private members of another, such as `Box<char>` in `Box<int>`, without
-  being its friend, and a trait that asked there said yes. This is now an error. FTLC has this too.
+  being its friend. This is now an error, except in partial specializations, constraints and signatures of member templates,
+  where Clang allows it. FTLC has this too.
 - Fixed: `sizeof` of a static member `const int list[];` that a base class template defines outside was an error when the base
   gets the derived class as its argument. FTLC has this too.
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from

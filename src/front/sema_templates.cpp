@@ -6199,7 +6199,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
     Without friends(friend_class_);
     if (signature_may_fail(td, &args)) {
         SavedState s = enter_template(td->ns);
-        decl_rights_ = {nullptr, td->name, true};
+        decl_rights_ = {nullptr, td->name, true, true};
         cur_class_ = nullptr;
         if (!friend_tmpls_.contains(td)) body_class_ = nullptr;
         Vec<Pair<u32, TArg>> b;
@@ -6252,7 +6252,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
         }
     }
     SavedState s = enter_template(td->ns);
-    decl_rights_ = {nullptr, td->name, true};
+    decl_rights_ = {nullptr, td->name, true, true};
     Vec<Pair<u32, TArg>> b;
     if (td->owner && !td->def && (td->fwd_decl || own_member_defs_of(td))) attach_member_template_def(td);
     const TemplateDef* names = td->owner && td->def ? td->def : td;
@@ -8183,7 +8183,7 @@ bool Parser::constraint_value(usize at, usize end) {
 }
 
 bool Parser::check_constraints_uncached(TemplateDef* td, const Vec<TArg>& args, DeduceWhy* why) {
-    TemplateRights rights(*this, td->is_class ? 0 : td->name);
+    TemplateRights rights(*this, td->is_class ? 0 : td->name, true);
     auto in_template_scope = [&](auto&& body) {
         push_floor_scope();
         Type* sv_cls = cur_class_;
@@ -10822,7 +10822,7 @@ bool Parser::match_partial(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& ar
     if (ok && ps->constraints() && !check_constraints(ps, out)) ok = false;
     if (ok && verify) {
         SavedState s3 = save();
-        TemplateRights rights(*this, td->name);
+        TemplateRights rights(*this, td->name, td->is_class);
         split_pos_ = SIZE_MAX;
         push_floor_scope();
         cur_ns_ = ps->ns;

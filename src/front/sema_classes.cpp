@@ -1498,7 +1498,7 @@ bool Parser::in_access_scope(const StructDef* x, const AccessClasses& cl) {
     if (pos_ >= x->body_begin && pos_ < x->body_end) {
         // All instances of a class template have the same body, but only this one has its private members.
         auto other = [&](const StructDef* d) { return d->tmpl == x->tmpl && d->body_begin == x->body_begin; };
-        if (!x->tmpl || std::ranges::none_of(cl, other)) return true;
+        if (!x->tmpl || (in_template_decl() && decl_rights_.instances) || std::ranges::none_of(cl, other)) return true;
     }
     for (const DeriveAccess& d : derive_access_)
         if (d.cls == x && pos_ >= d.begin && pos_ < d.end) return true;

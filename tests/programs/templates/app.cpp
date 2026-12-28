@@ -271,18 +271,23 @@ static void tuple_sizes() {
     std::printf("%d %d %d\n", x, y, int(SwappedSize::value));
 }
 
-// The private members of Vault<char> are not for Vault<int>.
+// The private members of Vault<char> are not for Vault<int>, but Clang lets partial specializations and constraints ask.
 template <class T> class Vault {
     int secret() { return 1; }
 
 public:
     template <class U> static constexpr bool opens = requires(Vault<U> v) { v.secret(); };
     template <class U> static bool tries(Vault<U>& v) { return requires { v.secret(); }; }
+    template <class U, class = void> struct Opens : std::false_type {};
+    template <class U> struct Opens<U, std::void_t<decltype(std::declval<Vault<U>&>().secret())>> : std::true_type {};
+    template <class U> static int asks(U) requires requires(Vault<U> v) { v.secret(); } { return 1; }
+    static int asks(...) { return 0; }
 };
 
 static void other_instances() {
     Vault<char> other;
-    std::printf("%d %d %d\n", Vault<int>::opens<int>, Vault<int>::opens<char>, Vault<int>::tries(other));
+    std::printf("%d %d %d %d %d\n", Vault<int>::opens<int>, Vault<int>::opens<char>, Vault<int>::tries(other),
+                Vault<int>::Opens<char>::value, Vault<int>::asks('c'));
 }
 
 // The definition outside says how many elements there are.

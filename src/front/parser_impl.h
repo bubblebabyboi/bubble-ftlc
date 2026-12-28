@@ -1310,6 +1310,7 @@ class Parser {
         Func* asker = nullptr;  // fn_ there
         u32 name = 0;
         bool on = false;
+        bool instances = false;  // those of another instance of the class as well, where Clang allows it
     } decl_rights_;
     // null as long as this lives. Most of the time it already is.
     template <class T>
@@ -1323,8 +1324,8 @@ class Parser {
         DeclRights& slot;
         DeclRights old;  // a failed attempt gets it back from its SavedState
         Without<Type> friends;
-        explicit TemplateRights(Parser& p, u32 name = 0)
-            : slot(p.decl_rights_), old(exchange(slot, {p.fn_, name, true})), friends(p.friend_class_) {}
+        explicit TemplateRights(Parser& p, u32 name = 0, bool instances = false)
+            : slot(p.decl_rights_), old(exchange(slot, {p.fn_, name, true, instances})), friends(p.friend_class_) {}
         ~TemplateRights() { slot = old; }
         TemplateRights(const TemplateRights&) = delete;
     };
