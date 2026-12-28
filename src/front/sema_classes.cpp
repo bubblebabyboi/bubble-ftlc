@@ -851,6 +851,16 @@ void Parser::flush_static_inits(StructDef* owner) {
         if (d.owner == owner) d.owner = nullptr;
 }
 
+// `static const int a[];` in a class template: how many elements it has is in the definition outside.
+void Parser::read_array_bound(const Var* g) {
+    for (DeferredStaticInit& e : deferred_static_inits_)
+        if (e.g == g && e.def && !e.owner) {
+            const DeferredStaticInit d = e;
+            e.g = nullptr;
+            return define_static_members(d.cls, d.def);
+        }
+}
+
 bool Parser::run_static_inits() {
     bool any = false;
     static thread_local u32 nesting = 0;
@@ -1260,6 +1270,7 @@ Expr* Parser::static_member(Type* cls, u32 name, SrcLoc loc) {
         Var* v = cls->sd->statics[i].second;
         if (v->late && (!(unevaluated() || in_requires_) || v->ty->kind == TypeKind::Array)) [[unlikely]]
             read_late_static(v);
+        if (v->ty->kind == TypeKind::Array && v->ty->count == Type::unknown_count) [[unlikely]] read_array_bound(v);
         if (v->const_init) {
             bool addr = amp_pos_ && amp_pos_ < pos_ && pos_ - amp_pos_ < 64;
             for (usize k = amp_pos_; addr && k < pos_; ++k)

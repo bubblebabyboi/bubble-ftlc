@@ -205,6 +205,15 @@ static void other_instances() {
     std::printf("%d %d %d\n", Vault<int>::opens<int>, Vault<int>::opens<char>, Vault<int>::tries(other));
 }
 
+// The definition outside says how many elements there are.
+template <class D> struct Listed {
+    static const int list[];
+};
+template <class D> const int Listed<D>::list[] = {D::first, 2, 3};
+struct List : Listed<List> { static constexpr int first = 1; };
+
+static void array_bounds() { std::printf("%d %d\n", int(sizeof(List::list) / sizeof(int)), List::list[0]); }
+
 int main() {
     late_members();
     private_members();
@@ -213,4 +222,5 @@ int main() {
     short_range_names();
     tuple_sizes();
     other_instances();
+    array_bounds();
 }

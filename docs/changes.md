@@ -32,6 +32,8 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
   had been named before that class was defined. FTLC has this too.
 - Fixed: one instance of a class template could use the private members of another, such as `Box<char>` in `Box<int>`, without
   being its friend, and a trait that asked there said yes. This is now an error. FTLC has this too.
+- Fixed: `sizeof` of a static member `const int list[];` that a base class template defines outside was an error when the base
+  gets the derived class as its argument. FTLC has this too.
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from
   using the header cache.
 - The compile already starts when the file is saved.

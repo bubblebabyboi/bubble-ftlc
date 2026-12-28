@@ -1783,6 +1783,7 @@ class Parser {
     StructDef* defining_argument(const StructDef* sd) const;
     void flush_static_inits(StructDef* owner);
     bool run_static_inits();
+    void read_array_bound(const Var* g);
     bool use_crtp_members();
     Vec<StructDef*> defining_;
     Vec<StructDef*> instantiating_;
