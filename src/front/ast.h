@@ -635,6 +635,7 @@ struct Func {
     i32 vslot = -1;
     u32 drop_mask = 0;
     u32 seq = 0;
+    u32 callee_no = 0;
     u8 hidden = 0;
     u8 fp_id = 0;
     u8 ret_cv = 0;
