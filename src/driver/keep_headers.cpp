@@ -385,22 +385,29 @@ String with_rest(StringView paused, StringView rest) {
     return out;
 }
 
-// The text that messages quote. The headers may come after the rest, and stay on their lines.
-String whole_text(StringView paused, StringView rest) {
-    constexpr StringView last = "\n__ftl_rest_end\n#endif\n";
-    const usize a = paused.find("#if 1-1\n__ftl_rest_begin\n"), b = paused.find(last, a);
-    if (a == StringView::npos || b == StringView::npos) give_up();
-    const usize end = b + last.size();
-    const auto lines = std::ranges::count(paused.substr(a, end - a), '\n'), used = std::ranges::count(rest, '\n');
-    if (used >= lines) give_up();
-    String out;
-    out.reserve(paused.size() + rest.size());
-    out += paused.substr(0, a);
-    out += rest;
-    out.append(usize(lines - used), '\n');
-    out += paused.substr(end);
-    return out;
-}
+// The text that messages quote. The headers may come after the rest, and stay on their lines. The helper makes the part before
+// the rest once, for all versions: that is most of a large program.
+struct Shown {
+    String text;
+    usize before = 0, after = 0, lines = 0;
+    void prepare(StringView paused) {
+        constexpr StringView last = "\n__ftl_rest_end\n#endif\n";
+        const usize a = paused.find("#if 1-1\n__ftl_rest_begin\n"), b = paused.find(last, a);
+        if (a == StringView::npos || b == StringView::npos) give_up();
+        before = a, after = b + last.size();
+        lines = usize(std::ranges::count(paused.substr(a, after - a), '\n'));
+        text.reserve(paused.size());
+        text = paused.substr(0, a);
+    }
+    void put(StringView paused, StringView rest) {
+        const usize used = usize(std::ranges::count(rest, '\n'));
+        if (used >= lines) give_up();
+        text.resize(before);
+        text += rest;
+        text.append(lines - used, '\n');
+        text += paused.substr(after);
+    }
+};
 
 bool write_all(int fd, const void* p, usize n) {
     for (const char* q = static_cast<const char*>(p); n;) {

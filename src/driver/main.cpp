@@ -3041,13 +3041,14 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         return now.headers == sel.headers && (now.all || every_header) == sel.all && now.scan.unsure == sel.scan.unsure
             && now.scan.scoped == sel.scan.scoped && now.scan.ticked == sel.scan.ticked;
     };
+    static KeepHeaders::Shown shown;
     auto show = [&](StringView rest) {
-        static String shown;
-        shown = KeepHeaders::whole_text(src, rest);
-        diag_replace_source(shown.data(), shown.size());
+        shown.put(src, rest);
+        diag_replace_source(shown.text.data(), shown.text.size());
     };
     if (header_pause) {
         if (hygiene) give_up();
+        shown.prepare(src);
         header_pause->show = [](void* f, StringView rest) { (*static_cast<decltype(show)*>(f))(rest); };
         header_pause->same_choice = [](void* f, StringView rest) { return (*static_cast<decltype(same_choice)*>(f))(rest); };
         header_pause->choice_arg = &same_choice, header_pause->show_arg = &show;
