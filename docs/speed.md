@@ -55,7 +55,7 @@ nlohmann/json and Lua at `-O0` take 5 to 11% less time right after a save, and a
 
 A Mac with nothing to do slows its processor down within 0.2 seconds. The next command then starts on a slow processor: on an
 idle M4, `/usr/bin/true`, which does nothing, takes 5.8 ms, and 0.8 ms when the Mac is awake. This was most of the time of a
-compile after an edit, because the helper had the program ready long before. So for 20 seconds after a save or a compile
+compile after an edit, because the helper had the program ready long before. So for 60 seconds after a save or a compile
 the helper keeps one processor core waiting for events (`wfe`) instead of asleep.
 
 Time of a compile after a small edit on an otherwise idle M4 (median of 7), header cache in both columns:
@@ -71,6 +71,9 @@ Time of a compile after a small edit on an otherwise idle M4 (median of 7), head
 
 SQLite right after a save varied too much to show a gain: from 104 to 166 ms, and from 90 to 122 ms when kept awake. Its two
 rows are from before [the change for large programs](#large-programs-after-an-edit).
+
+It was 20 seconds at first. An agent often saves several files or runs other commands before it builds, so now it is 60:
+nlohmann/json at `-O0`, compiled 25 seconds after the save, took 11.9 ms with 20 seconds and 3.0 ms with 60.
 
 The core that waits takes about 0.4 W. On a Mac that is busy with other programs nothing is gained, because its processor is
 fast already, and the helper does not keep it awake. Waking up now and then is not enough: a core that was awake 40% of the
