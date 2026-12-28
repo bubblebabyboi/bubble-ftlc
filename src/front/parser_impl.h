@@ -50,15 +50,16 @@ struct [[nodiscard]] Override {
     T& slot;
     T old;
     Override(T& s, std::type_identity_t<T> value) : slot(s), old(s) {
-        if (undo_log.n == undo_log.cap) undo_log.grow();
-        UndoLog::Entry& e = undo_log.at[undo_log.n++];
+        UndoLog& log = this_thread().undo_log;
+        if (log.n == log.cap) log.grow();
+        UndoLog::Entry& e = log.at[log.n++];
         e.slot = &s, e.old = 0, e.size = sizeof(T);
         std::memcpy(&e.old, &old, sizeof(T));
         s = value;
     }
     ~Override() {
         slot = old;
-        --undo_log.n;
+        --this_thread().undo_log.n;
     }
     Override(const Override&) = delete;
     Override& operator=(const Override&) = delete;
@@ -1441,18 +1442,18 @@ class Parser {
     void partial_body(TemplateDef* td, TemplateDef* ps, const Vec<TArg>& out, const Vec<TArg>& args, Type* t);
     template <class F>
     void build_instance(TemplateDef* td, const Vec<TArg>& args, const String& key, Type* st, F build) {
-        if (soft_depth == 0) return build();
+        if (this_thread().soft_depth == 0) return build();
         Type before = *st;
-        jmp_buf here, *saved = soft_jmp;
-        soft_jmp = &here;
+        jmp_buf here, *saved = this_thread().soft_jmp;
+        this_thread().soft_jmp = &here;
         if (setjmp(here) == 0) {
             build();
-            soft_jmp = saved;
+            this_thread().soft_jmp = saved;
             return;
         }
-        soft_jmp = saved;
+        this_thread().soft_jmp = saved;
         unbuild_instance(td, args, key, st, before);
-        longjmp(*soft_jmp, 1);
+        longjmp(*this_thread().soft_jmp, 1);
     }
     void unbuild_instance(TemplateDef* td, const Vec<TArg>& args, const String& key, Type* st, const Type& before);
     usize defining_index(const Type* t, int depth = 0) const;
@@ -1866,7 +1867,7 @@ class Parser {
     static constexpr usize name_unseen = SIZE_MAX - 1;
     Vec<Pair<usize, usize>> name_seen_;
     void seen_names(const Vec<u32>& names, usize from, usize end);
-    bool recoverable() const { return soft_depth == 0 && !in_runtime(); }
+    bool recoverable() const { return this_thread().soft_depth == 0 && !in_runtime(); }
     void guarded_statement(Vec<Stmt*>& out, bool contract = false);
     void guarded_top_level();
     usize skip_erroneous(usize from, bool top) const;
@@ -3491,7 +3492,7 @@ class Parser {
     Vec<LiveObj> live_;
     UnorderedMap<const Var*, Pair<Func*, Expr*>> exc_dtor_memo_;
     Expr* exc_destroy_of(const LiveObj& o) {
-        if (o.cleanup || soft_depth || sfinae_ || in_pattern_ || unevaluated()) return destroy_live(o)->expr;
+        if (o.cleanup || this_thread().soft_depth || sfinae_ || in_pattern_ || unevaluated()) return destroy_live(o)->expr;
         if (auto it = exc_dtor_memo_.find(o.v); it != exc_dtor_memo_.end() && it->second.first == fn_)
             return it->second.second;
         Expr* d = destroy_live(o)->expr;
@@ -3953,7 +3954,7 @@ class Parser {
     void drop_unassociated_friends(Vec<Func*>& cands, const Vec<Expr*>& args);
     bool declared_late(u32 sym, const Entry* e, bool probe = false);
     void check_declared(u32 sym, const Entry* e, SrcLoc loc) {
-        if (pos_ < first_pass_end_ && soft_depth <= 0 && !e->depth && !e->rt && !e->member && e->seq) [[unlikely]]
+        if (pos_ < first_pass_end_ && this_thread().soft_depth <= 0 && !e->depth && !e->rt && !e->member && e->seq) [[unlikely]]
             check_declared_slow(sym, e, loc);
     }
     void check_declared_slow(u32 sym, const Entry* e, SrcLoc loc);
@@ -4645,7 +4646,7 @@ class Parser {
             p.fn_ = f;
             p.exc_boundary_ = p.live_.size();
             p.no_exc_check_ = false;
-            saved_body_soft = p.body_soft_, p.body_soft_ = soft_depth;
+            saved_body_soft = p.body_soft_, p.body_soft_ = this_thread().soft_depth;
             saved_decltype = exchange(p.decltype_depth_, 0u);
             n_queue = p.lazy_queue_.size();
         }
@@ -5548,7 +5549,7 @@ class Parser {
     Type* typedef_type(Type* t) const;
     void spec_qualifiers(DeclSpec& ds, bool vol);
     bool in_template_code() const;
-    bool soft_probe() const { return soft_depth > max(body_soft_, 0) && !in_pattern_; }
+    bool soft_probe() const { return this_thread().soft_depth > max(body_soft_, 0) && !in_pattern_; }
     String shown_type(Type* t) const { return Types::display(Types::unqual(t)); }
     String enum_name(const Type* t) const;
     void check_scoped_enum_compare(ExprKind op, Type* l, Type* r, SrcLoc loc);
@@ -5938,17 +5939,17 @@ class Parser {
         FTL_SOFT_STATE(X) FTL_SOFT_FAIL_STATE(X)
 #undef X
         m.n_renamed = renamed_toks_.size(), m.n_hidden = hidden_entries_.size(), m.n_bodies = outer_bodies_.size();
-        m.n_undo = undo_log.n;
-        m.prev = soft_jmp, soft_jmp = &m.jmp;
-        ++soft_depth;
+        m.n_undo = this_thread().undo_log.n;
+        m.prev = this_thread().soft_jmp, this_thread().soft_jmp = &m.jmp;
+        ++this_thread().soft_depth;
         sfinae_ = true;
         sfinae_fail_ = false;
         temps_floor_ = temps_.size();
     }
     bool soft_leave(SoftMark& m, bool ok, bool keep) {
-        --soft_depth;
-        soft_jmp = m.prev;
-        undo_log.replay(m.n_undo);
+        --this_thread().soft_depth;
+        this_thread().soft_jmp = m.prev;
+        this_thread().undo_log.replay(m.n_undo);
         unhide_entries(m.n_hidden);
         if (outer_bodies_.size() > m.n_bodies) leave_bodies(m.n_bodies);
         while (scopes_.size() > m.n_scopes) pop_scope();

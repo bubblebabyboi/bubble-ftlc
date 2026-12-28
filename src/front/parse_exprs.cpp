@@ -333,12 +333,12 @@ Expr* Parser::assign_expr(Expr* l, Expr* r, SrcLoc loc) {
     if (l->ty->is_struct() && cxx() && !obj_const(l)
         && !(r->ty->is_struct() && r->ty->sd != l->ty->sd && !is_base_of(l->ty, r->ty, nullptr)))
         check_elem_copy(r, false);
-    bool implicit_check = l->ty->is_struct() && cxx() && (!in_runtime() || soft_depth > 0);
-    if (implicit_check && soft_depth > 0) check_implicit_assign(l, r, loc);
+    bool implicit_check = l->ty->is_struct() && cxx() && (!in_runtime() || this_thread().soft_depth > 0);
+    if (implicit_check && this_thread().soft_depth > 0) check_implicit_assign(l, r, loc);
     if (l->ty->is_struct() && cxx())
         if (Expr* t = assign_through_refs(l, r)) return t;
     Expr* e = assign(l, r, l->ty->is_struct());
-    if (implicit_check && soft_depth == 0 && !(fn_ && fn_->inst_of)) check_implicit_assign(l, r, loc);
+    if (implicit_check && this_thread().soft_depth == 0 && !(fn_ && fn_->inst_of)) check_implicit_assign(l, r, loc);
     return at_operator(e, ExprKind::Assign, loc);
 }
 
@@ -349,7 +349,7 @@ void Parser::check_implicit_assign(Expr* l, Expr* r, SrcLoc loc) {
     Vec<Func*> own;
     collect_methods(t, S_assign, own);
     if ((!t->sd->user_class && !t->sd->is_closure) || !own.empty()) {
-        if (soft_depth == 0 || !t->sd->const_fields) return;
+        if (this_thread().soft_depth == 0 || !t->sd->const_fields) return;
         Type* from = ref(r->ty);
         from->rref = is_rvalue(r);
         bool user = any_of(own, [](const Func* m) { return !m->defaulted; });
@@ -633,7 +633,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
     }
     if (decltype_depth_ && cxx()) [[unlikely]]
         cond_decltype(a, b);
-    if (cxx() && (a->ty->kind == TypeKind::Void) != (b->ty->kind == TypeKind::Void) && (!in_runtime() || soft_depth)) {
+    if (cxx() && (a->ty->kind == TypeKind::Void) != (b->ty->kind == TypeKind::Void) && (!in_runtime() || this_thread().soft_depth)) {
         usize k = a->ty->kind == TypeKind::Void ? q0 + 1 : a1 + 1;
         while (toks_[k].kind == Tok::LParen) ++k;
         if (!(toks_[k].kind == Tok::Ident && toks_[k].sym == S_throw))
@@ -687,7 +687,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
         Type* bt = base_or_lib_base(a->ty, b->ty) ? a->ty : b->ty;
         bool b_is_a = bt == a->ty, bc = obj_const(b_is_a ? a : b), dc = obj_const(b_is_a ? b : a);
         if (!check_base_access(bt, b_is_a ? b->ty : a->ty, c->loc)) return int_lit(0, int_type, c->loc);
-        if (dc && !bc && soft_depth > 0)
+        if (dc && !bc && this_thread().soft_depth > 0)
             cond_types_differ(c, a, b);
         if (bc) bt = qual(bt, Type::cv_const);
         e->b = upcast(addr_of(a), bt, true);
@@ -815,7 +815,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
                 m = operand_conversion(x, [&](Type* r) { return unref(r)->is_arith() || is_sf(unref(r)); });
             if (!m) return false;
             if (!exact && m->inst_of && arm_converts_to_class(y, cls)) return false;
-            if (!exact && m->inst_of && (soft_depth > 0 || !in_runtime())) {
+            if (!exact && m->inst_of && (this_thread().soft_depth > 0 || !in_runtime())) {
                 int n = 0;
                 for (Type* t : {Types::int_type, Types::uint_type, Types::long_type, Types::ulong_type, Types::llong_type,
                                 Types::ullong_type, Types::float_type, Types::double_type, Types::ldouble_type}) {
@@ -825,7 +825,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
                 if (n > 1)
                     cond_types_differ(c, a, b);
             }
-            if ((soft_depth > 0 || !in_runtime()) && arm_converts_to_class(y, cls))
+            if ((this_thread().soft_depth > 0 || !in_runtime()) && arm_converts_to_class(y, cls))
                 fatal(c->loc, "operands to '?:' convert to each other's types '{}' and '{}'",
                       Types::display(a->ty), Types::display(b->ty));
             x = conversion_call(m, x, x->loc);
@@ -849,7 +849,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
         && a->ty->kind != TypeKind::Void && b->ty->kind != TypeKind::Void) {
         if (a->ty->is_class() && b->ty->is_class())
             instantiate_conversion(a->ty, b->ty), instantiate_conversion(b->ty, a->ty);
-        if ((soft_depth > 0 || !in_runtime()) && a->ty->is_class() && b->ty->is_class() && arm_converts_to_class(a, b->ty)
+        if ((this_thread().soft_depth > 0 || !in_runtime()) && a->ty->is_class() && b->ty->is_class() && arm_converts_to_class(a, b->ty)
             && arm_converts_to_class(b, a->ty))
             fatal(c->loc, "operands to '?:' convert to each other's types '{}' and '{}'", Types::display(a->ty),
                   Types::display(b->ty));
@@ -909,7 +909,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
     auto bigint_or_arith = [&](Type* x) { return is_i128(x) || x->is_arith(); };
     Type* cmp = cxx() && a->ty->mem_of && b->ty->mem_of && !same_type(a->ty, b->ty) && a->ty->kind == b->ty->kind
         ? composite_member_ptr(a->ty, b->ty) : nullptr;
-    if (cxx() && (soft_depth > 0 || (a->ty->mem_of && b->ty->mem_of && !in_runtime() && !in_template_code())) && !cmp
+    if (cxx() && (this_thread().soft_depth > 0 || (a->ty->mem_of && b->ty->mem_of && !in_runtime() && !in_template_code())) && !cmp
         && (a->ty->mem_of || b->ty->mem_of) && !same_type(a->ty, b->ty)
         && !null_ptr_const(a) && !null_ptr_const(b) && Types::unqual(a->ty) != nullptr_type
         && Types::unqual(b->ty) != nullptr_type)
@@ -960,7 +960,7 @@ Expr* Parser::finish_cond(Expr* c, Expr* a, Expr* b, const CondSyntax& syntax) {
         t = qp;
     else if (Type* cp = cxx() && !null_ptr_const(a) && !null_ptr_const(b) ? composite_ptr(a->ty, b->ty) : nullptr)
         t = cp;
-    else if (cxx() && soft_depth > 0 && cond_no_common(a, b))
+    else if (cxx() && this_thread().soft_depth > 0 && cond_no_common(a, b))
         cond_types_differ(c, a, b);
     else if (a->ty->is_ptr())
         t = a->ty;
@@ -1055,7 +1055,7 @@ Type* Parser::fn_ptr_type(const Expr* x) {
 int Parser::precedence(Tok k, ExprKind& op) { return binary_precedence(k, op); }
 
 bool Parser::bad_three_way(Expr* l, Expr* r, SrcLoc loc) {
-    if ((in_runtime() && soft_depth == 0) || (in_template_code() && !(soft_depth > 0 && !in_pattern_))) return false;
+    if ((in_runtime() && this_thread().soft_depth == 0) || (in_template_code() && !(this_thread().soft_depth > 0 && !in_pattern_))) return false;
     Type* a = Types::unqual(unref(l->ty));
     Type* b = Types::unqual(unref(r->ty));
     auto user_class = [&](Type* t) {
@@ -1083,7 +1083,7 @@ bool Parser::bad_three_way(Expr* l, Expr* r, SrcLoc loc) {
         auto narrows = [&](Type* t, Expr* e) {
             return !t->is_unsigned() && !(e->kind == ExprKind::Int && e->ival >= 0);
         };
-        if (ct->is_unsigned() && (narrows(a, l) || narrows(b, r)) && (sfinae_ || soft_depth > 0)) why = "narrowing";
+        if (ct->is_unsigned() && (narrows(a, l) || narrows(b, r)) && (sfinae_ || this_thread().soft_depth > 0)) why = "narrowing";
     }
     if (!why) return false;
     if (sfinae_fails()) return true;
@@ -5307,7 +5307,7 @@ Expr* Parser::finish_named_cast(StringView name, Type* ty, Expr* v, SrcLoc loc) 
     if (name == "static_cast" && cxx() && ty->kind == TypeKind::Ref && v->ty->is_class() && !ty->base->is_class())
         if (Expr* p = ref_user_conversion(v, ty, true)) return deref(p, loc);
     if (name == "static_cast" && cxx() && ty->kind == TypeKind::Ref && ty->base->is_struct() && v->ty->is_struct()
-        && (sfinae_ || soft_depth > 0 || !in_runtime()) && v->ty->sd != ty->base->sd && !is_base_of(ty->base, v->ty, nullptr)
+        && (sfinae_ || this_thread().soft_depth > 0 || !in_runtime()) && v->ty->sd != ty->base->sd && !is_base_of(ty->base, v->ty, nullptr)
         && !is_base_of(v->ty, ty->base, nullptr) && !lib_base_type(v->ty) && !is_dependent(v->ty) && !is_dependent(ty->base)) {
         if (Expr* p = ref_user_conversion(v, ty, true)) return deref(p, loc);
         if (Expr* c = ref_conversion(v, ty->base, ty, true)) return c;

@@ -4030,7 +4030,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
                         at = at->base;
                     u8 lvf = lambda_auto_lvalues_ ? (*lambda_auto_lvalues_)[lambda_auto_index_] : 0;
                     if (lvf & 8) fatal(peek().loc(), "no matching call to the lambda: 'auto' from a braced list");
-                    if (is(Tok::Amp) && !ds.is_const && !arr && !(lvf & 3) && at->kind != TypeKind::Ref && (soft_depth || sfinae_))
+                    if (is(Tok::Amp) && !ds.is_const && !arr && !(lvf & 3) && at->kind != TypeKind::Ref && (this_thread().soft_depth || sfinae_))
                         fatal(peek().loc(), "no matching call to the lambda: 'auto&' of an rvalue");
                     if ((lvf & 2) && !arr && !ds.is_const && at == (*lambda_auto_types_)[lambda_auto_index_]
                         && (is(Tok::Amp) || forwarding))
@@ -9059,7 +9059,7 @@ Expr* Parser::new_expr(SrcLoc loc) {
         } else if (is(Tok::LBrace)) {
             list = initializer();
         }
-        if (!list && !value_init && cxx() && (!in_runtime() || soft_depth > 0) && (default_init_ill_formed(t, new_const)
+        if (!list && !value_init && cxx() && (!in_runtime() || this_thread().soft_depth > 0) && (default_init_ill_formed(t, new_const)
             || (t->is_class() && implicit_default_ctor_deleted(t))))
             [[unlikely]]
             fatal(loc, "default initialization of an object of type '{}' is ill-formed", Types::display(t));
@@ -9252,7 +9252,7 @@ Expr* Parser::new_expr(SrcLoc loc) {
         }
         allocate();
     }
-    if (!paren && !list && cxx() && (!in_runtime() || soft_depth > 0) && (default_init_ill_formed(t, new_const)
+    if (!paren && !list && cxx() && (!in_runtime() || this_thread().soft_depth > 0) && (default_init_ill_formed(t, new_const)
             || (t->is_class() && implicit_default_ctor_deleted(t)))) [[unlikely]]
         fatal(loc, "default initialization of an object of type '{}' is ill-formed", Types::display(t));
     Expr* obj = un(ExprKind::Deref, t, var_ref(p, loc));

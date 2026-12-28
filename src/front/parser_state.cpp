@@ -811,7 +811,7 @@ bool Parser::hidden_friend(Func* m) const {
 }
 
 [[noreturn]] void Parser::nesting_exceeded() {
-    soft_depth = 0;
+    this_thread().soft_depth = 0;
     recover_jmp = nullptr;
     fatal(peek().loc(), "expressions or statements nested deeper than %u levels", max_nest_depth);
 }

@@ -3176,7 +3176,7 @@ bool Parser::expand_pattern_arg(Vec<TArg>& v, bool value, const TParamDef* tp, b
     }
     PatternPacks pp;
     int pn = pattern_packs(start, k - 1, pp, true);
-    if (pn == -2 && soft_depth) fatal(toks_[start].loc(), "packs expanded together have different lengths");
+    if (pn == -2 && this_thread().soft_depth) fatal(toks_[start].loc(), "packs expanded together have different lengths");
     if (pn < 0) return false;
     usize n = usize(pn);
     Override packs(pattern_packs_, &pp.packs);
@@ -5110,7 +5110,7 @@ Type* Parser::instantiate_class_new(TemplateDef* td, Vec<TArg>& args, String& ke
                     return st;
                 }
     }
-    if ((!td->runtime || soft_depth) && td->constraints() && !check_constraints(td, args))
+    if ((!td->runtime || this_thread().soft_depth) && td->constraints() && !check_constraints(td, args))
         fatal(peek().loc(), "template constraint failure for '{}'", String(interner().name(td->name)));
     usize owner = defining_.size();
     bool grows = grows_instance(td, args);
@@ -5830,7 +5830,7 @@ void Parser::unbuild_instance(TemplateDef* td, const Vec<TArg>& args, const Stri
 }
 
 void Parser::inst_depth_exceeded(const char* what, StringView name) {
-    soft_depth = 0;
+    this_thread().soft_depth = 0;
     recover_jmp = nullptr;
     if (name.size() > 200) name = name.substr(0, 200);
     fatal(peek().loc(),
@@ -9365,7 +9365,7 @@ void Parser::parse_lazy_body(Func* f) {
     Vec<Var*> params = f->lazy->params;
     usize n_queue = lazy_queue_.size();
     int sv_body_soft = body_soft_;
-    body_soft_ = soft_depth;
+    body_soft_ = this_thread().soft_depth;
     if (f->cls) method_body(f, params, f->cls);
     else if (f->friend_of) {
         enter_class_scope(f->friend_of);
@@ -10822,7 +10822,7 @@ TemplateDef* Parser::pick_partial(TemplateDef* td, const Vec<TArg>& args, Vec<TA
     for (usize i = 0; i < m.size(); ++i)
         if (i != best && order(best, i) <= 0) {
             for (usize k : {best, i})
-                if (!soft_depth) diag_secondary(toks_[m[k].first->pos].loc(), 0, "partial specialization matches");
+                if (!this_thread().soft_depth) diag_secondary(toks_[m[k].first->pos].loc(), 0, "partial specialization matches");
             fatal(peek().loc(), "ambiguous partial specializations of '{}'", interner().name(td->name));
         }
     out = std::move(m[best].second);
@@ -11473,7 +11473,7 @@ Expr* Parser::plain_binary(int min_prec, int fold) {
 }
 
 bool Parser::declared_late(u32 sym, const Entry* e, bool probe) {
-    if (pos_ >= first_pass_end_ || (soft_depth > 0 && !probe) || e->depth != 0 || e->rt || e->member || e->seq == 0) return false;
+    if (pos_ >= first_pass_end_ || (this_thread().soft_depth > 0 && !probe) || e->depth != 0 || e->rt || e->member || e->seq == 0) return false;
     u32 at = seq_at(pos_);
     if (at == UINT32_MAX || e->seq <= at) return false;
     for (const Entry& o : table_[sym])

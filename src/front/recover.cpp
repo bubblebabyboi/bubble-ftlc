@@ -133,7 +133,7 @@ void Parser::guarded_statement(Vec<Stmt*>& out, bool contract) {
                    n_sw = switches_.size();
     volatile usize n_usings = block_usings_.size(), n_defining = defining_.size(), n_inst = instantiating_.size();
     volatile usize n_hidden = hidden_entries_.size();
-    u32 n_undo = undo_log.n;
+    u32 n_undo = this_thread().undo_log.n;
     usize s_mark = stmt_temp_mark_;
     jmp_buf here;
     jmp_buf* outer = recover_jmp;
@@ -149,7 +149,7 @@ void Parser::guarded_statement(Vec<Stmt*>& out, bool contract) {
     recover_jmp = outer;
     recover_starts_.pop_back();
     bool nested = fn_ != st.fn || cur_class_ != st.cur_class || floor_ != st.floor;
-    undo_log.replay(n_undo);
+    this_thread().undo_log.replay(n_undo);
     unhide_entries(n_hidden);
     while (scopes_.size() > n_scopes) pop_scope();
     if (temps_.size() > n_temps) temps_.resize(n_temps);
@@ -179,7 +179,7 @@ void Parser::guarded_top_level() {
                    n_queue = lazy_queue_.size();
     volatile usize n_live = live_.size(), n_defining = defining_.size(), n_inst = instantiating_.size();
     volatile usize n_hidden = hidden_entries_.size(), n_bodies = outer_bodies_.size();
-    u32 n_undo = undo_log.n;
+    u32 n_undo = this_thread().undo_log.n;
     int sv_decl_ns = decl_ns_, sv_class_depth = class_body_depth_;
     Type *sv_outer = nested_outer_, *sv_friend = friend_class_;
     bool sv_spec = spec_pending_, sv_pattern = in_pattern_, sv_force = force_global_, sv_pack = pack_types_;
@@ -199,7 +199,7 @@ void Parser::guarded_top_level() {
     recover_starts_.pop_back();
     if (poison_.size() > n_poison) poison_.resize(n_poison);
     bool nested = fn_ != st.fn;
-    undo_log.replay(n_undo);
+    this_thread().undo_log.replay(n_undo);
     unhide_entries(n_hidden);
     while (scopes_.size() > n_scopes) pop_scope();
     if (temps_.size() > n_temps) temps_.resize(n_temps);

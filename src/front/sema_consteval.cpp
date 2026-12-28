@@ -2389,7 +2389,7 @@ void Parser::parse_lazy_for_eval(Func* f) {
     in_lazy_.insert(f);
     lazy_busy_.push_back({f, f->ty->base, nullptr});
     parse_lazy(f);
-    if (sfinae_fail_ && soft_depth > 0) bail();
+    if (sfinae_fail_ && this_thread().soft_depth > 0) bail();
     lazy_busy_.pop_back();
 }
 

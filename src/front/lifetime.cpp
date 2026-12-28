@@ -60,7 +60,7 @@ static bool is_temporary(const Expr* e) {
 }
 
 void Parser::check_return_lifetime(Expr* e, Type* rt, usize from) {
-    if (!rt || !e || soft_depth > 0 || pos_ <= from) return;
+    if (!rt || !e || this_thread().soft_depth > 0 || pos_ <= from) return;
     usize to = pos_ - 1;
     Var* v = nullptr;
     const char* what = nullptr;
@@ -118,7 +118,7 @@ void Parser::check_return_lifetime(Expr* e, Type* rt, usize from) {
 }
 
 void Parser::check_view_init(Type* ty, Expr* init, u32 name, usize from) {
-    if (!init || soft_depth > 0 || !is_view_type(ty) || !owns_storage(init->ty) || !is_temporary(init) || pos_ <= from)
+    if (!init || this_thread().soft_depth > 0 || !is_view_type(ty) || !owns_storage(init->ty) || !is_temporary(init) || pos_ <= from)
         return;
     StringView n = interner().name(name);
     const char* what = init->ty->is_string() ? "string" : "vector";
@@ -130,7 +130,7 @@ void Parser::check_view_init(Type* ty, Expr* init, u32 name, usize from) {
 }
 
 void Parser::note_move(Expr* x) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || pos_ < 3 || unevaluated()) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || pos_ < 3 || unevaluated()) return;
     usize k = pos_ - 2;
     if (toks_[pos_ - 1].kind != Tok::RParen || toks_[k].kind != Tok::Ident || toks_[k - 1].kind != Tok::LParen) return;
     Var* v = local_object(x);
@@ -375,7 +375,7 @@ static bool is_std_error_code(const StructDef* sd) {
 
 bool Parser::warn_unchecked(Func* f, usize from) {
     Type* t = f->ty->base;
-    if (!t || !t->is_struct() || !t->sd || f->is_ctor || soft_depth > 0) return false;
+    if (!t || !t->is_struct() || !t->sd || f->is_ctor || this_thread().soft_depth > 0) return false;
     StringView fname = interner().name(f->name);
     if (fname.contains("operator") || fname.contains("lambda")) return false;
     const TemplateDef* td = t->sd->tmpl;
@@ -483,7 +483,7 @@ static const char* verb_past(const char* v) {
 }
 
 void Parser::check_resource_copy(Type* cls, Expr* dst, Expr* src, SrcLoc loc, bool construct) {
-    if (in_runtime() || soft_depth > 0 || !warn_on(Warn::ResourceCopy) || !src->ty || !src->ty->is_struct()
+    if (in_runtime() || this_thread().soft_depth > 0 || !warn_on(Warn::ResourceCopy) || !src->ty || !src->ty->is_struct()
         || src->ty->sd != cls->sd)
         return;
     ResClass* rc = nullptr;
@@ -519,7 +519,7 @@ void Parser::report_resource_classes() {
 
 void Parser::check_delete_dtor(Type* t, SrcLoc loc) {
     StructDef* sd = t->sd;
-    if (in_runtime() || soft_depth > 0 || !sd || !sd->polymorphic || sd->vtable.empty()) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !sd || !sd->polymorphic || sd->vtable.empty()) return;
     for (const Func* v : sd->vtable)
         if (v->method == S_dtor) return;
     if (sd->dtor_hidden || sd->is_final) return;
@@ -556,7 +556,7 @@ static bool reallocates(StringView m) {
 }
 
 void Parser::note_vector_view(Expr* vec, u32 ref, usize vec_at, usize from, bool loop, bool is_ref) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || !vec) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || !vec) return;
     const Expr* e = vec->kind == ExprKind::Deref && vec->a && vec->a->kind == ExprKind::Var ? vec->a : vec;
     if (e->kind != ExprKind::Var || !e->var || e->var->global || toks_[vec_at].sym != e->var->name) return;
     Type* t = e->var->ty->kind == TypeKind::Ref || e->var->ty->kind == TypeKind::Ptr ? e->var->ty->base : e->var->ty;
@@ -567,7 +567,7 @@ void Parser::note_vector_view(Expr* vec, u32 ref, usize vec_at, usize from, bool
 }
 
 void Parser::note_iterator_decl(Type* ty, u32 name, usize from) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || !name) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || !name) return;
     usize k = from, end = pos_;
     bool addr = toks_[k].kind == Tok::Amp;
     if (addr) ++k;

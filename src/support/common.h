@@ -150,7 +150,61 @@ class Arena {
     usize cur_ = 0, end_ = 0;
 };
 
-Arena& arena();
+struct UndoLog {
+    struct Entry {
+        void* slot;
+        u64 old;
+        usize size;
+    };
+    Entry* at = nullptr;
+    u32 n = 0, cap = 0;
+    void grow();
+    void replay(u32 mark) {
+        for (; n > mark; --n) std::memcpy(at[n - 1].slot, &at[n - 1].old, at[n - 1].size);
+    }
+};
+// The blocks that operator new gives: src/support/support.cpp.
+struct ThreadHeap {
+    static constexpr usize small_max = 1024, small_classes = small_max / 16;
+    // Larger blocks also come from the chunks on a Mac, where a thread has touched them already: four sizes for each power
+    // of two.
+#if defined(__APPLE__)
+    static constexpr usize medium_max = usize{128} << 10;
+#else
+    static constexpr usize medium_max = small_max;
+#endif
+    static constexpr usize medium_classes = 4 * usize(std::bit_width(medium_max) - std::bit_width(small_max));
+    struct FreeBlock { FreeBlock* next; };
+    char* at;
+    char* end;
+    FreeBlock* free_list[small_classes + medium_classes + 1];
+};
+// What each thread has of its own and reads all the time. All zero at first, and nothing to do at the end.
+struct ThreadState {
+    uptr stack_floor;
+    int soft_depth;
+    jmp_buf* soft_jmp;
+    UndoLog undo_log;
+    Arena arena;
+    ThreadHeap heap;
+};
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+// A Mac calls a function to find a thread_local object. The values of pthread_setspecific() are in a table that a register
+// points to, as in the inline functions of Apple's own libpthread.
+inline unsigned long thread_state_key = 0;
+ThreadState& make_thread_state();
+[[gnu::always_inline]] inline ThreadState& this_thread() {
+    if (unsigned long key = thread_state_key) [[likely]]
+        if (void* p = reinterpret_cast<void**>(__builtin_arm_rsr64("tpidrro_el0") & ~uptr{7})[key]) [[likely]]
+            return *static_cast<ThreadState*>(p);
+    return make_thread_state();
+}
+#else
+extern thread_local constinit ThreadState thread_state;
+inline ThreadState& this_thread() { return thread_state; }
+#endif
+inline Arena& arena() { return this_thread().arena; }
+
 
 template <class C>
 Vec<C>& spare_containers() {
@@ -226,11 +280,10 @@ int write_file_atomically(const String& path, StringView bytes, bool make_dirs =
 int write_all(int fd, StringView bytes);
 String temp_root();
 void append_shown_name(String& out, StringView name);
-extern thread_local uptr stack_floor;
 [[noreturn]] void stack_overflow(SrcLoc loc);
 [[gnu::always_inline]] inline bool stack_low() {
     char probe = 0;
-    return reinterpret_cast<uptr>(&probe) < stack_floor;
+    return reinterpret_cast<uptr>(&probe) < this_thread().stack_floor;
 }
 void set_stack_floor(usize stack_size_left);
 int run_with_large_stack(usize bytes, int (*fn)(void*), void* arg);
@@ -242,22 +295,6 @@ constexpr int not_now = 98;
 // Before a compile with errors ends.
 inline void (*at_failed_end)() = nullptr;
 void alternate_signal_stack();
-struct UndoLog {
-    struct Entry {
-        void* slot;
-        u64 old;
-        usize size;
-    };
-    Entry* at = nullptr;
-    u32 n = 0, cap = 0;
-    void grow();
-    void replay(u32 mark) {
-        for (; n > mark; --n) std::memcpy(at[n - 1].slot, &at[n - 1].old, at[n - 1].size);
-    }
-};
-extern thread_local UndoLog undo_log;
-extern thread_local jmp_buf* soft_jmp;
-extern thread_local int soft_depth;
 void set_diag_file(const char* path);
 const char* diag_file();
 struct LineMapEntry {

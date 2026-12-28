@@ -143,7 +143,7 @@ void Parser::use(Func* f) {
                 if (g->queued && !g->body) g->queued_by = f;
             }
         }
-    if (f->queued && !f->body && !f->body_use && body_soft_ == soft_depth && !decltype_depth_) f->body_use = true;
+    if (f->queued && !f->body && !f->body_use && body_soft_ == this_thread().soft_depth && !decltype_depth_) f->body_use = true;
     Type* c = f->cls ? f->cls : f->friend_of;
     if (unevaluated() && !f->body && !f->queued
         && (f->tmpl_inst
@@ -3647,7 +3647,7 @@ u32 Parser::two_phase_at(const Entry* e, const Vec<Expr*>& args, Func* fs, Templ
     for (; ts; ts = ts->next) all++, visible += !late_overload(ts->seq, ts->ns, at, args);
     if (visible == all) return UINT32_MAX;
     if (visible > 0) return at;
-    if (soft_depth > 0) return UINT32_MAX;
+    if (this_thread().soft_depth > 0) return UINT32_MAX;
     if (!loc.line) loc = peek().loc();
     StringView n = interner().name(e->kind == EntryKind::Func ? static_cast<Func*>(e->p)->name
                                                               : static_cast<TemplateDef*>(e->p)->name);

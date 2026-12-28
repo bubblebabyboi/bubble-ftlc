@@ -42,7 +42,7 @@ void Parser::check_scoped_enum_compare(ExprKind op, Type* l, Type* r, SrcLoc loc
     l = Types::unqual(l), r = Types::unqual(r);
     if (l->is_struct() || r->is_struct()) return;
     if (l != r && (scoped_enum(l) || scoped_enum(r))
-        && (!in_template_code() || soft_depth > 0))
+        && (!in_template_code() || this_thread().soft_depth > 0))
         fatal(
             loc, "no match for '{}' (operand types are '{}' and '{}')", op_name(op), shown_type(l),
             shown_type(r));
@@ -53,7 +53,7 @@ void Parser::check_enum_conv(Expr* e, Type* to) {
     const EnumDef* d = cxx() && e->kind != ExprKind::InitList ? enum_def(t) : nullptr;
     if (!d || d->key.empty() || d->anon) return;
     if (in_template_code()
-        && (in_pattern_ || class_inst_depth_ || !fn_ || !fn_->inst_depth || in_runtime() || soft_depth > 0
+        && (in_pattern_ || class_inst_depth_ || !fn_ || !fn_->inst_depth || in_runtime() || this_thread().soft_depth > 0
             || !((e->kind == ExprKind::Int && !e->var) || e->kind == ExprKind::Float)))
         return;
     Type* f = Types::unqual(e->ty);
@@ -139,11 +139,11 @@ void Parser::check_qual_drop(Expr* e, Type* to) {
     if (cxx() && to->kind == TypeKind::Ptr && e->ty->kind == TypeKind::Ptr && !to->mem_of && !e->ty->mem_of
         && (e->ty->pcv & ~to->pcv) && to->base->is_class() && e->ty->base->is_class()
         && !same_type(Types::unqual(to->base), Types::unqual(e->ty->base)) && is_base_of(to->base, e->ty->base, nullptr)
-        && (!in_runtime() || soft_depth > 0))
+        && (!in_runtime() || this_thread().soft_depth > 0))
         invalid_conversion(e->loc, e->ty, to);
     if (cxx() && to->kind == TypeKind::Ptr && !to->mem_of && e->ty->kind == TypeKind::Ptr && !e->ty->mem_of
         && !e->ty->nullp && Types::unqual(e->ty->base)->kind == TypeKind::Void
-        && Types::unqual(to->base)->kind != TypeKind::Void && e->kind != ExprKind::Int && (!in_runtime() || soft_depth > 0))
+        && Types::unqual(to->base)->kind != TypeKind::Void && e->kind != ExprKind::Int && (!in_runtime() || this_thread().soft_depth > 0))
         invalid_conversion(e->loc, e->ty, to);
     Type* f = e->ty;
     if (f->kind != TypeKind::Ptr || f == to || in_runtime() || !similar_ptr(f, to) || same_type(f, to)
@@ -189,7 +189,7 @@ void Parser::warn_write_strings(const Expr* e, const Type* to) {
     Type* f = e->ty;
     bool fn = f->kind == TypeKind::Ptr && to->kind == TypeKind::Ptr && f->base->kind == TypeKind::Func
         && to->base->kind == TypeKind::Func;
-    if ((!fn && (f->kind == TypeKind::Ptr || to->kind == TypeKind::Ptr)) || (in_runtime() && soft_depth == 0) || !f->mem_of->is_class()
+    if ((!fn && (f->kind == TypeKind::Ptr || to->kind == TypeKind::Ptr)) || (in_runtime() && this_thread().soft_depth == 0) || !f->mem_of->is_class()
         || !to->mem_of->is_class() || (in_template_code() && f->mem_of->sd != to->mem_of->sd))
         return;
     if (fn && (f->pcv != to->pcv || f->mem_of->sd == to->mem_of->sd || !is_base_of(f->mem_of, to->mem_of, nullptr))) return;
@@ -381,7 +381,7 @@ bool Parser::c_compatible(const Type* a, const Type* b, int depth) {
             how = "cannot convert '%s' to '%s'";
         }
     }
-    if (!how || (in_template_code() && (in_pattern_ || in_runtime()) && !(soft_depth > 0 && !in_pattern_))
+    if (!how || (in_template_code() && (in_pattern_ || in_runtime()) && !(this_thread().soft_depth > 0 && !in_pattern_))
         || e->kind == ExprKind::InitList)
         return;
     diag_kind(DiagKind::FailedConversion, {{DiagEntity::Type, f}, {DiagEntity::Type, to}});
@@ -1661,7 +1661,7 @@ void Parser::lint_end() {
 }
 
 void Parser::note_container_call(usize dot, Type* recv, u32 name) {
-    if (dot < user_start_ || dot >= toks_.size() || in_runtime() || soft_depth > 0 || !fn_ || fn_->runtime || !recv)
+    if (dot < user_start_ || dot >= toks_.size() || in_runtime() || this_thread().soft_depth > 0 || !fn_ || fn_->runtime || !recv)
         return;
     StringView n = interner().name(name);
     if (n != "size" && n != "length" && n != "find" && n != "count") return;

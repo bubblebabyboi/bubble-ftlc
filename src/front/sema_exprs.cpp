@@ -299,7 +299,7 @@ Expr* Parser::call(Func* f, Vec<Expr*> args, SrcLoc loc) {
 }
 
 Expr* Parser::immediate_construct(Type* cls, Expr* obj, Expr* c, const Vec<Expr*>& args, SrcLoc loc) {
-    if (in_pattern_ || soft_depth > 0 || consteval_depth_ || (fn_ && fn_->constexpr_kind == 3) || unevaluated()) return c;
+    if (in_pattern_ || this_thread().soft_depth > 0 || consteval_depth_ || (fn_ && fn_->constexpr_kind == 3) || unevaluated()) return c;
     if (cls->sd->polymorphic || !cls->sd->vbases.empty()) return c;
     Var* v = obj->kind == ExprKind::Var && same_type(obj->var->ty, cls) ? obj->var : nullptr;
     Expr* init = c;
@@ -342,7 +342,7 @@ void Parser::escalate() {
 }
 
 Expr* Parser::immediate_call(Expr* e) {
-    if (in_pattern_ || soft_depth > 0 || consteval_depth_ || unevaluated() || (fn_ && fn_->constexpr_kind == 3)) return e;
+    if (in_pattern_ || this_thread().soft_depth > 0 || consteval_depth_ || unevaluated() || (fn_ && fn_->constexpr_kind == 3)) return e;
     Type* t = e->ty;
     bool strict = !fn_ || fn_->constexpr_kind == 1 || (fn_->constexpr_kind == 0 && !fn_->cls && !fn_->tmpl_inst);
     if (!escalated_.empty() && escalated_.contains(e->fn)) {
@@ -781,7 +781,7 @@ __attribute__((noinline)) void Parser::brace_narrowing_check(Expr* x, const Type
 }
 
 bool Parser::distinct_pointees(Type* a, Type* b) {
-    if (!cxx() || (in_template_code() && !(soft_depth > 0 && !in_pattern_))) return false;
+    if (!cxx() || (in_template_code() && !(this_thread().soft_depth > 0 && !in_pattern_))) return false;
     auto plain = [](Type* t) { return t->kind == TypeKind::Ptr && !t->nullp && !t->mem_of && t->base; };
     a = Types::unqual(a), b = Types::unqual(b);
     if (!plain(a) || !plain(b)) return false;
@@ -1543,7 +1543,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
         if (Expr* c = str_view_compare(op, l, r, loc)) return c;
     if (int lk = ordering_kind(Types::unqual(unref(l->ty))), rk = ordering_kind(Types::unqual(unref(r->ty)));
         cxx() && op >= ExprKind::Eq && op <= ExprKind::Ge
-        && (lk >= 0 || rk >= 0) && !(in_runtime() && soft_depth == 0)) {
+        && (lk >= 0 || rk >= 0) && !(in_runtime() && this_thread().soft_depth == 0)) {
         Expr* o = lk >= 0 ? r : l;
         if ((lk < 0 || rk < 0) ? !is_class_like(o->ty) && !(o->kind == ExprKind::Int && o->ival == 0)
                                : op != ExprKind::Eq && op != ExprKind::Ne) {
@@ -1691,7 +1691,7 @@ Expr* Parser::binary_class_operands(ExprKind op, Expr*& l, Expr*& r, SrcLoc loc)
             check_scoped_enum_compare(op, l->ty, r->ty, loc);
         if ((l->ty->is_enum || r->ty->is_enum) && op >= ExprKind::Add && op <= ExprKind::BitXor
             && (scoped_enum(Types::unqual(l->ty)) || scoped_enum(Types::unqual(r->ty)))
-            && (!in_template_code() || (soft_depth > 0 && !sub_const))) [[unlikely]]
+            && (!in_template_code() || (this_thread().soft_depth > 0 && !sub_const))) [[unlikely]]
             fatal(loc, "no match for '{}' (operand types are '{}' and '{}')", op_name(op),
                   shown_type(Types::unqual(l->ty)), shown_type(Types::unqual(r->ty)));
     }
@@ -1807,7 +1807,7 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
             if (Type *pa = Types::unqual(lt->base), *pb = Types::unqual(rt->base);
                 pa != pb && !lt->nullp && !rt->nullp && pa->kind != TypeKind::Func && pb->kind != TypeKind::Func
                 && (cxx() ? (pa->kind == TypeKind::Void) != (pb->kind == TypeKind::Void)
-                                && !(in_template_code() && !(soft_depth > 0 && !in_pattern_))
+                                && !(in_template_code() && !(this_thread().soft_depth > 0 && !in_pattern_))
                           : !c_types_compatible(pa, pb))) {
                 u32 sa = pa->kind == TypeKind::Void || has_vla(pa) ? 1 : pa->size;
                 u32 sb = pb->kind == TypeKind::Void || has_vla(pb) ? 1 : pb->size;
@@ -1843,16 +1843,16 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         if (const Expr* o = Types::unqual(lt) == nullptr_type ? r : l;
             cxx() && (Types::unqual(lt) == nullptr_type) != (Types::unqual(rt) == nullptr_type) && !o->ty->is_ptr()
             && !o->ty->mem_of && !(o->kind == ExprKind::Int && (o->ival == 0 || o->vph()))
-            && (!in_template_code() || (soft_depth > 0 && !in_pattern_)))
+            && (!in_template_code() || (this_thread().soft_depth > 0 && !in_pattern_)))
             return soft_bad_operands(op, l, r, loc);
         if (const Expr* o = lt->is_ptr() ? r : l;
             cxx() && lt->is_ptr() != rt->is_ptr() && o->ty->is_integer() && !lt->mem_of && !rt->mem_of
             && Types::unqual(lt) != nullptr_type && Types::unqual(rt) != nullptr_type
             && !(o->kind == ExprKind::Int && ((o->ival == 0 && op <= ExprKind::Ne) || o->vph()))
-            && (!in_template_code() || (soft_depth > 0 && !in_pattern_)))
+            && (!in_template_code() || (this_thread().soft_depth > 0 && !in_pattern_)))
             return soft_bad_operands(op, l, r, loc);
         if (lt->is_ptr() != rt->is_ptr() && (lt->is_ptr() ? rt : lt)->is_float()
-            && (!in_template_code() || (soft_depth > 0 && !in_pattern_)))
+            && (!in_template_code() || (this_thread().soft_depth > 0 && !in_pattern_)))
             return soft_bad_operands(op, l, r, loc);
         if (cxx() && lt->is_ptr() && rt->is_ptr() && lt->base->is_struct() && rt->base->is_struct()
             && lt->base->sd != rt->base->sd && !lt->mem_of && !rt->mem_of) {
@@ -1893,7 +1893,7 @@ Expr* Parser::binary(ExprKind op, Expr* l, Expr* r, SrcLoc loc) {
         if (bool neg = r->ival < 0 && !rt->is_unsigned(); r->kind == ExprKind::Int && rt->is_integer()
             && (neg ? warn_on(Warn::ShiftCountNegative)
                     : u64(r->ival) >= int_width(t) && warn_on(Warn::ShiftCountOverflow))
-            && !bounds_quiet_ && !sfinae_ && !soft_depth && !in_runtime())
+            && !bounds_quiet_ && !sfinae_ && !this_thread().soft_depth && !in_runtime())
             warning(neg ? Warn::ShiftCountNegative : Warn::ShiftCountOverflow, loc, "{} shift count {}",
                     op == ExprKind::Shl ? "left" : "right", neg ? "is negative" : ">= width of type");
         Expr* c = r->kind == ExprKind::Int && rt->is_integer() && rt->size > 4 && r->ival != i32(r->ival)
@@ -2565,7 +2565,7 @@ Expr* Parser::assign(Expr* l, Expr* r, bool user) {
             || (l->kind == ExprKind::Deref && !(l->a->kind == ExprKind::Var && l->a->var->is_temp))))
         check_qual_drop(r, l->ty);
     Expr* lv = l->kind == ExprKind::Deref ? l->a : l;
-    if (l->ty->kind == TypeKind::Ptr && cxx() && soft_depth > 0 && lv->kind == ExprKind::Var && !lv->var->is_temp
+    if (l->ty->kind == TypeKind::Ptr && cxx() && this_thread().soft_depth > 0 && lv->kind == ExprKind::Var && !lv->var->is_temp
              && r->ty->kind == TypeKind::Ptr && !r->ty->nullp && !l->ty->mem_of && !r->ty->mem_of
              && ((similar_ptr(r->ty, l->ty) && !same_type(r->ty, l->ty) && !qual_converts(r->ty, l->ty))
                  || (l->ty->base->is_class() && r->ty->base->is_class() && l->ty->base->sd != r->ty->base->sd

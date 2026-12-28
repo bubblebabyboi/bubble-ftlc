@@ -6,7 +6,7 @@
 namespace Ftl {
 
 void Parser::note_unused_candidate(Var* v, usize from) {
-    if (!fn_ || in_runtime() || soft_depth > 0 || !v->name) return;
+    if (!fn_ || in_runtime() || this_thread().soft_depth > 0 || !v->name) return;
     StringView n = interner().name(v->name);
     if (n.empty() || n[0] == '_') return;
     for (usize k = pos_ > 2 ? pos_ - 2 : 0; knr_float_ && k < pos_ + 3 && k < toks_.size(); ++k)
@@ -18,7 +18,7 @@ void Parser::note_unused_candidate(Var* v, usize from) {
 }
 
 void Parser::check_assign_in_condition() {
-    if (in_runtime() || soft_depth > 0 || !is(Tok::LParen)) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !is(Tok::LParen)) return;
     usize seg_start = pos_ + 1, end = SIZE_MAX;
     for (usize i = pos_ + 1;; ++i) {
         Tok k = toks_[i].kind;
@@ -77,7 +77,7 @@ usize Parser::stmt_span_len(usize from) const {
 }
 
 void Parser::check_unreachable_after(usize at) {
-    if (in_runtime() || soft_depth > 0 || at >= toks_.size() || pos_ >= toks_.size()) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || at >= toks_.size() || pos_ >= toks_.size()) return;
     for (int guard = 0; guard < 16 && at < pos_; ++guard) {
         Tok k0 = toks_[at].kind;
         if (k0 == Tok::KwCase || k0 == Tok::KwDefault) {
@@ -234,7 +234,7 @@ void Parser::seen_names(const Vec<u32>& names, usize from, usize end) {
 }
 
 void Parser::finish_function_warnings(Func* f, Stmt* body, usize body_start, int errors_before) {
-    if (soft_depth > 0) return;
+    if (this_thread().soft_depth > 0) return;
     if (!self_called_.empty() && body && diag_error_events() == errors_before) check_infinite_recursion(f, body);
     if (!uninit_cands_.empty()) check_uninitialized(f, diag_error_events() == errors_before ? body : nullptr);
     if (w_thread_ && diag_error_events() == errors_before && !f->locals.empty()) check_joinable_threads(f, body_start);
@@ -415,7 +415,7 @@ bool Parser::nonneg_loop_counter(const Var* v) const {
 }
 
 void Parser::check_sign_compare(Expr* l, Expr* r, usize l_start, usize op_at) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || pos_ >= toks_.size()) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || pos_ >= toks_.size()) return;
     auto base = [](Type* t) { return t && t->kind == TypeKind::Ref ? t->base : t; };
     Type *lt = base(l->ty), *rt = base(r->ty);
     if (!lt || !rt || !lt->is_integer() || !rt->is_integer() || lt->kind == TypeKind::Bool
@@ -474,7 +474,7 @@ void Parser::check_type_limits(ExprKind op, Expr* l, Expr* r, usize l_start, usi
         if (!ot || !ot->is_integer() || (!ot->is_unsigned() && ot->size >= 4 && lit->ival >= INT32_MIN && lit->ival <= INT32_MAX))
             return;
     }
-    if (in_runtime() || soft_depth > 0 || !fn_ || in_template_code() || pos_ >= toks_.size() || pos_ <= op_at + 1)
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || in_template_code() || pos_ >= toks_.size() || pos_ <= op_at + 1)
         return;
     auto literal = [&](usize from, usize to, i64* v) {
         bool neg = to - from == 2 && toks_[from].kind == Tok::Minus;
@@ -620,7 +620,7 @@ void Parser::check_type_limits(ExprKind op, Expr* l, Expr* r, usize l_start, usi
 }
 
 void Parser::note_int_division(Expr* l, Expr* r, usize l_start, usize op_at) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || in_template_code() || pos_ <= op_at + 1) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || in_template_code() || pos_ <= op_at + 1) return;
     auto integral = [](const Expr* x) {
         const Type* t = x->ty && x->ty->kind == TypeKind::Ref ? x->ty->base : x->ty;
         return t && t->is_integer() && t->kind != TypeKind::Bool && !t->is_enum;
@@ -681,7 +681,7 @@ void Parser::check_int_division(Expr* e, Type* to) {
 }
 
 void Parser::check_sizeof_pointer(Var* v, usize sizeof_at) {
-    if (!warn_on(Warn::SizeofPointer) || soft_depth > 0 || in_template_code() || !v->name || pos_ >= toks_.size())
+    if (!warn_on(Warn::SizeofPointer) || this_thread().soft_depth > 0 || in_template_code() || !v->name || pos_ >= toks_.size())
         return;
     usize name_at = sizeof_at + 1;
     bool paren = toks_[name_at].kind == Tok::LParen;
@@ -770,7 +770,7 @@ void Parser::check_sizeof_pointer(Var* v, usize sizeof_at) {
 }
 
 void Parser::check_reorder(Type* cls, const Vec<Var*>& params, const Vec<MemInitAt>& inits) {
-    if (in_runtime() || soft_depth > 0 || in_template_code() || !cls->sd) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || in_template_code() || !cls->sd) return;
     const Vec<Field>& fs = cls->sd->fields;
     auto index = [&](u32 sym) -> i64 {
         for (usize i = 0; i < fs.size(); ++i)
@@ -1078,7 +1078,7 @@ void Parser::check_uninitialized(Func* f, Stmt* body) {
         vs.push_back(c.v);
     }
     uninit_cands_.resize(w);
-    if (vs.empty() || !body || soft_depth > 0 || in_template_code() || in_runtime()) return;
+    if (vs.empty() || !body || this_thread().soft_depth > 0 || in_template_code() || in_runtime()) return;
     uninit_block(body, vs);
 }
 
@@ -1159,7 +1159,7 @@ void Parser::uninit_after(Var* v, const Vec<Stmt*>& rest) {
 }
 
 void Parser::check_joinable_threads(Func* f, usize body_start) {
-    if (in_runtime() || in_template_code() || soft_depth > 0) return;
+    if (in_runtime() || in_template_code() || this_thread().soft_depth > 0) return;
     usize end = min(pos_, toks_.size());
     for (const Var* v : f->locals) {
         Type* t = v->ty;
@@ -1477,7 +1477,7 @@ bool Parser::only_read(u32 sym, usize from, usize to) const {
 }
 
 void Parser::check_range_copy(u32 name, usize name_at) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || fn_->inst_depth || !name) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || fn_->inst_depth || !name) return;
     Var* v = nullptr;
     for (usize i = fn_->locals.size(); i-- > 0 && !v;)
         if (fn_->locals[i] && fn_->locals[i]->name == name) v = fn_->locals[i];
@@ -1501,7 +1501,7 @@ void Parser::check_range_copy(u32 name, usize name_at) {
 }
 
 void Parser::check_return_move() {
-    if (in_runtime() || soft_depth > 0 || !fn_ || fn_->inst_depth || pos_ + 6 >= toks_.size()) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || fn_->inst_depth || pos_ + 6 >= toks_.size()) return;
     usize k = pos_;
     if (toks_[k].kind == Tok::Ident && toks_[k].sym == S_std && toks_[k + 1].kind == Tok::ColonColon)
         k += 2;
@@ -1528,7 +1528,7 @@ void Parser::check_return_move() {
 }
 
 void Parser::check_endl_in_loop(usize from) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || from >= toks_.size()) return;
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || from >= toks_.size()) return;
     Tok k = toks_[from].kind;
     if (k != Tok::KwFor && k != Tok::KwWhile && k != Tok::KwDo) return;
     static const u32 endl = interner().intern("endl");
@@ -1630,7 +1630,7 @@ static bool copy_observable(const Type* t, int depth) {
 }
 
 void Parser::check_costly_statement(usize at) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || fn_->inst_depth || fn_->runtime || at + 5 >= pos_
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || fn_->inst_depth || fn_->runtime || at + 5 >= pos_
         || pos_ > toks_.size())
         return;
     if (fn_->cls && fn_->cls->is_struct() && fn_->cls->sd && fn_->cls->sd->tmpl) return;
@@ -1805,7 +1805,7 @@ void Parser::check_costly_statement(usize at) {
 }
 
 void Parser::check_pointless_move(usize move_at) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || fn_->inst_depth || fn_->runtime || move_at + 3 >= toks_.size())
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || fn_->inst_depth || fn_->runtime || move_at + 3 >= toks_.size())
         return;
     if (fn_->cls && fn_->cls->is_struct() && fn_->cls->sd && fn_->cls->sd->tmpl) return;
     if (fn_->cls && fn_->cls->is_struct() && fn_->cls->sd && fn_->cls->sd->is_closure) {
@@ -1863,7 +1863,7 @@ void Parser::check_pointless_move(usize move_at) {
 }
 
 void Parser::check_range_conv(Type* decl_ty, Expr* el) {
-    if (in_runtime() || soft_depth > 0 || !fn_ || fn_->inst_depth || fn_->runtime || decl_ty->kind != TypeKind::Ref)
+    if (in_runtime() || this_thread().soft_depth > 0 || !fn_ || fn_->inst_depth || fn_->runtime || decl_ty->kind != TypeKind::Ref)
         return;
     if (fn_->cls && fn_->cls->is_struct() && fn_->cls->sd && fn_->cls->sd->tmpl) return;
     Type* b = decl_ty->base;
@@ -2054,7 +2054,7 @@ void Parser::note_user_of(Func* f) {
         uses_.push_back({fn_, f, unevaluated() ? Use::Unevaluated : Use::Call});
         if (!w_unused_fn_ || f->runtime) return;
     }
-    if (soft_depth > 0) return;
+    if (this_thread().soft_depth > 0) return;
     Func* by = fn_ && !in_runtime() && fn_ != global_init_ ? fn_ : sole_user_many;
     if (!f->sole_user) f->sole_user = by;
     else if (f->sole_user != by) f->sole_user = sole_user_many;

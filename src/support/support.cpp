@@ -18,8 +18,22 @@
 
 namespace Ftl {
 
-thread_local Arena thread_arena;
-Arena& arena() { return thread_arena; }
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+// The first call comes from the first `new`, before there is a second thread.
+[[gnu::noinline, gnu::cold]] ThreadState& make_thread_state() {
+    if (!thread_state_key) {
+        pthread_key_t key;
+        if (pthread_key_create(&key, nullptr) != 0) std::abort();
+        thread_state_key = key;
+    }
+    void* p = pthread_getspecific(thread_state_key);
+    // Never freed: what a thread destroys at its end still gives its memory back here.
+    if (!p && (!(p = std::calloc(1, sizeof(ThreadState))) || pthread_setspecific(thread_state_key, p) != 0)) std::abort();
+    return *static_cast<ThreadState*>(p);
+}
+#else
+thread_local constinit ThreadState thread_state{};
+#endif
 namespace {
 char* map_aligned_chunks(usize n) {
     constexpr usize size = arena_chunk_size;
@@ -375,11 +389,11 @@ template <class F>
 static void catch_worker_fatal(F&& fn) {
     if (worker_fatal_jmp) return fn();
     jmp_buf here;
-    u32 n_undo = undo_log.n;
+    u32 n_undo = this_thread().undo_log.n;
     if (!setjmp(here)) {
         worker_fatal_jmp = &here;
         fn();
-    } else undo_log.replay(n_undo);
+    } else this_thread().undo_log.replay(n_undo);
     worker_fatal_jmp = nullptr;
 }
 void run_on_workers(usize extra, const Function<void()>& job) {
@@ -437,8 +451,8 @@ void TaskQueue::run(DeferredTask& t) {
     jmp_buf* outer = worker_fatal_jmp;
     jmp_buf here;
     volatile bool failed = false;
-    u32 n_undo = undo_log.n;
-    if (setjmp(here)) failed = true, undo_log.replay(n_undo);
+    u32 n_undo = this_thread().undo_log.n;
+    if (setjmp(here)) failed = true, this_thread().undo_log.replay(n_undo);
     else {
         worker_fatal_jmp = &here;
         t.fn();
@@ -660,16 +674,15 @@ void prefault(void* p, usize bytes) {
     });
 }
 
-thread_local uptr stack_floor = 0;
 void set_stack_floor(usize stack_size) {
     char probe = 0;
     usize reserve = min(usize{4} << 20, stack_size / 2);
     uptr at = reinterpret_cast<uptr>(&probe);
-    stack_floor = stack_size > reserve && at > stack_size ? at - (stack_size - reserve) : 0;
+    this_thread().stack_floor = stack_size > reserve && at > stack_size ? at - (stack_size - reserve) : 0;
 }
 void stack_overflow(SrcLoc loc) {
-    stack_floor = 0;
-    soft_depth = 0;
+    this_thread().stack_floor = 0;
+    this_thread().soft_depth = 0;
     recover_jmp = nullptr;
     fatal(loc, "expressions or statements nested too deeply in this function (they exceed the compiler's stack)");
 }
@@ -728,15 +741,11 @@ int run_with_large_stack(usize bytes, int (*fn)(void*), void* arg) {
 
 Interner global_interner;
 
-thread_local jmp_buf* soft_jmp;
-thread_local UndoLog undo_log;
 void UndoLog::grow() {
     cap = cap ? cap * 2 : 64;
     at = static_cast<Entry*>(std::realloc(at, cap * sizeof(Entry)));
     if (!at) fatal("out of memory");
 }
-
-thread_local int soft_depth = 0;
 
 void append_shown_name(String& out, StringView name) {
     auto digit = [](char c) { return c >= '0' && c <= '9'; };
@@ -902,27 +911,14 @@ String current_dir() {
 #include <malloc.h>
 #endif
 namespace {
-constexpr usize small_max = 1024, small_classes = small_max / 16;
-// Larger blocks also come from the chunks on a Mac, where a thread has touched them already: four sizes for each power of
-// two.
-#if defined(__APPLE__)
-constexpr usize medium_max = usize{128} << 10;
-#else
-constexpr usize medium_max = small_max;
-#endif
-constexpr usize medium_classes = 4 * usize(std::bit_width(medium_max) - std::bit_width(small_max));
-struct FreeBlock { FreeBlock* next; };
-// In one object: a Mac calls a function to find each thread-local one.
-struct ThreadHeap {
-    char* at;
-    char* end;
-    FreeBlock* free_list[small_classes + medium_classes + 1];
-};
-thread_local ThreadHeap thread_heap;
+using Ftl::ThreadHeap;
+using FreeBlock = ThreadHeap::FreeBlock;
+constexpr usize small_max = ThreadHeap::small_max, small_classes = ThreadHeap::small_classes;
+constexpr usize medium_max = ThreadHeap::medium_max;
 
 // A block of `cls` that takes `size` bytes with its header, or null if that would give up much of the present chunk.
 inline void* take_block(usize cls, usize size) {
-    ThreadHeap& t = thread_heap;
+    ThreadHeap& t = Ftl::this_thread().heap;
     if (FreeBlock* b = t.free_list[cls]) {
         t.free_list[cls] = b->next;
         return b;
@@ -977,7 +973,7 @@ inline void ftl_release(void* p) {
         return;
     }
     FreeBlock* b = static_cast<FreeBlock*>(p);
-    FreeBlock*& list = thread_heap.free_list[cls];
+    FreeBlock*& list = Ftl::this_thread().heap.free_list[cls];
     b->next = list;
     list = b;
 }

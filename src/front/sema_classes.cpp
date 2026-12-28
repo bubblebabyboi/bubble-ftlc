@@ -1375,7 +1375,7 @@ Func* Parser::access_context() {
 }
 
 bool Parser::ns_scope_access() {
-    return fn_ && fn_ == global_init_ && cxx() && soft_depth == 0 && !in_pattern_ && !in_runtime()
+    return fn_ && fn_ == global_init_ && cxx() && this_thread().soft_depth == 0 && !in_pattern_ && !in_runtime()
         && !default_arg_fn_ && !explicit_inst_;
 }
 
@@ -3774,7 +3774,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                 Var* sv_this = this_var_;
                 SoftMark m;
                 soft_enter(m);
-                if (loud) --soft_depth;
+                if (loud) --this_thread().soft_depth;
                 jmp_buf* sv_rec = loud ? exchange(recover_jmp, &m.jmp) : recover_jmp;
                 bool done = false;
                 sure_fail_ = false;
@@ -3787,7 +3787,7 @@ Type* Parser::class_body(Type* st, u32 name) {
                     done = !sfinae_fail_;
                 }
                 recover_jmp = sv_rec;
-                if (loud) ++soft_depth;
+                if (loud) ++this_thread().soft_depth;
                 soft_leave(m, false, false);
                 cur_class_ = sv_cls, this_var_ = sv_this;
                 return done || !sure_fail_;
@@ -5653,7 +5653,7 @@ Expr* Parser::construct_impl(Type* cls, Expr* obj, Vec<Expr*>& args, SrcLoc loc,
         erase_if(ctors, [](Func* m) { return m->is_explicit; });
     }
     else if (implicit && !copy && !ctors.empty() && args.size() == 1 && args[0]->kind != ExprKind::InitList
-             && (!in_template_code() || soft_depth > 0) && cxx()) {
+             && (!in_template_code() || this_thread().soft_depth > 0) && cxx()) {
         if (conv_ctx_.e == args[0]) conversion_error(args[0], cls);
         diag_kind(DiagKind::FailedConversion, {{DiagEntity::Type, args[0]->ty}, {DiagEntity::Type, cls}});
         fatal(args[0]->loc.line ? args[0]->loc : loc, "cannot convert '{}' to '{}' in initialization",
@@ -6452,7 +6452,7 @@ Expr* Parser::copy_into(Expr* dst, Expr* src, SrcLoc loc, bool construct, InitKi
         && special_deleted(cls, construct, mv);
     if (cxx() && cls->is_struct() && cls->sd && (xv || xpart || !ms)
         && special_deleted(cls, construct, dmv) && (mv || !xpart || special_deleted(cls, construct, false))
-        && (soft_depth > 0 || !by_parts())
+        && (this_thread().soft_depth > 0 || !by_parts())
         && !(del_xv && (!in_runtime() || (construct && cls->sd->user_class && template_moves(cls)))
              && member_template_takes(cls, construct, dst, src, mv, false))) {
         if (!loc.line && elem_copy_use_.whole && elem_copy_use_.src && elem_copy_use_.src->loc.line)
@@ -7513,7 +7513,7 @@ void Parser::method_body(Func* f, Vec<Var*>& params, Type* cls) {
     if (!synthesized) outer->list().push_back(function_block(fn_depth));
     dtor_fn_ = sv_dtor_fn;
     dtor_live_mark_ = SIZE_MAX;
-    if (!self_called_.empty() && !synthesized && !f->is_ctor && !in_runtime() && soft_depth == 0) [[unlikely]]
+    if (!self_called_.empty() && !synthesized && !f->is_ctor && !in_runtime() && this_thread().soft_depth == 0) [[unlikely]]
         check_infinite_recursion(f, outer->list().back());
     ctor_live_mark_ = SIZE_MAX;
     if (track_members) {
