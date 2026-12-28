@@ -1,9 +1,9 @@
 # What makes it faster
 
 Upstream FTLC is already fast. bubble-ftlc makes it faster on Apple silicon Macs without giving up any optimization. The
-programs it writes do the same as upstream's, and most are identical, byte for byte. There are two exceptions: programs with
-[tables of function pointers](#calls-through-tables-of-pointers), and the header cache, which can change the order of
-functions and data.
+programs it writes do the same as upstream's, and most are identical, byte for byte. There are three exceptions: programs with
+[tables of function pointers](#calls-through-tables-of-pointers), a few functions of large programs where the optimizer
+[starts with fewer phis](#fewer-phis), and the header cache, which can change the order of functions and data.
 
 Together the changes take about 26% off a full compile. After an edit, a program with large headers compiles 2 to 3
 times as fast as with upstream's compiler, and `ftlc run` is 5 to 7 times as fast. With longer pauses between the edits
@@ -33,6 +33,24 @@ Time to compile again after a small edit, on an Apple M4 (median of 15), with bu
 The first compile of a file takes as long as before. The helper then works for about as long as one compile, in the
 background.
 
+### Large programs after an edit
+
+In a large program the helper itself had work left after an edit, even though nearly nothing had changed:
+
+- It compiled some functions again that were the same as before: those with constants that the optimizer made for them, and
+  those that name a string out of a table or call `memset`. In SQLite these were 5 of 2,169 functions, but one has 11,000 instructions.
+- It read a large file while it was still being written, and had to start over.
+- A command sent the whole text of the file to ask whether its program was ready. Now it sends a hash.
+
+Time of a compile after a small edit of SQLite's `shell.c` at `-O3` on an otherwise idle M4 (median of 7, two series):
+
+| When | Before | Now |
+|---|--:|--:|
+| 0.3 s after the save | 9.8 to 10.4 ms | **2.8 to 3.1 ms** |
+| right after the save | 91 to 132 ms | **63 to 64 ms** |
+
+nlohmann/json and Lua at `-O0` take 5 to 11% less time right after a save, and about as long as before 0.3 s after it.
+
 ### An idle Mac kept awake
 
 A Mac with nothing to do slows its processor down within 0.2 seconds. The next command then starts on a slow processor: on an
@@ -51,7 +69,8 @@ Time of a compile after a small edit on an otherwise idle M4 (median of 7), head
 | SQLite | `-O3` | 0.3 s after the save | 14.6 ms | **9.6 ms** |
 | SQLite | `-O3` | right after the save | 121 ms | 121 ms |
 
-SQLite right after a save varied too much to show a gain: from 104 to 166 ms, and from 90 to 122 ms when kept awake.
+SQLite right after a save varied too much to show a gain: from 104 to 166 ms, and from 90 to 122 ms when kept awake. Its two
+rows are from before [the change for large programs](#large-programs-after-an-edit).
 
 The core that waits takes about 0.4 W. On a Mac that is busy with other programs nothing is gained, because its processor is
 fast already, and the helper does not keep it awake. Waking up now and then is not enough: a core that was awake 40% of the
@@ -193,8 +212,15 @@ the instructions of every compile, and about 1% of the time.
 A program such as SQLite calls hundreds of functions through tables of pointers. FTLC makes one function for each such table that picks
 the target. It also made a small extra function for each target, for a jump table that only x86-64 and WebAssembly use: 2,121 of the
 5,653 functions in SQLite at `-O0`. On arm64 they are now left out, and the picking function calls the target itself. On
-an M4 SQLite compiles in 6% less time and Lua in up to 6% less, and SQLite itself runs with 1 to 3% fewer cycles. This is
-the one change so far after which full compiles write other bytes than upstream's.
+an M4 SQLite compiles in 6% less time and Lua in up to 6% less, and SQLite itself runs with 1 to 3% fewer cycles.
+
+### Fewer phis
+
+Before the optimizer works on a function, its local variables become values, with a phi wherever two paths bring different ones.
+Many of these phis were only read by each other, and the next step removed them: 18% of them in SQLite at `-O3`, 40% in
+{fmt}. They are no longer made. The steps after that see a slightly different function now and then, so its code can differ
+from upstream's: 1 of the 4,179 functions in SQLite, 13 of 7,026 in ftlc. The memory of the syntax tree is also used again for
+what comes next, which saves 6 to 11% of the page faults. Both together take 0.3% off a full compile.
 
 ### Less repeated work for templates and exceptions
 

@@ -97,7 +97,7 @@ The script for the `ftlc run` table is not in this repository. The one for the o
 - **No caches**, so no header cache either, and no precompiled headers.
 - **Same output:** in the version measured here, FTLC and bubble-ftlc wrote identical programs for all nine codebases at
   `-O0`, `-O3` and `-Os`. Newer versions write other bytes for programs with tables of function pointers, such as SQLite, Lua
-  and zstd. The header cache can change the order of functions and data.
+  and zstd, and for a few functions of other large programs. The header cache can change the order of functions and data.
 
 | Compiler | Version |
 |---|---|

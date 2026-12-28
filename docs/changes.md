@@ -4,7 +4,7 @@
 
 Based on FTLC 0.4.26. The programs it writes do the same as upstream's, with the same optimizations. Most are identical, except
 that programs with tables of function pointers call through them [in a shorter way](speed.md#calls-through-tables-of-pointers),
-and that the [header cache](command-line.md#the-header-cache) can change the order of functions and data.
+that a few functions of large programs [differ a little](speed.md#fewer-phis), and that the [header cache](command-line.md#the-header-cache) can change the order of functions and data.
 
 - A changed file compiles again with its headers already read, on by default on a Mac. This also works with `-c`, and for
   programs of several files, where the other files are kept too (in C++, those that come before the changed one). Functions that did not change keep their machine code.
@@ -33,7 +33,7 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
 - Functions in tables of pointers are called directly on arm64, without a small extra function for each.
 - A command whose program is ready asks the helper with a hash of the file, not with the whole text: 3 ms for SQLite, not 10.
 - A large file that is saved in pieces no longer makes the helper start too early, and it reuses the code of every function
-  that did not change, also of those with tables and constants of their own: SQLite at `-O3` right after a save takes 67 ms, not 90.
+  that did not change, also of those with tables and constants of their own: SQLite at `-O3` right after a save takes 63 ms, not 91 to 132.
 - Less repeated work for templates, and several threads find out which functions can throw.
 - The search for names that nothing declares goes over a C++ program once, on several threads. The functions that make calls through
   pointers are built once for all files of a C program.
