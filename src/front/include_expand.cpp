@@ -135,6 +135,18 @@ StringView read_included_file(const char* path, String& owned) {
     return owned;
 }
 
+// The directives of a file: the lines that start with '#', after blanks and comments.
+enum MarkKind : u8 { MarkIf, MarkIfValue, MarkElse, MarkEndif, MarkDefine, MarkInclude, MarkOdd };
+struct Mark {
+    u32 at, size, line;
+    MarkKind kind;
+};
+struct Marks {
+    Vec<Mark> list;
+    u32 lines = 0;
+    bool open = false, done = false;
+};
+
 // What several threads read before the main one asks for it. It saves time and decides nothing: what is not here is read
 // in the ordinary way.
 struct ReadAhead {
@@ -146,7 +158,7 @@ struct ReadAhead {
         usize size = 0;                      // Of a plain file.
         String canonical;                    // For a source.
         String text;                         // For a source as source_text gives it, else without a byte order mark.
-        DirectiveMarks::Marks marks;         // Of the text, if they are done.
+        Marks marks;                         // Of the text, if they are done.
     };
     UnorderedMap<String, File> files;
     Vec<File> sources;
@@ -581,18 +593,8 @@ struct IncludeText {
     }
 };
 
-// The directives of a file: the lines that start with '#', after blanks and comments.
+// Finds them.
 struct DirectiveMarks {
-    enum MarkKind : u8 { MarkIf, MarkIfValue, MarkElse, MarkEndif, MarkDefine, MarkInclude, MarkOdd };
-    struct Mark {
-        u32 at, size, line;
-        MarkKind kind;
-    };
-    struct Marks {
-        Vec<Mark> list;
-        u32 lines = 0;
-        bool open = false, done = false;
-    };
     static bool blank_char(char c) { return c == ' ' || c == '\t' || c == '\f' || c == '\v'; }
     static u32 first_bytes(StringView s) {
         u32 v = 0;
@@ -769,8 +771,8 @@ void read_ahead(const Vec<const char*>& sources, const Vec<String>& dirs, usize 
             return true;
         };
         DirectiveMarks::mark_directives(f.text, 0, f.text.size(), false, f.marks);
-        for (const DirectiveMarks::Mark& m : f.marks.list) {
-            if (m.kind != DirectiveMarks::MarkInclude) continue;
+        for (const Mark& m : f.marks.list) {
+            if (m.kind != MarkInclude) continue;
             StringView rest = StringView(f.text).substr(m.at, m.size);
             StringView name;
             bool angle, next;

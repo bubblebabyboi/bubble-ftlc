@@ -8400,7 +8400,7 @@ bool Parser::asks_unfinished(usize from, usize end, bool pointers, bool named) c
         if (!pointers && (after == Tok::Star || after == Tok::Amp || after == Tok::AmpAmp)) continue;
         const u32 s = toks_[k].sym;
         const Entry* e = lookup(s);
-        if (e && e->kind == EntryKind::Var && static_cast<const Var*>(e->p)->late) return true;
+        if (e && e->kind == EntryKind::Var && static_cast<const Var*>(e->p)->late()) return true;
         if (e && e->kind == EntryKind::Type) {
             const Type* t = static_cast<const Type*>(e->p);
             const bool other = after == Tok::Lt && t->is_struct() && other_args(k + 1, t->sd);

@@ -430,7 +430,6 @@ struct TokenBytes {
     // Not set, so that a large Vec of them costs nothing before it is written, side by side.
     TokenBytes() {}
     alignas(Token) unsigned char b[sizeof(Token)];
-    TokenBytes() {}
 };
 static bool lex_chunked(
     const char* b, const char* e, LexResult& out, Vec<Token>& raw, Vec<TokenBytes>& store,

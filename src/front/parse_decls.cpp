@@ -5803,7 +5803,7 @@ void Parser::top_level() {
                 if (t->is_struct() && t->sd && t->sd->tmpl)
                     for (auto& [sym, g] : t->sd->statics) {
                         g->referenced = true;
-                        if (g->late) read_late_static(g);
+                        if (g->late()) read_late_static(g);
                     }
                 auto make = [&](auto& self, Type* c) -> void {
                     complete_lazy(c);
@@ -7073,8 +7073,8 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
         load_variable(g->name, g->ty, false, g->is_const, dloc, g);
         return;
     }
-    if (cxx() && (g->has_init || g->late) && is(Tok::Semi)) return;
-    g->late = nullptr;
+    if (cxx() && (g->has_init || g->late()) && is(Tok::Semi)) return;
+    g->set_late(nullptr);
     if (accept(Tok::Assign) || is(Tok::LBrace)) init = initializer();
     else if (is(Tok::LParen)) args = parse_args(), paren = true, drop_string_allocator(g->ty, args);
     if (paren && args.size() == 1 && g->ty->kind == TypeKind::Ref) init = args[0], paren = false;

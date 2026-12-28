@@ -3642,7 +3642,7 @@ bool Parser::names_user_type(Type* t, int depth) const {
         const bool library = (sd->tmpl && sd->tmpl->runtime) || (sd->spec_of && sd->spec_of->runtime) || t->is_owning() || sd->str_view;
         if (!library && (sd->tmpl || sd->spec_of || sd->user_class || sd->is_closure || !sd->complete)) return true;
         for (const auto& [sym, a] : sd->bindings)
-            if ((a.ty && names_user_type(a.ty, depth + 1)) || (a.tt && !a.tt->runtime)) return true;
+            if ((a.ty && names_user_type(a.ty, depth + 1)) || (a.tt() && !a.tt()->runtime)) return true;
         return sd->outer && names_user_type(sd->outer, depth + 1);
     }
     if (t->mem_of && names_user_type(t->mem_of, depth + 1)) return true;

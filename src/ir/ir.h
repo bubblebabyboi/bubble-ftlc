@@ -487,8 +487,6 @@ struct Function {
     bool is_runtime = false;
     bool c_runtime = false;
     bool fnptr_thunk = false;
-    // A dispatcher with enough targets for a table, on a target that has no use for one.
-    bool fnptr_many = false;
     bool fnptr_unchecked = false;
     bool undefined = false;
     bool undefined_called = false;
@@ -512,6 +510,8 @@ struct Function {
     bool never_entered = false;
     bool weak_inline : 1 = false;
     bool no_popcnt : 1 = false;
+    // A dispatcher with enough targets for a table, on a target that has no use for one.
+    bool fnptr_many : 1 = false;
     bool exc_entry_clear = false;
     bool keeps_exc_flag = false;
     bool exc_always = false;
@@ -590,7 +590,7 @@ struct Function {
     }
 };
 #ifndef FTL_CHECKED
-static_assert(sizeof(void*) != 8 || sizeof(Function) == 480 + sizeof(String), "Function: 504 bytes (ftlc)");
+static_assert(sizeof(void*) != 8 || sizeof(Function) == 488 + sizeof(String), "Function: 512 bytes (ftlc)");
 #endif
 [[nodiscard, gnu::always_inline]] inline usize id_count(const Function& f, const Inst*) { return usize(f.next_id); }
 [[nodiscard, gnu::always_inline]] inline usize id_count(const Function& f, const Block*) { return f.blocks.size(); }

@@ -1489,7 +1489,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     Expr* field_init(const Field& f, Type* cls = nullptr);
     void check_field_init(Field& f, Type* cls, bool report);
     bool init_may_throw(Field& f, Type* cls) {
-        if (exchange(f.init_waits, false)) [[unlikely]] check_field_init(f, cls, false);
+        if (f.init_waits) [[unlikely]] f.init_waits = false, check_field_init(f, cls, false);
         return f.init_throws || (f.init && !no_throw(f.init));
     }
     Expr* field_init_on(const Field& f, Type* cls, Expr* obj, Expr*& seq, SrcLoc loc);

@@ -473,7 +473,6 @@ struct Var {
     i64 const_value = 0;
     Var* alias = nullptr;
     Var* at_ptr = nullptr;
-    const struct LateStatic* late = nullptr;  // a static member whose initializer has not been read yet
     struct Reloc {
         u32 offset;
         i32 string_index;
@@ -486,6 +485,7 @@ struct Var {
         const struct Field* bf = nullptr;
         Type* sb_decl_ty = nullptr;
         Var* dtor_flag = nullptr;
+        const struct LateStatic* late = nullptr;  // a static member whose initializer has not been read yet
         Vec<u8> data;
         Vec<Reloc> relocs;
         u32 reloc_count = 0;
@@ -498,6 +498,10 @@ struct Var {
     const struct Field* bf() const { return rare.get().bf; }
     Type* sb_decl_ty() const { return rare.get().sb_decl_ty; }
     Var* dtor_flag() const { return rare.get().dtor_flag; }
+    const struct LateStatic* late() const { return rare.get().late; }
+    void set_late(const struct LateStatic* l) {
+        if (l || late()) rare.own().late = l;
+    }
     const Vec<u8>& cdata() const { return rare.get().data; }
     const Vec<Reloc>& crelocs() const { return rare.get().relocs; }
     const Vec<u8>& data() const { return cdata(); }
@@ -751,7 +755,7 @@ struct Func {
     }
 };
 
-static_assert(sizeof(void*) != 8 || sizeof(Func) == 264);
+static_assert(sizeof(void*) != 8 || sizeof(Func) == 272);
 
 inline MethodList::AllIter& MethodList::AllIter::operator++() {
     for (m = m ? m->next_overload : nullptr; !m && !(++it == End{});) m = *it;

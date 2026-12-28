@@ -1259,7 +1259,7 @@ Expr* Parser::static_member(Type* cls, u32 name, SrcLoc loc) {
     complete_lazy(cls);
     if (i64 i = static_slot(cls->sd, name, false); i >= 0) {
         Var* v = cls->sd->statics[i].second;
-        if (v->late && (!(unevaluated() || in_requires_) || v->ty->kind == TypeKind::Array)) [[unlikely]]
+        if (v->late() && (!(unevaluated() || in_requires_) || v->ty->kind == TypeKind::Array)) [[unlikely]]
             read_late_static(v);
         if (v->ty->kind == TypeKind::Array && v->ty->count == Type::unknown_count) [[unlikely]] read_array_bound(v);
         if (v->const_init) {
@@ -1997,7 +1997,8 @@ bool Parser::reads_var(Expr* e, const Var* g, bool deref) {
 }
 
 void Parser::read_late_static(Var* g) {
-    const LateStatic* l = exchange(g->late, nullptr);
+    const LateStatic* l = g->late();
+    g->set_late(nullptr);
     if (this_thread().soft_depth == 0) return late_static_value(g, *l);
     jmp_buf here, *saved = this_thread().soft_jmp;
     this_thread().soft_jmp = &here;
@@ -2007,7 +2008,7 @@ void Parser::read_late_static(Var* g) {
         return;
     }
     this_thread().soft_jmp = saved;
-    g->late = l;
+    g->set_late(l);
     longjmp(*saved, 1);
 }
 
@@ -3406,9 +3407,9 @@ Type* Parser::class_body(Type* st, u32 name) {
                             && ft->kind != TypeKind::Dep && late_statics && !in_pattern_ && !at_load()
                         ? initializer_end(pos_) : 0;
                     end && ends(end) && asks_unfinished(pos_, end, true, true)) {
-                    g->late = arena().make<LateStatic>(st, pos_, global_init_func(), cur_ns_, how);
+                    g->set_late(arena().make<LateStatic>(st, pos_, global_init_func(), cur_ns_, how));
                     g->ty = ft;
-                    g->data.assign(ft->size, 0);
+                    g->data().assign(ft->size, 0);
                     pos_ = end;
                     prog_.globals.push_back(g);
                     name_static();
