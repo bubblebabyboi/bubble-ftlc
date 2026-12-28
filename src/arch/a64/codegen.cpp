@@ -94,9 +94,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
     FuncGen(Function& f, const Module& m, FuncCode& out, bool optimized, bool long_branches)
         : FuncAlloc(f, false), mod_(m), out_(out), a_(out.a), optimized_(optimized), long_(long_branches) {
         rf_ = &a64_register_file();
+        spares([](auto&... c) { borrow_bundle(c...); });
     }
     ~FuncGen() {
+        spares([](auto&... c) { give_back_bundle(c...); });
         if (spare_intervals().empty()) swap(spare_intervals(), intervals_);
+    }
+    template <class F>
+    void spares(F&& f) {
+        f(skip_, post_, ccmp_, chain_, fixes_, block_pos_, alloca_off_, fwd_, allocas_, materials_, frame_need_, loc_, pos_,
+          block_from_, block_to_, live_idx_, live_val_, live_in_, call_positions_, call_insts_, fixed_insts_, uses_.start,
+          uses_.list, remat_, seg_at_, slot_of_, block_segs_, pre_loads_, entry_loads_, home_loc_, child_at_p_, child_at_s_,
+          split_home_, def_slot_, inst_of_, split_stamp_, outer_of_, call_freq_, call_block_, call_saves_, save_stamp_,
+          block_regions_, spill_at_);
     }
 
     bool out_of_range = false;
@@ -140,7 +150,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool facts_ = false, has_call_ = false, needs_fp_ = false, stack_params_ = false;
     Inst* tail_ret_ = nullptr;
     bool small_ = false;
-    Scratch<Vec<Inst*>> allocas_, materials_;
+    Vec<Inst*> allocas_, materials_;
     Vec<u32> saved_int_, saved_fp_;
 
     bool folded(usize id) const { return skip_[id] != Fold::None; }
