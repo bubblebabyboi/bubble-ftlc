@@ -3340,7 +3340,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         }
     }
     if (lo.reached) report_unused_functions(prog, reached);
-    if (undefined_uses.empty()) release_ast();
+    if (undefined_uses.empty()) release_ast(opt.opt_level > 0);
     auto t3 = stamp();
     Ftl::LoopStats l3 = loops();
 
@@ -3393,7 +3393,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
             link_again(prog, undefined_uses);
             IR::report_undefined(prog, undefined_uses, lo.units);
         }
-        release_ast();
+        release_ast(opt.opt_level > 0);
     }
     auto t4 = stamp();
     Ftl::LoopStats l4 = loops();

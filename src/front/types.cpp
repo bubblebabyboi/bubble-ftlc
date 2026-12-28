@@ -16,8 +16,10 @@ void* AstArena::refill(usize size, usize align) {
     cur = p + size;
     return reinterpret_cast<void*>(p);
 }
-void release_ast() {
-    for (auto [m, n] : ast_arena.chunks) release_arena_chunk(m, n);
+void release_ast(bool optimize) {
+    // Without optimization the rest of the compile needs about half as much memory.
+    const usize count = ast_arena.chunks.size(), first = optimize ? 0 : count / 2;
+    for (usize k = 0; k < count; ++k) release_arena_chunk(ast_arena.chunks[k].first, ast_arena.chunks[k].second, k >= first);
     ast_arena = AstArena{};
 }
 Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(v); }
