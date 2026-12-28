@@ -2,10 +2,13 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 // What templates ask about classes, and when. FTLC gave another answer to each of these once, without a message.
+#include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 template <class T, class = void> struct has_size : std::false_type {};
 template <class T> struct has_size<T, std::void_t<decltype(std::declval<const T&>().size())>> : std::true_type {};
@@ -154,9 +157,26 @@ static void later_functions() {
     std::printf("%d %d %d %d\n", can_later<int>, can_later<Runner>, calls_later(1), calls_later(Runner()));
 }
 
+// Algorithms of std::ranges by their short names, with {} and members as arguments.
+namespace short_names { using std::ranges::max_element; using std::ranges::stable_sort; }
+using short_names::stable_sort;
+struct Item { int rank, id; };
+
+static void short_range_names() {
+    using std::ranges::find;
+    std::vector<Item> items{{2, 0}, {1, 1}, {2, 2}, {0, 3}};
+    stable_sort(items, {}, &Item::rank);
+    for (const Item& i : items) std::printf("%d ", i.id);
+    stable_sort(items.begin(), items.end(), std::greater{}, &Item::id);
+    auto sorted = [&](auto sort) { return sort(items), items[0].id; };
+    std::printf("%d %d %d\n", items[0].id, find(items, 1, &Item::rank)->id, short_names::max_element(items, {}, &Item::rank)->id);
+    std::printf("%d\n", sorted([](auto& v) { std::ranges::sort(v, {}, &Item::rank); }));
+}
+
 int main() {
     late_members();
     private_members();
     unfinished_classes();
     later_functions();
+    short_range_names();
 }

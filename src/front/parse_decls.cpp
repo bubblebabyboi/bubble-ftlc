@@ -4601,7 +4601,14 @@ void Parser::using_declaration() {
         if (u32 mapped = ranges_name(k, &len);
             mapped && (peek(k + len + 1).kind == Tok::Semi || peek(k + len + 1).kind == Tok::Comma)) {
             bool list = peek(k + len + 1).kind == Tok::Comma;
-            range_names_.push_back({depth(), peek(k + len).sym, mapped, cur_ns_});
+            const u32 sym = peek(k + len).sym;
+            u32 called = mapped;
+            const String name(interner().name(sym));
+            if (i64 f = interner().find("__ranges_" + name); f >= 0 && mapped == interner().find("__ranges_obj_" + name)) {
+                if (!lookup(u32(f)) && decl_open_ && pending(u32(f))) declare_pending(u32(f));
+                if (lookup(u32(f))) called = u32(f);
+            }
+            range_names_.push_back({depth(), sym, mapped, cur_ns_, called});
             pos_ += k + len + 2;
             note_lookup_change();
             if (list) using_declaration();
@@ -4685,6 +4692,13 @@ void Parser::using_declaration() {
         add_concept(sym, alias);
         return;
     }
+    if (!e)
+        for (RangeName r : range_names_)
+            if (r.sym == sym && r.ns == u32(q) && !r.depth) {
+                r.depth = depth(), r.ns = cur_ns_;
+                range_names_.push_back(r);
+                return;
+            }
     if (!e)
         fatal(sym_loc, "'{}{}' has not been declared", ns_prefix(u32(q)),
               interner().name(sym));

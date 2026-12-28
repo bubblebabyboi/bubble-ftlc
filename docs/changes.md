@@ -26,6 +26,8 @@ and that the [header cache](command-line.md#the-header-cache) can change the ord
 - Fixed: a member function of a class inside a class template could not be defined outside if that class also had an alias.
 - Fixed: `requires { f(t); }` in a template said yes for an `int` when `f(int)` was only declared after the template. The call
   itself was an error. FTLC has this too.
+- Fixed: after `using std::ranges::sort;`, `sort(v, {}, &Item::rank)` was an error, and so was the name through a namespace with
+  such a line in it. The same for the other algorithms. FTLC has this too.
 - A variable called `pre` or `post`, or `using namespace std` in another file of the program, no longer keeps a program from
   using the header cache.
 - The compile already starts when the file is saved.

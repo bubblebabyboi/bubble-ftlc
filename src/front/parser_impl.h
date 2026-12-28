@@ -586,6 +586,7 @@ class Parser {
     Vec<Pair<u32, const char*>> range_usings_;
     struct RangeName {
         u32 depth, sym, mapped, ns;
+        u32 called;  // instead of mapped where it is called: that can be an object that stands for the function
     };
     Vec<RangeName> range_names_;
     UnorderedMap<StringView, Func*> runtime_;
@@ -3825,6 +3826,8 @@ class Parser {
     bool std_child_ns(u32 ns) const;
     u32 ranges_name(usize k, usize* len) const;
     [[gnu::noinline]] void range_using_rename();
+    [[gnu::noinline]] bool range_member_rename(u32 ns);
+    void rename_range(const RangeName& r);
     bool ranges_rename();
     Token gt_tok_{};
     Type* declared_array(Type* base, i64 n);
