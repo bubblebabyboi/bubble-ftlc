@@ -6172,6 +6172,7 @@ bool Parser::names_incomplete(const Vec<TArg>& args) {
 }
 
 Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
+    u32 formed = exchange(types_formed_, 0);
     if (args.size() > td->params.size()) return nullptr;
     InstHit& hit = inst_hit(func_hits_, inst_hash(td, args));
     if (hit.td == td && same_targs(hit.args, args)) return hit.f;
@@ -6204,10 +6205,11 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             cur_class_ = td->owner;
         }
         pos_ = td->pos;
+        const Vec<Var*>* outer_skip = nx_skip_params_;
         bool failed = !softly([&] {
-            for (const TParamDef& p : td->params)
-                if (p.type_pos) {
-                    pos_ = p.type_pos;
+            for (usize i = 0; i < td->params.size(); ++i)
+                if (usize at = td->params[i].type_pos; at && !(i < 32 && (formed >> i & 1))) {
+                    pos_ = at;
                     decl_spec();
                 }
             pos_ = td->pos;
@@ -6216,6 +6218,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             if (td->is_ctor) {
                 skip_to_ctor_name();
                 next();
+                nx_skip_params_ = &params;
                 declarator(void_type, nullptr, &params);
             } else if (conversion_template_head(td, &explicit_conv)) {
                 u32 name;
@@ -6224,11 +6227,13 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
                 decl_types_lazy_ = !td->runtime;
                 DeclSpec ds = decl_spec();
                 u32 name;
+                nx_skip_params_ = &params;
                 declarator(ds, &name, &params);
                 decl_types_lazy_ = false;
             }
             return true;
         });
+        nx_skip_params_ = outer_skip;
         trailing_ret_ = false;
         if (td->owner) pop_scope(), pop_scope();
         pop_scope();
@@ -6875,6 +6880,7 @@ bool Parser::deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, Dedu
     if (fixed) [[unlikely]]
         for (auto& [i, a] : *fixed)
             if (i < 63 && i < out.size() && a.ty && is_dependent(a.ty) && !(out[i].ty = ctad_subst(a.ty, out))) return false;
+    u32 formed = 0;
     for (usize i = 0; i < td->params.size(); ++i) {
         if (bound[i]) {
             if (!td->params[i].is_type && !td->params[i].is_pack) type_value_arg(td, &td->params[i], out[i]);
@@ -6886,8 +6892,12 @@ bool Parser::deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, Dedu
         TArg got;
         if (!default_targ_memoized(td, given, i, got)) return false;
         const TParamDef& p = td->params[i];
-        if (!p.is_type && !p.is_template && !p.is_pack && p.type_pos && signature_may_fail(td) && !nttp_type_ok(td, given, i))
-            return false;
+        if (!p.is_type && !p.is_template && !p.is_pack && p.type_pos && signature_may_fail(td)) {
+            // Here the caller's class may use its private members. The signature has to be tried without that.
+            u32 access_before = access_asked_;
+            if (!nttp_type_ok(td, given, i)) return false;
+            if (i < 32 && access_asked_ == access_before) formed |= 1u << i;
+        }
         out[i] = got;
     }
     if (why) why->kind = DeduceWhy::Substitution;
@@ -6901,7 +6911,10 @@ bool Parser::deduce_impl(TemplateDef* td, Vec<Expr*>& args, Vec<TArg>& out, Dedu
     for (usize i = 0; i < td->params.size() && i < explicit_n; ++i)
         if (const TParamDef& p = td->params[i]; !p.is_pack && (p.is_template ? !out[i].tt : out[i].tt && !out[i].ty))
             return false;
-    if (!td->guide_ret && !(td->is_ctor && !td->owner) && signature_may_fail(td, &out) && !instantiate_func(td, out)) return false;
+    if (!td->guide_ret && !(td->is_ctor && !td->owner) && signature_may_fail(td, &out)) {
+        types_formed_ = formed;
+        if (!instantiate_func(td, out)) return false;
+    }
     if (why) why->kind = DeduceWhy::None;
     return !td->constraints() || check_constraints_impl(td, out, why);
 }

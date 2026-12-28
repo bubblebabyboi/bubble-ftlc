@@ -1840,7 +1840,7 @@ bool Parser::build_fn_dispatchers() {
         };
         constexpr usize fp_table_min = 5;
         Func* raw_fn = nullptr;
-        bool table = false;
+        bool many = false;
         if (!info.wrapper && !sret && !info.fty->variadic && info.fty->base->kind != TypeKind::Ref) {
             auto word = [](Type* t) { return t->kind == TypeKind::Ref ? !t->copy_in : t->is_scalar() && t->size <= 8; };
             bool raw = info.fty->base->kind == TypeKind::Void || word(info.fty->base);
@@ -1853,8 +1853,10 @@ bool Parser::build_fn_dispatchers() {
             if (raw && from_data) raw_fn = runtime_func("__ftl_fnptr_raw");
             i64 span = 0;
             for (Func* f : *all) span = max(span, func_ids_[f]);
-            table = raw && all->size() >= fp_table_min && usize(span) <= 32 * all->size() + 256;
+            many = raw && all->size() >= fp_table_min && usize(span) <= 32 * all->size() + 256;
         }
+        bool table = many && target_calls_fnptr_table;
+        d->fp_many = many && !table;
         d->fp_table.clear();
         auto unknown = [](const Func* f) { return !f->body && f->ty->noproto; };
         auto other_type = [&](Func* f) {

@@ -635,6 +635,7 @@ struct Func {
     i32 vslot = -1;
     u32 drop_mask = 0;
     u32 seq = 0;
+    u32 callee_no = 0;
     u8 hidden = 0;
     u8 fp_id = 0;
     u8 ret_cv = 0;
@@ -691,6 +692,7 @@ struct Func {
     bool in_class = false;
     bool dispatcher = false;
     bool fp_thunk = false;
+    bool fp_many = false;
     bool vol_locals = false;
     bool uses_alloca = false;
     bool always_inline = false;
