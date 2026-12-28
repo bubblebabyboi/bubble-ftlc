@@ -1025,7 +1025,8 @@ static int runs(const std::string& ftlc) {
             for (int file : {0, 1}) {
                 Args a{"/usr/bin/env", "FTLC_NOCACHE=0", "FTLC_CACHE_DIR=" + (dir / "c").string(), "FTLC_KEEP_HEADERS=0",
                        file ? "FTLC_RUN_MEMORY=0" : "FTLC_RUN_MEMORY=trace", ftlc, "run", "-w", level};
-                append(a, j.flags), append(a, {j.name, "one", "two words"});
+                // Some write to the file that the first argument names. Each job has its own, because several run at once.
+                append(a, j.flags), append(a, {j.name, (dir / "one").string(), "two words"});
                 status[file] = run(a, "tests/small.cpp", (dir / "out").string(), (dir / "err").string()).status;
                 std::string errors = contents(dir / "err");
                 for (std::string_view note : {"ftlc: run: from memory\n", "ftlc: run: from its file\n"})
