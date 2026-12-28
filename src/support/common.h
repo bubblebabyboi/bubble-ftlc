@@ -266,8 +266,9 @@ template <class T, class... Ts>
 void write_output_file(const char* path, std::initializer_list<StringView> parts, bool executable);
 String current_dir();
 extern String* output_copy;
-// Called when a file is ready to be written, before anything of it is.
-extern void (*before_writing)();
+// Called when a file is ready to be written, before anything of it is. The answer is the name of a file that has these bytes
+// already and only has to be put in the output's place, or nothing.
+extern String (*before_writing)(std::initializer_list<StringView> parts, bool executable);
 bool read_regular_file(const String& path, String& out, int open_flags = 0, bool any_kind = false);
 bool read_fd(int fd, String& out, bool any_kind = false);
 int write_file_atomically(const String& path, StringView bytes, bool make_dirs = false);

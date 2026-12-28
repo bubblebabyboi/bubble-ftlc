@@ -836,7 +836,7 @@ void append_shown_name(String& out, StringView name) {
 }
 
 String* output_copy = nullptr;
-void (*before_writing)() = nullptr;
+String (*before_writing)(InitList<StringView> parts, bool executable) = nullptr;
 bool read_regular_file(const String& path, String& out, int open_flags, bool any_kind) {
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | open_flags);
     if (fd < 0) return false;
@@ -914,7 +914,7 @@ static int open_file_number(StringView path) {
     return -1;
 }
 void write_output_file(const char* path, InitList<StringView> parts, bool executable) {
-    if (before_writing) before_writing();
+    const String made = before_writing ? before_writing(parts, executable) : String();
     if (output_copy)
         for (StringView p : parts) output_copy->append(p);
     // An ordinary compile says it, or may write there.
@@ -930,6 +930,10 @@ void write_output_file(const char* path, InitList<StringView> parts, bool execut
     struct stat st;
     bool exists = ::stat(path, &st) == 0;
     int own = open_file_number(path);
+    if (!made.empty()) {
+        if (own < 0 && (!exists || S_ISREG(st.st_mode)) && ::rename(made.c_str(), path) == 0) return;
+        ::unlink(made.c_str());
+    }
     if (own >= 0 || (exists && !S_ISREG(st.st_mode))) {
         std::fflush(nullptr);
         int fd = own >= 0 ? own : ::open(path, O_WRONLY | O_TRUNC | O_CLOEXEC);

@@ -79,6 +79,25 @@ The core that waits takes about 0.4 W. On a Mac that is busy with other programs
 fast already, and the helper does not keep it awake. Waking up now and then is not enough: a core that was awake 40% of the
 time made no difference.
 
+### Programs examined ahead of time
+
+macOS examines a new program the first time it starts: it asks Apple's servers about it, which takes about 120 ms, and scans it
+for malware, which takes about 110 ms. Now [the helper has that done when the file is saved](command-line.md#the-header-cache). It
+starts the finished program frozen, so macOS examines it in full, but it never runs. macOS remembers the result when the
+file is moved, but not when it is copied. So the command moves it.
+
+Time to build a program and start it, 0.3 seconds after an edit, on an Apple M4 (median of 11):
+
+| Program | Options | Before | Now |
+|---|---|--:|--:|
+| hello.c | | 218 ms | **3.4 ms** |
+| nlohmann/json | | 230 ms | **4.3 ms** |
+| nlohmann/json | `-g` | 259 ms | **5.1 ms** |
+| nlohmann/json | `-lm` | 266 ms | **4.3 ms** |
+
+The json program reads a file and adds up 1,000 records. The same program takes 15 ms in Python and 7.4 ms in Bun. The last two rows
+also gain because `-g` and `-lm` had no header cache before.
+
 ### Programs started from memory
 
 macOS examines a new executable file for malware the first time it starts. That took longer than the compile, so

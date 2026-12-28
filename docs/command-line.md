@@ -78,7 +78,8 @@ from its file, with that check. In Activity Monitor and in crash reports, a prog
 These programs always start from their file: those compiled with `-g`, so that a debugger and crash reports know their
 lines, those that link other libraries than the system's, and those with functions marked `export_name`.
 
-This is only about `ftlc run` and `--diff-opt`. A program you compile with `-o` and start yourself is examined as usual.
+This is only about `ftlc run` and `--diff-opt`. A program you compile with `-o` and start yourself is examined as usual,
+but often [before you start it](#the-header-cache).
 
 ## The header cache
 
@@ -108,6 +109,12 @@ it. So a build takes the least time when the file you are working on is the last
 The helper also starts to compile when you save the file, so part of the work is done, or all of it, when your command
 comes. It writes nothing until then. After 8 versions in a row that no command asked for, it stops doing this until the next
 command. It also reads your headers again when you change one. `FTLC_COMPILE_ON_SAVE=0` turns both off.
+
+**macOS examines the program before you start it.** The first start of a new program takes 100 to 250 ms, because macOS asks
+Apple's servers about it and scans it for malware. So when you save the file, the helper also starts the finished program,
+but frozen: it ends without having run a single instruction, and macOS examines it as always. Your command then moves it to
+its place, and `./app` starts at once. This needs about 0.3 seconds between the save and the start. Apple's servers are
+then asked about every version that you save, not only about those that you start. `FTLC_CHECK_AHEAD=0` turns it off.
 
 **It keeps an idle Mac awake for a moment.** A Mac with nothing to do slows its processor down within 0.2 seconds, and even a
 tiny program then takes several times as long. For 60 seconds after a save or a compile, a helper keeps one processor core
@@ -139,7 +146,8 @@ only reads the headers and nothing ahead: that saves less time.
 - a file that consists of `#include` lines only, one that includes itself, and one that defines its own `operator new`
   when a header uses `new`
 - an input or output that is not a file, such as `-` or `/dev/stdout`
-- several files with C and C++ mixed, with `-g`, `-l` or an archive, or with `.c` and `.o` files mixed
+- a program with a library that `-l` finds in a `-L` directory; `-lm`, `-lpthread` and others that are built in are fine
+- several files with C and C++ mixed, with `-g` or an archive, or with `.c` and `.o` files mixed
 - several C files where the order matters and the changed one is not the last: code that runs before `main`, tables made
   with `section` attributes, and two different versions of one weak or inline function
 - several files, when the compiler has something to say about any of them, and a single file when it has something to say

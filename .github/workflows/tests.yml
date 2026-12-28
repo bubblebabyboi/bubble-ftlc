@@ -74,6 +74,7 @@ jobs:
         run: |
           ../ftlc-a64-macos run -O2 tests/small.cpp runs ../out/clang/plain/ftlc
           ../ftlc-a64-macos run -O2 tests/small.cpp awake ../out/clang/plain/ftlc
+          ../ftlc-a64-macos run -O2 tests/small.cpp ahead ../out/clang/plain/ftlc
       - name: Not slower
         if: success() || failure()
         working-directory: new
