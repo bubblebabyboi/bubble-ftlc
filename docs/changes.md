@@ -76,6 +76,8 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
   "cannot write" when several runs of a program start at once just after it changed.
 - Fixed: about one helper in 15 ended with an internal error while it started, so the next compile was an ordinary one. The
   programs were right, only later.
+- Merged FTLC 0.4.27 to 0.5.2, with its new parser tables, preprocessor and arm64 optimizations. Everything in this list is
+  still there, or FTLC now does the same itself.
 - Quick tests on real programs, set up for every pull request.
 - New documentation.
 

@@ -170,23 +170,25 @@ tested on.
 
 When a program has several files, their tokens are renumbered before the preprocessor reads them. That used to be done
 on a copy: 38 MB for SQLite. Now the first read of a file does it in place, and only a header that is read again is
-copied. SQLite compiles in 4% less time at `-O0`.
+copied. SQLite compiles in 4% less time at `-O0`. FTLC does this too since 0.5.1.
 
 ### Constant arguments found on several threads
 
 One pass looks for arguments that point at the same constant data in every call. It ran on one thread and took 45 ms
 when ftlc compiled itself. Each function is now looked at on any thread, and the changes are still made one after
-another in the same order. Large programs compile in about 1% less time at `-O3`.
+another in the same order. Large programs compile in about 1% less time at `-O3`. FTLC has since made this pass parallel in
+its own way, and we use that.
 
 ### The fast lexer loop on Apple silicon
 
 FTLC has a lexer loop that takes 16 bytes at once, finds the end of a name in them, and looks short names up by those bytes
 without a hash. It was written for x86-64 only, so on a Mac every token went the slow way. It now has a NEON version.
+Comments are searched 16 bytes at a time as well: a macro defined in one could matter to an `#include`.
 
 After the lexer, one thread went over all tokens of a program four times: to number the lines, to number the strings, to find
 the few tokens that need work, and to turn C++ keywords back into names in C. For large programs all threads now do
-this, and the one thread that is left goes straight from one token that needs work to the next. The text is also searched
-for `#define` once, and not once for each macro that an `#include` uses.
+this. FTLC has since found a way of its own: the preprocessor notes the tokens that need work, and what comes after goes
+straight from one to the next. We use that now, and still number the lines and strings of large files on all threads.
 
 On an M4 SQLite compiles in 8% less time at `-O0` and 3% less at `-O3`, and Lua and zstd in 1 to 2% less.
 
@@ -272,6 +274,8 @@ Together: 2 to 4% less time at `-O3` and 1 to 3% less at `-O0` on an M4, for up 
 - Generating code for the first functions while the rest is still parsed. In a prototype for C, 94% of SQLite's functions
   were ready early, but the parser became slower by as much as was saved, and code can only be generated when the whole
   program is known, because of inlining.
+- Parsing the bodies of C++ functions on several threads. In a prototype 120 of 438 compiles gave another result than
+  before, and each cause that we fixed led to the next one.
 - Skipping optimizer passes that will find nothing, by first noting what a function contains. Most passes do change
   something. At most 2% of a SQLite build at `-O3` could be saved.
 - Splitting cold code from hot functions, more code without branches, no jump tables, no vectorizing, other alignments.
