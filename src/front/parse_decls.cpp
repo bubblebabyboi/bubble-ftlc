@@ -3817,7 +3817,7 @@ Type* Parser::declarator(Type* base, u32* name, Vec<Var*>* params, bool direct_i
         if (name && !*name && !param) fatal(peek().loc(), "expected a declarator name");
         next();
         trailing_ret_ = false;
-        bool defer_nx = exchange(nx_defer_ok_, false), skip_nx = exchange(nx_skip_ok_, false);
+        bool defer_nx = exchange(nx_defer_ok_, false), skip_nx = params && params == nx_skip_params_;
         if (defer_nx) nx_defer_at_ = 0, nx_defer_ty_ = nullptr;
         Vec<Type*> ptys;
         if (!is(Tok::RParen)) {

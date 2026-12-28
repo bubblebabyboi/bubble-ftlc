@@ -6205,6 +6205,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             cur_class_ = td->owner;
         }
         pos_ = td->pos;
+        const Vec<Var*>* outer_skip = nx_skip_params_;
         bool failed = !softly([&] {
             for (usize i = 0; i < td->params.size(); ++i)
                 if (usize at = td->params[i].type_pos; at && !(i < 32 && (formed >> i & 1))) {
@@ -6217,7 +6218,7 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
             if (td->is_ctor) {
                 skip_to_ctor_name();
                 next();
-                nx_skip_ok_ = true;
+                nx_skip_params_ = &params;
                 declarator(void_type, nullptr, &params);
             } else if (conversion_template_head(td, &explicit_conv)) {
                 u32 name;
@@ -6226,13 +6227,13 @@ Func* Parser::instantiate_func(TemplateDef* td, const Vec<TArg>& args) {
                 decl_types_lazy_ = !td->runtime;
                 DeclSpec ds = decl_spec();
                 u32 name;
-                nx_skip_ok_ = true;
+                nx_skip_params_ = &params;
                 declarator(ds, &name, &params);
                 decl_types_lazy_ = false;
             }
             return true;
         });
-        nx_skip_ok_ = false;
+        nx_skip_params_ = outer_skip;
         trailing_ret_ = false;
         if (td->owner) pop_scope(), pop_scope();
         pop_scope();
