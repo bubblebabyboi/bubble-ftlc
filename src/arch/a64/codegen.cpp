@@ -95,6 +95,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
         : FuncAlloc(f, false), mod_(m), out_(out), a_(out.a), optimized_(optimized), long_(long_branches) {
         rf_ = &a64_register_file();
     }
+    ~FuncGen() {
+        if (spare_intervals().empty()) swap(spare_intervals(), intervals_);
+    }
 
     bool out_of_range = false;
 
