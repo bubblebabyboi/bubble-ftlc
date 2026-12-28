@@ -2705,6 +2705,7 @@ bool Parser::operands_better(Func* x, Func* y, Expr* l, Expr* r) {
 Expr* Parser::default_arg(Func* f, u32 pos, SrcLoc use) {
     SavedState st = save();
     SavedSite sv = enter_site(f->is_ctor ? Site::Ctor : Site::Call, st.pos, use);
+    decl_rights_ = {};
     push_floor_scope();
     cur_ns_ = f->ns;
     if (f->lazy && !f->lazy->bindings.empty()) bind_template_params(f->lazy->bindings);

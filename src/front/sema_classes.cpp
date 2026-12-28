@@ -247,6 +247,7 @@ Expr* Parser::var_template_ref(TemplateDef* td, SrcLoc loc) {
         pair_params(ps->params, out, b);
     }
     SavedState st = save();
+    TemplateRights rights(*this);
     auto done = [&](Var* g) {
         pop_scope();
         restore(st);
@@ -1457,8 +1458,10 @@ void Parser::access_classes(Func* ctx, AccessClasses& out) {
             for (StructDef* d : it->second)
                 if (!cls || friend_spec_ok(d, cls)) add(d);
     };
-    bool own = !default_arg_fn_;
+    const bool of_template = in_template_decl();
+    bool own = !default_arg_fn_ || of_template;
     Type *cur = cur_class_, *body = body_class_, *fr = friend_class_;
+    if (of_template) ctx = nullptr, body = fr = nullptr, befriended(decl_rights_.name);
     if (ctx && ctx == trait_fn_) ctx = probe_ctx_.fn, cur = probe_ctx_.cur, body = probe_ctx_.body, fr = probe_ctx_.fr;
     if (ctx && ctx == requires_fn_) ctx = requires_ctx_;
     for (Type* c : {own ? cur : nullptr, own ? body : nullptr, ctx ? ctx->cls : nullptr, ctx ? ctx->friend_of : nullptr,
@@ -1527,7 +1530,8 @@ bool Parser::base_accessible(StructDef* n, const StructDef* b, const AccessClass
 bool Parser::access_denied(StructDef* n, const AccessQuery& q, const StructDef* obj, bool nonstatic) {
     if (!cxx()) return false;
     ++access_asked_;
-    if ((!obj || obj == n) && ((cur_class_ && cur_class_->sd == n) || (fn_ && fn_->cls && fn_->cls->sd == n))
+    if ((!obj || obj == n)
+        && ((cur_class_ && cur_class_->sd == n) || (fn_ && fn_->cls && fn_->cls->sd == n && !in_template_decl()))
         && member_access(n, q) <= 2)
         return false;
     Func* ctx = nullptr;

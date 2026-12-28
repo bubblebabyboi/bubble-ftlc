@@ -1300,6 +1300,35 @@ class Parser {
     QualSelf qual_self_{};
     UnorderedSet<const Expr*> qual_prvalue_;
     Func* default_arg_fn_ = nullptr;
+    // Whose private members a template may name in its own declaration: its arguments, constraints and signature. That
+    // depends on the template's class (cur_class_) and on who befriends it (name), not on the code that asks for it, which
+    // fn_, body_class_ and friend_class_ still belong to.
+    struct DeclRights {
+        Func* asker = nullptr;  // fn_ there
+        u32 name = 0;
+        bool on = false;
+    } decl_rights_;
+    // null as long as this lives. Most of the time it already is.
+    template <class T>
+    struct Without {
+        Optional<Override<T*>> set;
+        explicit Without(T*& p) {
+            if (p) [[unlikely]] set.emplace(p, nullptr);
+        }
+    };
+    struct TemplateRights {
+        DeclRights& slot;
+        DeclRights old;  // a failed attempt gets it back from its SavedState
+        Without<Type> friends;
+        explicit TemplateRights(Parser& p, u32 name = 0)
+            : slot(p.decl_rights_), old(exchange(slot, {p.fn_, name, true})), friends(p.friend_class_) {}
+        ~TemplateRights() { slot = old; }
+        TemplateRights(const TemplateRights&) = delete;
+    };
+    bool in_template_decl() const {
+        auto outside = [&](const Func* f) { return !f || f == global_init_ || f == trailing_fn_ || f == decl_rights_.asker; };
+        return decl_rights_.on && (outside(fn_) || (fn_ == requires_fn_ && outside(requires_ctx_)));
+    }
     Expr* this_object(SrcLoc loc);
     void keep_operand_matches(const Vec<Func*>& cands, usize from, const Vec<Expr*>& operands, Vec<Func*>& out);
     Expr* field_init(const Field& f, Type* cls = nullptr);
@@ -3743,7 +3772,7 @@ class Parser {
     X(bool, in_type_arg, in_type_arg_) X(bool, ref_return_ctx, ref_return_ctx_) X(u32, decltype_depth, decltype_depth_) \
     X(Func*, no_odr_use_fn, no_odr_use_fn_) X(Func*, no_capture_fn, no_capture_fn_) X(usize, rename_pos, rename_pos_)  \
     X(Token, rename_tok, rename_tok_) X(const ContractScope*, contract, contract_) X(PostExit*, post_exit, post_exit_) \
-    X(usize, last_contracts, last_contracts_)
+    X(usize, last_contracts, last_contracts_) X(DeclRights, decl_rights, decl_rights_)
     struct SavedState {
 #define X(type, field, member) type field;
         FTL_SAVED_STATE(X)

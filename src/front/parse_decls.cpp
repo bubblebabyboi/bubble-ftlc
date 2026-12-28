@@ -4916,6 +4916,7 @@ void Parser::parse_library_at(const Vec<Pair<usize, u32>>& at, bool to_next, boo
     SpecAside sv_spec;
     if (spec_pending_) [[unlikely]] spec_aside(sv_spec);
     fn_ = nullptr;
+    decl_rights_ = {};
     cur_class_ = body_class_ = friend_class_ = nullptr;
     this_var_ = ret_slot_ = nullptr;
     class_body_depth_ = 0;
