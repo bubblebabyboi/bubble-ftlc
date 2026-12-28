@@ -395,11 +395,21 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void frame_facts() {
         if (facts_) return;
         facts_ = true;
+        // Before analyze(): the registers it may use depend on this.
+        auto tls = [&](const Inst* g) { return tls_global(g) && (target_os_macos || tls_bound >> 24); };
+        Scratch<Vec<const Inst*>> calls;
+        for (Inst* i : insts_of(f_)) {
+            if (i->dead) continue;
+            if (tls(i) || any_of(i->ops, tls)) lr_temp_ = true;
+            if (i->op == Op::Call) calls.push_back(i);
+            else if (i->op == Op::Alloca) allocas_.push_back(i), align_ = max(align_, i->align());
+            else if (is_asm(i, AsmOp::ReturnAddr) || is_asm(i, AsmOp::FrameAddr)) needs_fp_ = true;
+        }
         may_tail_ = allocas_.empty() && !f_.calls_setjmp;
         u32 n[3] = {};
         for (Ty t : f_.params) next_arg(in_v(t), n);
         stack_params_ = n[2] > 0;
-        has_call_ = any_of(call_insts_, [&](const Inst* i) { return !i->dead && i->op == Op::Call && !tail_call(i); });
+        has_call_ = any_of(calls, [&](const Inst* i) { return !tail_call(i); });
         if (needs_fp_ || align_ > 16) bare_ = false;
     }
     bool needs_record() const { return !bare_ && (needs_fp_ || lr_temp_ || stack_params_ || align_ > 16); }
@@ -1358,21 +1368,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (const Inst* u : uses_[i->id])
                 if (u->block != i->block) f_.cross_valid = false;
         };
-        auto uses_lr = [&](const Inst* g) { return tls_global(g) && (target_os_macos || tls_bound >> 24); };
         Scratch<Vec<Inst*>> chains, adds, globals;
         auto list = [&](Inst* i) {
             bool word = i->ty == Ty::I32, wide = i->ty == Ty::I64;
             switch (i->op) {
-                case Op::Alloca:
-                    allocas_.push_back(i);
-                    align_ = max(align_, i->align());
-                    break;
                 case Op::GlobalAddr:
-                    if (uses_lr(i)) lr_temp_ = true;
                     if (optimized_) globals.push_back(i);
-                    break;
-                case Op::Syscall:
-                    if (is_asm(i, AsmOp::ReturnAddr) || is_asm(i, AsmOp::FrameAddr)) needs_fp_ = true;
                     break;
                 case Op::Add:
                     if (wide) adds.push_back(i);
@@ -1393,10 +1394,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 if (is_vec_ty(i->ty)) slot_ = 16;
                 floats |= is_fp(i->ty);
                 auto users = uses_[i->id];
-                for (Inst* o : i->ops) {
-                    if (uses_lr(o)) lr_temp_ = true;
+                for (Inst* o : i->ops)
                     if (skip_[o->id] != Fold::Remat && made_in_place(o)) skip_[o->id] = Fold::Remat;
-                }
                 if (made_in_place(i)
                     || (i->op == Op::Const && std::ranges::all_of(users, [&](Inst* u) { return imm_use(u, i); }))
                     || (i->op == Op::FConst && i->fimm == 0 && std::ranges::all_of(users, [&](Inst* u) {
