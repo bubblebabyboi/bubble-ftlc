@@ -4430,7 +4430,8 @@ Expr* Parser::primary_full() {
         if (using_std_) return true;
         const Entry* l = lookup_q(qual_std, id.sym);
         return l && l->rt
-            && (l->kind == EntryKind::Func ? static_cast<Func*>(l->p)->c_runtime : rt_plain(l) || name == "abs");
+            && (l->kind == EntryKind::Func ? static_cast<Func*>(l->p)->c_runtime
+                                           : (l->kind == EntryKind::Template && rt_plain(l)) || name == "abs");
     };
     auto hidden_friends = [&](const Entry* x) {
         if (x->kind != EntryKind::Func || !using_std_) return false;

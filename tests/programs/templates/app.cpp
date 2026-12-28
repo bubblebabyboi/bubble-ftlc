@@ -200,6 +200,17 @@ static void later_functions() {
     std::printf("%d %d %d %d\n", can_later<int>, can_later<Runner>, calls_later(1), calls_later(Runner()));
 }
 
+// Names that std has for variables, called through a using-directive.
+namespace outer { inline namespace inner {
+template <class T> int nothrow(T t) { return t; }
+template <class T> int cerr(T t) { return t + 1; }
+}}
+
+static void names_of_variables() {
+    using namespace outer;
+    std::printf("%d %d\n", nothrow(3), cerr(3));
+}
+
 // Algorithms of std::ranges by their short names, with {} and members as arguments.
 namespace short_names { using std::ranges::max_element; using std::ranges::stable_sort; }
 using short_names::stable_sort;
@@ -262,6 +273,7 @@ int main() {
     private_members();
     unfinished_classes();
     later_functions();
+    names_of_variables();
     short_range_names();
     tuple_sizes();
     other_instances();
