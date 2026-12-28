@@ -168,16 +168,15 @@ the instructions of every compile, and about 1% of the time.
 
 A program such as SQLite calls hundreds of functions through tables of pointers. FTLC makes one function for each such table that picks
 the target. It also made a small extra function for each target, for a jump table that only x86-64 and WebAssembly use: 2,121 of the
-5,653 functions in SQLite at `-O0`. On arm64 they are now left out, and the picking function calls the target itself. SQLite
-compiles in about 5% less time on an M4 and Lua in up to 5%, and SQLite itself runs with 1 to 3% fewer cycles. This
-is the one change so far after which full compiles write other bytes than upstream's.
+5,653 functions in SQLite at `-O0`. On arm64 they are now left out, and the picking function calls the target itself. On
+an M4 SQLite compiles in 6% less time and Lua in up to 6% less, and SQLite itself runs with 1 to 3% fewer cycles. This is the one change so far after which full compiles write other bytes than upstream's.
 
 ### Less repeated work for templates and exceptions
 
 To see which functions can throw, the C++ parser goes through all functions once more at the end. It now does so on several threads.
 When the compiler only tries whether a template fits a call, it no longer works out the `noexcept` of a function that it may
 not choose, and it does not form the types of the parameters again that it has just formed. {fmt} and nlohmann/json compile in
-2 to 4% less time on an M4.
+1 to 3% less time on an M4.
 
 ### Functions inlined without waiting for a whole level
 
