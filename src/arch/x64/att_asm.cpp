@@ -708,6 +708,7 @@ struct Assembler {
             in.remove_prefix(comma + 1);
             ++part;
         }
+        if (o.rip && part) fail("a rip-relative address cannot have an index register");
         if (o.index == 4 && !o.cls) fail("rsp cannot be an index register");
         return o;
     }
@@ -1802,7 +1803,7 @@ struct GasExpander {
             if (d == ".elseif" && c == 0 && !value_of(arg, v))
                 fail("cannot evaluate '" + String(arg) + "' in '.elseif'");
             if (d == ".endif") conds.pop_back();
-            else c = c == 0 && v ? 1 : 2;
+            else c = c != 0 ? 2 : v ? 1 : 0;
             return;
         }
         if (!taking() || s.empty()) return;

@@ -337,7 +337,7 @@ u64 known_umax(const Inst* v, int depth) {
         }
         case Op::VToInt: {
             bool wide = v->ops[0]->ty == Ty::V256;
-            switch (static_cast<VToIntKind>(v->imm)) {
+            switch (static_cast<VToIntKind>(v->imm & ~vtest_lane_mask)) {
                 case VToIntKind::MoveMaskB: return wide ? 0xFFFFFFFFu : 0xFFFFu;
                 case VToIntKind::MoveMaskPs: return wide ? 0xFFu : 0xFu;
                 case VToIntKind::MoveMaskPd: return wide ? 0xFu : 0x3u;
@@ -501,7 +501,7 @@ static Inst* match_bswap(Inst* root) {
 [[gnu::always_inline]] static inline bool no_simplify_rule(Op op) {
 #define FTL_NO_RULE(b) \
     (b(Op::Const) | b(Op::FConst) | b(Op::Arg) | b(Op::Alloca) | b(Op::GlobalAddr) | b(Op::StrAddr) | \
-    b(Op::Load) | b(Op::Store) | b(Op::Copy) | b(Op::FSqrt) | b(Op::FFma) | \
+    b(Op::Load) | b(Op::Store) | b(Op::Copy) | b(Op::FFma) | \
     b(Op::Call) | b(Op::Syscall) | b(Op::MemCopy) | b(Op::Splat) | b(Op::VSad) | b(Op::VPack) | b(Op::VLane) | \
     b(Op::VOp) | b(Op::VToInt) | b(Op::VMem) | b(Op::VConst) | b(Op::GOp) | b(Op::Br) | b(Op::CondBr) | b(Op::Ret) | \
     b(Op::Unreachable))
@@ -693,7 +693,7 @@ bool fold_known_compares(Function& f) {
 #define FTL_FP_RULE(b) \
     (b(Op::FAdd) | b(Op::FSub) | b(Op::FMul) | b(Op::FDiv) | b(Op::FNeg) | b(Op::FEq) | b(Op::FNe) | \
     b(Op::FLt) | b(Op::FLe) | b(Op::FGt) | b(Op::FGe) | b(Op::FRound32) | b(Op::FTrunc) | b(Op::FExt) | \
-    b(Op::FToSI) | b(Op::FRound) | b(Op::Bitcast))
+    b(Op::FToSI) | b(Op::FRound) | b(Op::FSqrt) | b(Op::Bitcast))
     return op_in(op, FTL_FP_RULE(op_bit_lo), FTL_FP_RULE(op_bit_hi));
 #undef FTL_FP_RULE
 }
@@ -748,13 +748,20 @@ static Inst* merge_range_tests(Function& f, Block* b, usize& k, Inst* i, Vec<u32
     auto single = [&](const Inst* v) { return usize(v->id) < nuses.size() && nuses[v->id] == 1; };
     if (!single(i->ops[0]) || !single(i->ops[1])) return nullptr;
     if (lo2 < lo1) swap(lo1, lo2), swap(n1, n2);
-    if (lo2 - lo1 > n1) return nullptr;
-    u64 n = max(lo1 + n1 - 1, lo2 + n2 - 1) - lo1 + 1;
+    u64 gap = lo2 - lo1;
+    bool separated = gap > n1;
+    if (separated && (n1 != n2 || (gap & (gap - 1)))) return nullptr;
+    u64 n = separated ? n1 : max(lo1 + n1 - 1, lo2 + n2 - 1) - lo1 + 1;
     Ty t = x->ty;
     if (n == 0 || n > (t == Ty::I32 ? 0xFFFFFFFFull : ~0ull)) return nullptr;
     Inst* base = const_cast<Inst*>(x);
     auto ib = IRBuilder(f).at(b, k);
+    if (separated && n == 1 && !(lo1 & gap)) {
+        base = ib.make(Op::And, t, {base, ib.constant(t, i64(~gap))});
+        return ib.make(neg ? Op::Ne : Op::Eq, Ty::I32, {base, ib.constant(t, i64(lo1))});
+    }
     if (lo1) base = ib.make(Op::Add, t, {base, ib.constant(t, i64(0 - lo1))});
+    if (separated) base = ib.make(Op::And, t, {base, ib.constant(t, i64(~gap))});
     return ib.make(neg ? Op::Uge : Op::Ult, Ty::I32, {base, ib.constant(t, i64(n))});
 }
 
@@ -1833,7 +1840,8 @@ bool simplify(Function& f, bool lower_div, OfferedUses* offered) {
                     }
                     if (i->op == Op::FRound && ((i->imm & 7) != 4 || x == std::trunc(x))) {
                         int m = int(i->imm & 7);
-                        f64 r = m == 1 ? std::floor(x)
+                        f64 r = i->imm & 16 ? std::round(x)
+                            : m == 1 ? std::floor(x)
                             : m == 2   ? std::ceil(x)
                             : m == 3   ? std::trunc(x)
                                        : std::nearbyint(x);
@@ -1841,12 +1849,20 @@ bool simplify(Function& f, bool lower_div, OfferedUses* offered) {
                         changed = true;
                         continue;
                     }
+                    if (i->op == Op::FSqrt && x >= 0 && std::isfinite(x)) {
+                        f64 r = i->ty == Ty::F32 ? f64(std::sqrt(f32(x))) : std::sqrt(x);
+                        if (!rounding_math || fp_fold_exact('*', r, r, x, i->ty == Ty::F32)) {
+                            become_fconst(i, r);
+                            changed = true;
+                            continue;
+                        }
+                    }
                     if (i->op == Op::FNeg) {
                         become_fconst(i, -x);
                         changed = true;
                         continue;
                     }
-                    if (i->op == Op::FToSI && (i->ty == Ty::I64 || i->ty == Ty::I32)) {
+                    if (i->op == Op::FToSI && i->imm <= fp_to_u64 && (i->ty == Ty::I64 || i->ty == Ty::I32)) {
                         become_const(i, fp_to_int_insn(x, i->ty == Ty::I64));
                         changed = true;
                         continue;

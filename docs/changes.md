@@ -2,7 +2,7 @@
 
 ## bubble-ftlc
 
-Based on FTLC 0.4.26. The programs it writes do the same as upstream's, with the same optimizations. Most are identical, except
+Based on FTLC 0.5.2. The programs it writes do the same as upstream's, with the same optimizations. Most are identical, except
 that programs with tables of function pointers call through them [in a shorter way](speed.md#calls-through-tables-of-pointers),
 that a few functions of large programs [differ a little](speed.md#fewer-phis), and that the [header cache](command-line.md#the-header-cache) can change the order of functions and data.
 
@@ -27,11 +27,11 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
   constructors, destructors, operators, virtual functions and functions that are only declared there, `noexcept(...)` still
   asks too early, but no concept keeps that answer. FTLC has this too.
 - Fixed: a member function of a class inside a class template could not be defined outside if that class also had an alias.
-  FTLC has this too.
+  FTLC has fixed this too, but like us it then rejected `Outer<T>::Alias::f`, a definition that uses the alias. That works again here.
 - Fixed: `requires { f(t); }` in a template said yes for an `int` when `f(int)` was only declared after the template. The call
   itself was an error. FTLC has this too.
 - Fixed: after `using std::ranges::sort;`, `sort(v, {}, &Item::rank)` was an error, and so was the name through a namespace with
-  such a line in it. The same for the other algorithms. FTLC has this too.
+  such a line in it. The same for the other algorithms. FTLC has fixed the first, but not the name through a namespace.
 - Fixed: calling a function template of one's own with the name of a variable in `std`, such as `cerr`, through a `using
   namespace` of its namespace ended with an internal error. FTLC has this too.
 - Fixed: `auto [x, y] = t;` took the members of `t` instead of `get<0>(t)` and `get<1>(t)` when `std::tuple_size` of its class
@@ -65,7 +65,7 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
 - The search for names that nothing declares goes over a C++ program once, on several threads. The functions that make calls through
   pointers are built once for all files of a C program.
 - Fixed: a function with several pointers to constant objects could get its constants in another order from one compile to the
-  next. The program did the same. FTLC has this too.
+  next. The program did the same. FTLC has fixed this too.
 - Inlining at `-O0` skips the functions that get nothing inlined, and does the others in one step.
 - Functions are inlined as soon as the ones they call are done, and C programs of several files read a header once even if
   different paths lead to it.
@@ -76,12 +76,39 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
   "cannot write" when several runs of a program start at once just after it changed.
 - Fixed: about one helper in 15 ended with an internal error while it started, so the next compile was an ordinary one. The
   programs were right, only later.
+- Merged FTLC 0.4.27 to 0.5.2, with its new parser tables, preprocessor and arm64 optimizations. Everything in this list is
+  still there, or FTLC now does the same itself.
 - Quick tests on real programs, set up for every pull request.
 - New documentation.
 
 [What makes it faster](speed.md) has the details.
 
 ## Upstream releases
+
+### 0.5.2 (2026-12-28)
+
+- Various bug fixes and performance improvements.
+
+### 0.5.1 (2026-12-28)
+
+- Various bug fixes and performance improvements.
+
+### 0.5.0 (2026-12-28)
+
+- Static position-independent executables with `-pie`.
+- The C++17 Bessel functions (`std::cyl_bessel_j` and the others).
+- `[[likely]]` and `[[unlikely]]` on `case` labels, and `__builtin_expect` on a `switch` value, are honored.
+- arm64 Linux: `ftlc` and the programs it builds run on ARMv8.0 CPUs (Raspberry Pi 3 and 4); inline assembly for hints, barriers and system registers.
+- Various bug fixes and performance improvements.
+
+### 0.4.28 (2026-12-27)
+
+- Various bug fixes and performance improvements.
+
+### 0.4.27 (2026-12-27)
+
+- An executable for x64-windows.
+- Various bug fixes and performance improvements.
 
 ### 0.4.26 (2026-12-26)
 

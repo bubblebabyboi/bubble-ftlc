@@ -266,6 +266,32 @@ struct Swapped {
     template <std::size_t I> int get() const { return I ? a : b; }
 };
 
+// Members defined outside through an alias of their class.
+template <class T> struct WithAlias {
+    class Real;
+    using Alias = Real;
+    class Real {
+    public:
+        Real(int k);
+        Alias* self();
+        template <class U> int plus(U u);
+        struct Deep { int size(); };
+        using Deeper = Deep;
+        Deep deep;
+        int n;
+    };
+    Real real{5};
+};
+template <class T> WithAlias<T>::Alias::Real(int k) : n(k) {}
+template <class T> typename WithAlias<T>::Alias* WithAlias<T>::Alias::self() { return this; }
+template <class T> template <class U> int WithAlias<T>::Alias::plus(U u) { return u + n; }
+template <class T> int WithAlias<T>::Alias::Deeper::size() { return sizeof(T); }
+
+static void alias_names() {
+    WithAlias<int> o;
+    std::printf("%d %d %d\n", o.real.self()->n, o.real.plus(1), o.real.deep.size());
+}
+
 static void tuple_sizes() {
     auto [x, y] = Swapped{1, 2};
     std::printf("%d %d %d\n", x, y, int(SwappedSize::value));
@@ -308,6 +334,7 @@ int main() {
     names_of_variables();
     short_range_names();
     tuple_sizes();
+    alias_names();
     other_instances();
     array_bounds();
 }

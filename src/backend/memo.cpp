@@ -11,9 +11,9 @@ namespace Ftl::Backend {
 namespace {
 
 void key_u64(KeyWords& h, u64 v) { h.add_u64(v); }
-template <class T>
-void key_bytes(KeyWords& h, const Vec<T>& v) {
-    h.field(StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(T)));
+template <class List>
+void key_bytes(KeyWords& h, const List& v) {
+    h.field(StringView(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0])));
 }
 
 void key_pieces(KeyWords& h, const Function& f) {
@@ -80,9 +80,9 @@ Hash128 code_key_t(const Function& f, const Module& m, const CodegenOptions& o, 
                    bool portable) {
     static thread_local KeyWords h;
     h.w.clear();
-    h.field("ftlc function code 3").field(salt);
-    key_u64(h, o.isa & (Avx | Bmi | Bmi2 | Lzcnt));
-    key_u64(h, u64(o.optimize) | u64(o.stack_protector) << 5 | u64(o.frame_pointer) << 9);
+    h.field("ftlc function code 5").field(salt);
+    key_u64(h, o.isa & (Avx | Bmi | Bmi2 | Lzcnt)), key_u64(h, target_key(m, f));
+    key_u64(h, u64(o.optimize) | u64(o.stack_protector) << 5 | u64(o.frame_pointer) << 9 | u64(o.pie) << 10);
     key_u64(h, u64(m.avx2) | u64(m.zmm) << 1 | u64(m.popcnt) << 2 | u64(m.fma) << 3 | u64(m.avx512) << 4
                    | u64(m.null_checks) << 5 | u64(m.optimize_size) << 6);
     if (f.raises_isa) key_u64(h, f.target_isa);
@@ -525,6 +525,7 @@ void Executable::take(IR::Function& f) {
     auto* code = new FuncCode;
     FuncCode& out = *code;
     f.code = code;
+    const bool ran = f.profiled && f.blocks[0]->count, never = f.profiled && !ran;
     auto* p = static_cast<MemoPending*>(f.memo);
     if (p && !p->pack_key.empty()) {
         ++func_code_cache->misses;
@@ -533,6 +534,8 @@ void Executable::take(IR::Function& f) {
     } else {
         code_of(f, *m_, opts_, out);
     }
+    note_profile(out, ran, never);
+    if (ran) ran_.store(true, std::memory_order_relaxed);
     if (p) memo_done(f, *m_, *p, out), delete p, f.memo = nullptr;
     if (!opts_.debug && !opts_.symbols) hash_code(out);
 }

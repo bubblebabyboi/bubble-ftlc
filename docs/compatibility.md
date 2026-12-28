@@ -37,8 +37,8 @@ ftlc has its own C and C++ standard libraries. Do not rely on another library's 
 - The order `std::sort` leaves equal elements in.
 - The last digit of some math functions.
 
-Missing: `std::wregex` and the POSIX regex grammars, locales other than `"C"`, `"POSIX"` and `"C.UTF-8"`, time zones
-other than UTC in `<chrono>`, and the special math functions (`std::cyl_bessel_j` and the rest).
+Missing: `std::wregex` and the POSIX regex grammars, locales other than `"C"`, `"POSIX"` and `"C.UTF-8"` and time
+zones other than UTC in `<chrono>`. The Bessel functions of C (`j0`, `y0`, `jn`) are missing too; those of C++17 are there.
 
 **Out of memory:** `new` throws `std::bad_alloc` only inside a `try` block of the same function. Elsewhere, and inside
 containers, the program stops. `malloc` and `new (std::nothrow)` return null as usual.

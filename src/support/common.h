@@ -17,21 +17,11 @@
 #include "support/format.h"
 #include "targets.h"
 
-using std::erase_if;
-using std::exchange;
-using std::max;
-using std::min;
-using std::swap;
-using std::ranges::any_of;
-using std::ranges::contains;
-using std::ranges::count_if;
-using std::ranges::equal;
-using std::ranges::find;
-using std::ranges::find_if;
-using std::ranges::none_of;
-using std::ranges::reverse;
-using std::ranges::sort;
-using std::ranges::stable_sort;
+using std::erase_if;         using std::exchange;         using std::max;
+using std::min;              using std::swap;             using std::ranges::any_of;
+using std::ranges::contains; using std::ranges::count_if; using std::ranges::equal;
+using std::ranges::find;     using std::ranges::find_if;  using std::ranges::none_of;
+using std::ranges::reverse;  using std::ranges::sort;     using std::ranges::stable_sort;
 
 template <typename T> using Atomic   = std::atomic<T>;
 using Guard                          = std::lock_guard<std::mutex>;
@@ -58,7 +48,7 @@ enum class AsmOp : u8 {
     AtomicStore,   AtomicXchg,    AtomicXadd,    AtomicCas,     AtomicAnd,     AtomicOr,
     AtomicXor,     ThreadPtr,     ReturnAddr,    X87,           Fenv,          AtomicNand,
     NakedBlob,     Blob,          AtomicCas16,   ConstantP,     AsmImpossible, AsmStmt,
-    Trap,          Isb,           Nop,
+    Trap,          Isb,           Nop,           A64Word,       ClearCache,
 };
 [[nodiscard]] constexpr bool asm_op_is_x86_only(AsmOp k) {
     switch (k) {
@@ -81,7 +71,7 @@ static_assert(
     && int(AsmOp::Barrier) == 10 && int(AsmOp::AtomicLoad) == 11
     && int(AsmOp::AtomicXor) == 18 && int(AsmOp::ThreadPtr) == 19
     && int(AsmOp::X87) == 21 && int(AsmOp::Fenv) == 22
-    && int(AsmOp::AtomicCas16) == 26 && int(AsmOp::Trap) == 30 && int(X87Op::Exp2m1) == 25
+    && int(AsmOp::AtomicCas16) == 26 && int(AsmOp::Trap) == 30 && int(AsmOp::ClearCache) == 34 && int(X87Op::Exp2m1) == 25
     && int(X87Op::CmpSig) == 26
 );
 
@@ -108,7 +98,7 @@ inline constexpr usize arena_chunk_size = usize{512} << 10;
 #else
 inline constexpr usize arena_chunk_size = usize{2} << 20;
 #endif
-void* new_arena_chunk();
+void* new_arena_chunk(usize size = arena_chunk_size);
 // `reuse`: new_arena_chunk() may hand it out again. Otherwise the system gets it back.
 void release_arena_chunk(void* m, usize size, bool reuse);
 void enable_arena_chunk_prefault();
@@ -134,7 +124,7 @@ class Arena {
         usize p = (cur_ + align - 1) & ~(align - 1);
         if (p + size > end_) {
             usize chunk = size + align > chunk_size ? size + align : chunk_size;
-            cur_ = reinterpret_cast<usize>(chunk == chunk_size ? new_arena_chunk() : std::malloc(chunk));
+            cur_ = reinterpret_cast<usize>(new_arena_chunk(chunk));
             end_ = cur_ + chunk;
             p = (cur_ + align - 1) & ~(align - 1);
         }
@@ -181,10 +171,13 @@ struct ThreadHeap {
     FreeBlock* free_list[small_classes + medium_classes + 1];
 };
 // What each thread has of its own and reads all the time. All zero at first, and nothing to do at the end.
+struct TrialNames;
 struct ThreadState {
     uptr stack_floor;
     int soft_depth;
     jmp_buf* soft_jmp;
+    jmp_buf* trial_jmp;
+    TrialNames* trial_names;
     UndoLog undo_log;
     Arena arena;
     ThreadHeap heap;
@@ -296,6 +289,9 @@ constexpr int not_now = 98;
 // Before a compile with errors ends.
 inline void (*at_failed_end)() = nullptr;
 void alternate_signal_stack();
+inline void end_trial() {
+    if (jmp_buf* to = this_thread().trial_jmp) [[unlikely]] longjmp(*to, 1);
+}
 void set_diag_file(const char* path);
 const char* diag_file();
 struct LineMapEntry {
@@ -381,10 +377,15 @@ template <class Out> void put_sleb(Out& out, i64 v) {
 [[nodiscard]] inline bool fits_i32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 constexpr u64 fnv_seed = 1469598103934665603ULL;
-inline u64 fnv1a(StringView s, u64 h = fnv_seed) {
+constexpr u64 fnv1a(StringView s, u64 h = fnv_seed) {
     for (char c : s) h = (h ^ u8(c)) * 1099511628211ULL;
     return h;
 }
+
+struct TrialNames {
+    u32 base = 0, room = 0;
+    Vec<Pair<StringView, u64>> names;
+};
 
 class Interner {
    public:
@@ -439,6 +440,7 @@ class Interner {
         return v;
     }
     [[gnu::noinline]] u32 add(StringView s, u64 h) {
+        if (this_thread().trial_names) [[unlikely]] return add_trial(s, h);
         char* copy = static_cast<char*>(arena().alloc(s.size() + 1, 1));
         std::memcpy(copy, s.data(), s.size());
         copy[s.size()] = 0;
@@ -454,9 +456,39 @@ class Interner {
             u32 b = load_u32(base_starts_ + 4 * usize(id));
             return StringView(base_blob_ + b, load_u32(base_starts_ + 4 * usize(id) + 4) - b);
         }
-        return names_[id - nbase_];
+#if defined(FTL_CHECKED) || defined(_GLIBCXX_ASSERTIONS)
+        check_id(id);
+#endif
+        return names_.data()[id - nbase_];
+    }
+    [[gnu::noinline]] void check_id(u32 id) const {
+        u32 at = id - nbase_;
+        const TrialNames* t = this_thread().trial_names;
+        if (at < names_.size() || (t && id >= t->base && id - t->base < t->names.size())) return;
+        std::fprintf(stderr, "internal: name id %u past the interner's %u names\n", id, size());
+        std::abort();
     }
     i64 find(StringView s) const { return find_in_layers(s, hash_call(s)); }
+    StringView base_name(u32 id) const {
+        u32 b = load_u32(base_starts_ + 4 * usize(id));
+        return StringView(base_blob_ + b, load_u32(base_starts_ + 4 * usize(id) + 4) - b);
+    }
+    i64 find_in_base(StringView s, u64 h) const {
+        for (usize i = h & base_mask_;; i = (i + 1) & base_mask_) {
+            u64 v = load_u64(base_slots_ + 8 * i);
+            if (!v) return -1;
+            if ((v ^ h) >> 32 == 0 && same_name(base_name(u32(v) - 1), s)) return u32(v) - 1;
+        }
+    }
+    u32 intern_above_base(StringView s, u64 h) {
+        usize mask = slots_.size() - 1;
+        for (usize i = h & mask;; i = (i + 1) & mask) {
+            u64 v = slots_[i];
+            if (!v) return add(s, h);
+            if ((v ^ h) >> 32 == 0 && same_name(names_[u32(v) - 1], s)) return nbase_ + u32(v) - 1;
+        }
+    }
+    void prefetch_slot(u64 h) const { __builtin_prefetch(slots_.data() + (h & (slots_.size() - 1))); }
     i64 find_hashed(StringView s, u64 h) const { return find_in_layers(s, h); }
     const Vec<u64>& slots() const { return slots_; }
     void spread(usize k) { while (slots_.size() < k * names_.size()) grow(); }
@@ -468,6 +500,11 @@ class Interner {
         nbase_ = nsym, base_mask_ = nslots - 1;
     }
     u32 size() const { return nbase_ + u32(names_.size()); }
+    u32 trial_room(usize n) {
+        names_.reserve(names_.size() + n);
+        return size();
+    }
+    u32 add_trial(StringView s, u64 h);
     bool in_base(u32 id) const { return id < nbase_ || !nbase_; }
 
    private:
@@ -508,6 +545,13 @@ class Interner {
 
 extern Interner global_interner;
 inline Interner& interner() { return global_interner; }
+inline u32 static_name(StringView s) {
+    if (this_thread().trial_names && interner().find(s) < 0) [[unlikely]] {
+        std::fprintf(stderr, "internal: units_apart does not list \"%.*s\"\n", int(s.size()), s.data());
+        std::abort();
+    }
+    return interner().intern(s);
+}
 
 }
 

@@ -1,7 +1,7 @@
 # bubble-ftlc
 
 A C23 and C++23 compiler for Apple silicon Macs, made for editing and running code again and again. It is a fork of
-[FTLC](https://github.com/rysana-os/ftlc) 0.4.26 that compiles in less time, with the same optimizations.
+[FTLC](https://github.com/rysana-os/ftlc) 0.5.2 that compiles in less time, with the same optimizations.
 
 ## What is different from FTLC
 
@@ -16,7 +16,7 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
   They can be sources or `.o` files. In C++, the files that come after the changed one in the command are read again.
 - **`ftlc run`, which compiles a program and starts it, starts it from memory.** So macOS does not hold up each new
   program to examine its file for malware.
-- **Every compile is faster too**, with 31% less time on average. The compiler is built with Clang and a profile of real
+- **Every compile is faster too**, with 28% less time on average than FTLC 0.5.2. The compiler is built with Clang and a profile of real
   programs, searches source text 16 bytes at a time, starts faster and uses more threads. It also carries finished machine
   code for its C library on Apple silicon (arm64). Upstream does that only for Intel and AMD processors.
 - **It compiles C++ templates that FTLC gets wrong**, such as a base class that asks about the class derived from it.
@@ -33,16 +33,16 @@ minutes without work. [The header cache](docs/command-line.md#the-header-cache) 
 
 ## Compile times
 
-| Code | Option | GCC 15 | Clang 23 | FTLC 0.4.26 | **bubble-ftlc** | **bubble-ftlc, header cache** |
+| Code | Option | GCC 15 | Clang 23 | FTLC 0.5.2 | **bubble-ftlc** | **bubble-ftlc, header cache** |
 |---|---|--:|--:|--:|--:|--:|
-| nlohmann/json | `-O0` | 1.31 s | 671 ms | 42.2 ms | **28.4 ms** | **3.2 ms** |
-| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 59.7 ms | **40.7 ms** | **3.0 ms** |
-| Lua | `-O0` | 510 ms | 238 ms | 37.0 ms | **25.2 ms** | **3.6 ms** |
-| Lua | `-O3` | 1.24 s | 447 ms | 79.9 ms | **56.3 ms** | **3.5 ms** |
-| SQLite | `-O0` | 2.02 s | 477 ms | 93.0 ms | **54.8 ms** | **7.2 ms** |
-| SQLite | `-O3` | 17.5 s | 5.07 s | 212 ms | **150 ms** | **7.0 ms** |
-| FTLC itself | `-O0` | – | 19.7 s | 801 ms | **584 ms** | **619 ms** |
-| FTLC itself | `-O3` | – | 79.4 s | 1.58 s | **1.23 s** | **1.29 s** |
+| nlohmann/json | `-O0` | 1.31 s | 671 ms | 39.5 ms | **28.1 ms** | **3.0 ms** |
+| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 57.3 ms | **40.5 ms** | **2.9 ms** |
+| Lua | `-O0` | 510 ms | 238 ms | 32.2 ms | **22.0 ms** | **3.5 ms** |
+| Lua | `-O3` | 1.24 s | 447 ms | 74.7 ms | **54.0 ms** | **3.4 ms** |
+| SQLite | `-O0` | 2.02 s | 477 ms | 83.7 ms | **53.8 ms** | **3.8 ms** |
+| SQLite | `-O3` | 17.5 s | 5.07 s | 202 ms | **154 ms** | **4.7 ms** |
+| FTLC itself | `-O0` | – | 19.7 s | 654 ms | **498 ms** | **530 ms** |
+| FTLC itself | `-O3` | – | 79.4 s | 1.40 s | **1.17 s** | **1.21 s** |
 
 Time from source to finished program on an Apple M4 with nothing else running; less is better.
 
@@ -50,7 +50,7 @@ Time from source to finished program on an Apple M4 with nothing else running; l
 and the build starts 0.3 seconds after that file was saved. The other columns are full compiles without any cache.
 
 FTLC has no header cache, so an edit costs it a full compile, or more: after a pause of 0.3 seconds a Mac has slowed down,
-and FTLC alone took 87.1 ms for nlohmann/json at `-O0`. FTLC's own source is one file that includes all the others, so each
+and FTLC 0.4.26 alone took 87.1 ms for nlohmann/json at `-O0`. FTLC's own source is one file that includes all the others, so each
 edit compiles all of it. GCC cannot build it on a Mac.
 
 The [full results](benchmarks/m4.txt) have more programs and every run, and [Benchmarks](docs/benchmarks.md) says how
@@ -67,7 +67,7 @@ curl -fsSL https://ftlc.sh | bash        # upstream FTLC, to build with
 git clone https://github.com/bubblebabyboi/bubble-ftlc
 cd bubble-ftlc
 src/tools/macos_clang.sh build/mac ~/.ftlc/bin/ftlc
-build/mac/fast/ftlc --version            # prints 0.4.26, the same as upstream's
+build/mac/fast/ftlc --version            # prints 0.5.2, the same as upstream's
 ```
 
 It takes several minutes. At the end it checks that the result writes the same bytes as an `ftlc` built without Clang.
