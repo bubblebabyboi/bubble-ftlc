@@ -73,7 +73,7 @@ bool one_file = false;
 const auto started = std::chrono::steady_clock::now();
 // The file that changes from one compile to the next: the source, or for a program of several files the newest of them.
 const char* input = nullptr;
-bool link = false, from_sources = false;
+bool link = false, from_sources = false, whole_program = false;
 // In a helper for a link: the changing file without its source, and where the options of the first file are now.
 String same_fields;
 usize first_unit = 0;
@@ -81,6 +81,10 @@ usize first_unit = 0;
 struct Helper : HeaderPause {
     Track::Recorder own;
     String headers, text, late_includes;
+    String edited;  // for a pause at the end: the changed functions
+    usize last_line_use = 0;
+    // The rest of this text, or the functions in it that have changed. False when it does not go on from here.
+    bool take(StringView now);
     int listener = -1;
     ino_t socket_id = 0;
 };
@@ -105,11 +109,12 @@ void put_mark(const String& path, usize size) {
     static_cast<void>(!write(f, text.data(), text.size()));
     close(f);
 }
-// Whether a version of the file was one that cannot have what a helper read ahead.
-bool nothing_ahead() {
+bool marked(const char* kind) {
     struct stat st;
-    return lstat(mark_file(".plain").c_str(), &st) == 0 && age(st) < idle_seconds;
+    return lstat(mark_file(kind).c_str(), &st) == 0 && age(st) < idle_seconds;
 }
+// Whether a version of the file was one that cannot have what a helper read ahead.
+bool nothing_ahead() { return marked(".plain"); }
 void refuse(bool ahead) {
     if (ahead) put_mark(mark_file(".plain"), 1);
     else put_mark(refusal(), refusals + 1);
@@ -123,9 +128,10 @@ namespace Ftl {
 void give_up() {
     using namespace KeepHeaders;
     if (helper && !resumed) {
-        refuse(helper->reading);
-        // The next one reads nothing ahead.
-        if (helper->reading) KeepHeaders::start_helper();
+        // The next one pauses in front of the code, or reads nothing ahead.
+        if (helper->at_end) put_mark(mark_file(".front"), 1);
+        else refuse(helper->reading);
+        if (helper->at_end || helper->reading) KeepHeaders::start_helper();
     }
     _exit(cannot_serve);
 }
@@ -215,8 +221,8 @@ bool find_late_includes(StringView s, String& found) {
     return true;
 }
 
-// Whether the rest of a file has only pragmas that do nothing but to the tokens after them.
-bool plain_pragmas(StringView s) {
+// Whether the rest of a file has only pragmas that do nothing but to the tokens after them. `none`: not even that.
+bool plain_pragmas(StringView s, bool none = false) {
     constexpr StringView word = "pragma";
     for (usize at = 0; (at = find_word(s, word, at)) != StringView::npos; at += word.size()) {
         // No directive ends with this word.
@@ -229,12 +235,19 @@ bool plain_pragmas(StringView s) {
         for (char c : line)
             if (c != ' ' && c != '\t') text += c;
             else if (!text.empty() && text.back() != ' ') text += ' ';
-        if (std::ranges::none_of(std::initializer_list<StringView>{"GCC diagnostic ", "clang diagnostic ", "GCC visibility ", "GCC unroll ", "warn ",
-                                                                  "pack(", "pack (", "warning(", "warning (", "intrinsic(", "region", "endregion", "mark"},
-                                 [&](StringView known) { return text.starts_with(known); }))
+        auto one_of = [&](InitList<StringView> known) { return any_of(known, [&](StringView w) { return text.starts_with(w); }); };
+        if (!one_of({"warn ", "warning(", "warning (", "intrinsic(", "region", "endregion", "mark"})
+            && (none || !one_of({"GCC diagnostic ", "clang diagnostic ", "GCC visibility ", "GCC unroll ", "pack(", "pack ("})))
             return false;
     }
     return true;
+}
+
+// Words that this file leaves to an ordinary compile.
+bool unusual_words(StringView s) {
+    return std::ranges::any_of(std::initializer_list<StringView>{"__import", "__load", "__collect", "co_await", "co_yield", "co_return",
+                                                                 "contract_assert", "_Pragma", "__ftl_rest_", "__COUNTER__"},
+                               [&](StringView w) { return find_word(s, w, 0) != StringView::npos; });
 }
 
 // The length of the part of a main file that ends with its last #include, or 0 when the rest has something that this file
@@ -304,9 +317,7 @@ usize header_part(StringView s, String* late = nullptr) {
     StringView rest = s.substr(end);
     String found;
     if (!find_late_includes(rest, found) || !plain_pragmas(rest) || has_directive(rest, "embed")) return 0;
-    for (StringView w : {"__import", "__load", "__collect", "co_await", "co_yield", "co_return", "contract_assert",
-                         "_Pragma", "__ftl_rest_", "__COUNTER__"})
-        if (find_word(rest, w, 0) != StringView::npos) return 0;
+    if (unusual_words(rest)) return 0;
     if (late) *late = std::move(found);
     return end;
 }
@@ -343,18 +354,170 @@ bool names_std_directive(StringView s) {
     return false;
 }
 
+// A large C file with hardly anything in front of its code: the helper parses all of it, and the next version may differ in the
+// bodies of its functions. Not for an object file, which lists all that the source names, and not where a message or the
+// line numbers in the program depend on more than one function.
+constexpr usize large_file = usize{100} << 10;
+bool can_pause_at_end(StringView s, usize headers) {
+    return whole_program && s.size() - headers > large_file && headers * 20 < s.size() && s.ends_with('\n') && plain_pragmas(s, true)
+        && !Ftl::sanitize.checks && !Ftl::warn_on(Ftl::Warn::UnusedFunction) && !marked(".front");
+}
+
+// The directives in the text of a function.
+struct Directives {
+    bool good = true, defines = false;  // whole groups of #if, #define, #undef and #error, but nothing else
+    String text;
+    Directives(StringView s) {
+        int depth = 0;
+        for (usize at = 0; (at = s.find('#', at)) != StringView::npos; ++at) {
+            usize k = at, w = at + 1;
+            while (k && (s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
+            good &= !s.substr(0, k).ends_with("*/");
+            if (k && s[k - 1] != '\n') continue;
+            while (w < s.size() && (s[w] == ' ' || s[w] == '\t')) ++w;
+            const StringView word = s.substr(w);
+            const bool own = word.starts_with("define") || word.starts_with("undef");
+            if (word.starts_with("if")) ++depth;
+            else if (word.starts_with("endif")) --depth;
+            else good &= own || word.starts_with("error") || (word.starts_with("el") && depth);
+            good &= depth >= 0, defines |= own;
+            do w = min(s.find('\n', w + 1), s.size());
+            while (w < s.size() && s[w - 1] == '\\');
+            text += s.substr(at, w - at), text += '\n', at = w - 1;
+        }
+        good &= !depth && !s.contains("%:") && !s.contains("??=");
+    }
+};
+
+// A text without its comments and empty lines.
+String without_comments(StringView s) {
+    String out;
+    for (usize k = 0; k < s.size();) {
+        const char c = s[k];
+        usize e = k + 1;
+        if (c == '"' || c == '\'') {
+            while (e < s.size() && s[e] != c && s[e] != '\n') e += s[e] == '\\' ? 2 : 1;
+            e = min(e + 1, s.size());
+        } else if (s.substr(k).starts_with("//")) {
+            k = min(s.find('\n', k), s.size());
+            if (s[k - 1] == '\\') return String(s);
+            continue;
+        } else if (const bool comment = s.substr(k).starts_with("/*"); comment || c == ' ' || c == '\t') {
+            if (!out.empty() && out.back() != ' ' && out.back() != '\n') out += ' ';
+            k = comment ? min(s.find("*/", k + 2), s.size() - 2) + 2 : e;
+            continue;
+        } else if (c == '\n') {
+            if (!out.empty() && out.back() == ' ') out.pop_back();
+            if (out.empty() || out.back() == '\n') {
+                k = e;
+                continue;
+            }
+        }
+        out += s.substr(k, e - k), k = e;
+    }
+    return out;
+}
+
+// The places of the functions in the text. Some get none and cannot change, as with a brace from a macro.
+void place_functions(Helper& h) {
+    StringView s = h.headers;
+    Vec<usize> lines{0};
+    for (usize k = 0; (k = s.find('\n', k)) != StringView::npos;) lines.push_back(++k);
+    const u32 first = h.line - u32(lines.size());
+    auto at = [&](SrcLoc l) { return l.line > first && l.line - first < lines.size() ? lines[l.line - first - 1] + l.col - 1 : s.size(); };
+    for (HeaderPause::Function& f : h.functions) {
+        const usize from = at({f.line, 1}), open = at(f.open), close = at(f.close);
+        if (from <= open && open < close && close < s.size() && s[open] == '{' && s[close] == '}' && Directives(s.substr(from, close - from)).good)
+            f.from = from, f.body = open + 1, f.to = close + 1;
+    }
+    for (u32 l : h.line_uses) {
+        const usize use = at({l, 1});
+        if (use == s.size()) continue;
+        auto f = std::ranges::find_if(h.functions, [&](const HeaderPause::Function& x) { return x.from <= use && use < x.to; });
+        if (f != h.functions.end()) f->has_line = true;
+        else h.last_line_use = max(h.last_line_use, use + 1);
+    }
+}
+
+// Where two texts differ first.
+usize common(StringView a, StringView b) {
+    const usize n = min(a.size(), b.size());
+    usize k = 0;
+    while (k + 4096 <= n && std::memcmp(a.data() + k, b.data() + k, 4096) == 0) k += 4096;
+    while (k < n && a[k] == b[k]) ++k;
+    return k;
+}
+
+// Finds the functions that have other bodies in this text, for a pause at the end of the file, and those with other line
+// numbers. False if anything else is different but comments.
+bool find_edits(Helper& h, StringView now) {
+    const StringView was = h.headers;
+    h.edits.clear(), h.edited.clear();
+    const usize n = h.functions.size();
+    // Both texts are the same before these, or their difference is known. The next function is k.
+    usize a = 0, b = 0, k = 0;
+    isize more = 0;  // lines
+    auto lines = [&](StringView x, StringView y) {
+        more += std::ranges::count(y, '\n') - std::ranges::count(x, '\n');
+        return !more || h.last_line_use <= a;
+    };
+    auto text = [&](const HeaderPause::Function& f) { return was.substr(f.from, f.to - f.from); };
+    auto add = [&](StringView body) {
+        h.edits.push_back({h.edited.size(), h.edited.size() + body.size(), u32(isize(h.functions[k].line) + more), u32(k)});
+        h.edited += body, h.edited += '\n';
+    };
+    // Where the new text goes on like the old one does from here.
+    auto find = [&](usize from, usize to) {
+        const StringView after = was.substr(from);
+        if (now.size() >= to + after.size() && now.ends_with(after)) return now.size() - after.size();
+        return after.size() < 200 ? StringView::npos : now.find(after.substr(0, 200), to);
+    };
+    for (;;) {
+        const usize same = common(was.substr(a), now.substr(b)), differ = a + same;
+        usize from = a;
+        for (; k < n && h.functions[k].to <= differ; ++k)
+            if (h.functions[k].to) {
+                from = h.functions[k].to;
+                if (more && h.functions[k].has_line) add(text(h.functions[k]));
+            }
+        if (differ == was.size() && b + same == now.size()) return h.rest = h.edited, !unusual_words(h.edited);
+        const bool inside = k < n && differ >= h.functions[k].body;
+        const usize next = inside ? h.functions[k].to : k < n ? h.functions[k].from : was.size();
+        if (inside) from = h.functions[k].from;
+        const usize start = b + from - a, end = find(next, b + same);
+        if (end == StringView::npos) return false;
+        const StringView then = was.substr(from, next - from), body = now.substr(start, end - start);
+        if (inside) {
+            const Directives x(then), y(body);
+            if (!y.good || ((x.defines || y.defines) && x.text != y.text)) return false;
+            add(body), ++k;
+        } else if (without_comments(then) != without_comments(body)) return false;
+        a = next, b = end;
+        if (!lines(then, body)) return false;
+    }
+}
+
+bool Helper::take(StringView now) {
+    if (at_end) return find_edits(*this, now);
+    rest = now.substr(headers.size());
+    return true;
+}
+
 // What the helper compiles: see src/front/header_pause.h.
-String paused_text(const String& s) {
-    const usize at = header_part(s, &helper->late_includes);
+String paused_text(const String& s, bool cxx) {
+    usize at = header_part(s, &helper->late_includes);
     if (!at) give_up();
+    helper->at_end = !cxx && can_pause_at_end(s, at);
+    if (helper->at_end) at = s.size();
     StringView rest = StringView(s).substr(at);
     helper->rest_uses_std = names_std_directive(rest);
     helper->headers = s.substr(0, at);
     helper->text = s;
-    helper->token_room = 16384 + rest.size() / 2;
+    // Edits at the end of a file bring whole functions, some of thousands of lines.
+    helper->token_room = helper->at_end ? 100000 : 16384 + rest.size() / 2;
     // A line of room for each string of a rest, and for the lines that it has more. A large file needs less for its size.
     const usize lines = usize(std::ranges::count(rest, '\n')), quotes = usize(std::ranges::count(rest, '"'));
-    const usize room = 4096 + min(4 * lines, usize{40000}) + min(rest.size() / 16, quotes + 100000);
+    const usize room = helper->at_end ? 40000 : 4096 + min(4 * lines, usize{40000}) + min(rest.size() / 16, quotes + 100000);
     String out = helper->headers + "#if 1-1\n__ftl_rest_begin\n";
     out += rest;
     out += "\n__ftl_rest_pad\n";
@@ -380,7 +543,7 @@ void pause_link(Vec<Unit>& units, const Options& opt) {
     }
     Unit& paused = units[header_pause->unit];
     same_fields = other_fields(paused);
-    paused.src = paused_text(paused.src);
+    paused.src = paused_text(paused.src, paused.cxx);
 }
 
 // The rest in the place of the old one. What comes after it stays on its lines.
@@ -519,7 +682,7 @@ Vec<u64> rehearse(HeaderPause& hp) {
         forget_page_helpers();
         close(p[0]);
         hp.report_to = p[1];
-        hp.rest = StringView(helper->text).substr(helper->headers.size());
+        helper->take(helper->text);
         return used;
     }
     close(p[1]);
@@ -623,8 +786,10 @@ void examine(const String&) {}
 #endif
 
 // A new process waits here until the one that started it knows that the outcome is good.
+void leave_code();
 String before_output(InitList<StringView> parts, bool executable) {
     if (go_ahead < 0) return {};
+    if (pauses_at_end() && helper->edits.empty()) leave_code();
     String made = executable && check_ahead && make_ahead(parts) ? made_by(getpid()) : String();
     auto none = [&] {
         if (!made.empty()) unlink(made.c_str());
@@ -711,10 +876,11 @@ bool held(const char* v) {
     return true;
 }
 #if defined(__APPLE__) && !defined(__FTLC__)
-bool ended_with_error(pid_t pid) {
+// With an error, up to this one.
+bool ended_with(pid_t pid, int last) {
     siginfo_t how{};
     return waitid(P_PID, id_t(pid), &how, WEXITED | WNOWAIT) == 0 && how.si_code == CLD_EXITED && how.si_status > 0
-        && how.si_status < cannot_serve;
+        && how.si_status <= last;
 }
 Worker start_ordinary(const Hash128& whole) {
     int p[2], back[2];
@@ -738,7 +904,7 @@ Worker start_ordinary(const Hash128& whole) {
     return w;
 }
 #else
-bool ended_with_error(pid_t) { return false; }
+bool ended_with(pid_t, int) { return false; }
 Worker start_ordinary(const Hash128&) { return {}; }
 #endif
 
@@ -1065,7 +1231,7 @@ bool make_worker(Worker& w, const Worker& other) {
     if (!read_all(p[0], h.text.data(), q.size)) _exit(0);
     check_ahead &= q.version == nobody_asked;
     use_all_jobs();
-    h.rest = StringView(h.text).substr(h.headers.size());
+    if (!h.take(h.text)) give_up();
     for (Track::Entry& e : Track::recorder->entries)
         if (e.kind == Track::Read && e.path == input) {
             String sig = Track::stat_sig(input, true);
@@ -1080,6 +1246,7 @@ void wait(HeaderPause&) {
     // A message that comes from reading ahead is none in an ordinary compile. Errors are held back until the end.
     if (said() != 0 || diag_errors()) give_up();
     h.reading = false;
+    if (h.at_end) place_functions(h);
     if (rec.uncacheable || memory_used() > max_memory) give_up();
     // Another part of the program reads the changing file too, as a header.
     for (const Track::Entry& e : rec.entries)
@@ -1106,6 +1273,7 @@ void wait(HeaderPause&) {
     const mode_t own_mask = umask(0);
     umask(own_mask);
     auto fits = [&](StringView text) {
+        if (h.at_end) return h.take(text);
         String late;
         return text.starts_with(h.headers) && header_part(text, &late) == h.headers.size() && late == h.late_includes;
     };
@@ -1144,7 +1312,7 @@ void wait(HeaderPause&) {
         close(w.to), close(w.from), w = {};
         return status;
     };
-    auto same_choice = [&](StringView text) { return h.same_choice(h.choice_arg, text.substr(h.headers.size())); };
+    auto same_choice = [&](StringView text) { return h.take(text) && h.same_choice(h.choice_arg, h.rest); };
     auto forget_saved = [&] {
         stop(ahead);
         forget_said();
@@ -1167,10 +1335,17 @@ void wait(HeaderPause&) {
         if (unasked >= max_unasked || !read_regular_file(input, bytes) || !source_in(bytes, text) || (!first && text == (ahead.pid ? saved : h.text)))
             return true;
         forget_saved();
-        if (text.size() > max_text || (!first && text == h.text) || !fits(text)) return true;
+        if (text.size() > max_text || (!first && text == h.text)) return true;
+        const bool fit = fits(text);
+        if (!fit && !h.at_end) return true;
         saved_whole = hash128(bytes), saved_size = bytes.size();
         // If not, there is word of another change.
         if (!settled(then, read, bytes.size())) return true;
+        // Not only the bodies of functions are different.
+        if (!fit) {
+            ahead = start_ordinary(saved_whole), saved = std::move(text), saved_same = true, saved_done = false, ++unasked;
+            return true;
+        }
         if (!next.pid && !make_worker(next, ahead)) return false;
         awake.compiles(true);
         if (!send(next, text, saved_whole, false)) leave();
@@ -1191,7 +1366,9 @@ void wait(HeaderPause&) {
     awake.begin();
     awake.again();
     // A helper that follows another one has a text that nobody has compiled yet.
-    if (watch.queue >= 0 && !compile_saved(unasked > 0)) return;
+    // One that pauses at the end needs the machine code of what it has read.
+    bool for_code = h.at_end && shared_code;
+    if (watch.queue >= 0 && !compile_saved(unasked > 0 || for_code)) return;
     NewFiles others;
     const bool looks = one_file && watch.queue >= 0;
     if (looks) others.begin();
@@ -1220,8 +1397,9 @@ void wait(HeaderPause&) {
             if (ready > 0 && p[2].revents) {
                 // Ready to write, or at its end after an error.
                 saved_done = true;
-                if (check_ahead) examine(made_by(ahead.pid));
-                if ((p[2].revents & POLLHUP) && !ahead.ordinary && ended_with_error(ahead.pid)) {
+                if (std::exchange(for_code, false) && saved == h.headers) after_compile(after_compile_arg), forget_saved();
+                else if (check_ahead) examine(made_by(ahead.pid));
+                if ((p[2].revents & POLLHUP) && ahead.pid && !ahead.ordinary && ended_with(ahead.pid, h.at_end ? cannot_serve : cannot_serve - 1)) {
                     forget_saved();
                     ahead = start_ordinary(saved_whole);
                     saved_same = true, saved_done = false;
@@ -1252,7 +1430,7 @@ void wait(HeaderPause&) {
         Answer answer;
         String words, bytes;
         name_directory(here);
-        bool stay = false;
+        bool stay = false, outdated = false;
         if (read_all(c, &q, sizeof q) && q.version == request_version && q.size <= max_text && q.dir_device == here.dir_device
             && q.dir_file == here.dir_file && q.file == hash128(StringView(input))) {
             const bool known = ahead.pid && q.whole == saved_whole && q.size == saved_size;
@@ -1287,18 +1465,21 @@ void wait(HeaderPause&) {
                 // The messages of a link come in the order of the files. An error counts when the ordinary compile has it too.
                 const bool failed = end > 0 && end < cannot_serve;
                 if (failed && counts) answer.status = u32(end), answer.done = 2;
-                else if (failed || (end == 0 && link && !counts && !words.empty())) answer.done = 3;
+                else if (failed || (end == 0 && (link || h.at_end) && !counts && !words.empty())) answer.done = 3;
                 if (answer.done == 3) words.clear();
                 answer.said = words.size();
                 forget_said();
                 if (end == 0) unlink(refusal().c_str());
-                if (end == cannot_serve) refuse(h.rehearse);
+                if (end == cannot_serve && !h.at_end) refuse(h.rehearse);
                 stay = end == nobody_waits;
+                // What changed is part of the next one.
+                outdated = h.at_end && counts && end == 0;
             }
         }
         if (write_all(c, &answer, sizeof answer) && answer.done) write_all(c, words.data(), words.size());
         close(c);
-        if (!answer.done && !stay) {
+        if (outdated) start_helper();
+        if (outdated || (!answer.done && !stay)) {
             stop(ahead);
             leave();
         }
@@ -1343,6 +1524,7 @@ bool serves(const Options& opt) {
     // It can only be read once.
     for (StringView in : opt.inputs)
         if (in.starts_with("/dev/") || in.starts_with("/proc/")) return false;
+    whole_program = !opt.compile_only && !opt.link.debug && opt.facts.empty() && opt.profile.empty();
     one_file = opt.inputs.size() == 1;
     if (one_file) return !is_object_path(opt.input) && input_lang(opt, opt.input) < Options::Lang::Asm;
     if (opt.compile_only || opt.assembly || opt.preprocess || opt.syntax_only || opt.deps || !link_want.empty()

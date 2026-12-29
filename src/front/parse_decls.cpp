@@ -1571,6 +1571,7 @@ Type* Parser::struct_spec() {
     if (!slot || own_class || shadow || (cxx() && depth() == 0 && slot->sd->local_fn && !anon)
         || (slot->sd->complete && (is(Tok::LBrace) || (cxx() && is(Tok::Colon))) && depth() > 0)) {
         if (!anon && fn_ && depth() > 0) block_tags_.push_back({depth(), key, slot});
+        if (pauses_at_end()) [[unlikely]] note_name(name, pos_);
         StructDef* sd = arena().make<StructDef>();
         sd->name = name;
         sd->ns = cur_ns_;
@@ -1632,6 +1633,7 @@ Type* Parser::struct_spec() {
         }
         if (st->sd->complete && st->sd->def_pos && st->sd->def_pos >= user_start_ && !anon && class_redefined(st, name_at)) return st;
         st->sd->def_pos = u32(pos_), st->sd->def_unit = u32(tu_count_);
+        if (pauses_at_end()) [[unlikely]] note_struct(st);
         if (cxx_td_key && cxx()) tags_.try_emplace(cxx_td_key, st);
         packed_body_ = packed ? packed_attr : pragma_pack;
         if (cxx() && is(Tok::Colon) && !anon && !packed && defer_nested_class(st)) return st;
@@ -1918,6 +1920,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         if (prior) {
             enum_ty = prior;
         } else if (!in_runtime()) {
+            if (pauses_at_end()) [[unlikely]] note_name(name, pos_);
             enum_ty = arena().make<Type>();
             retype(enum_ty, int_type, false);
             enums_[enum_ty].c_fwd = true;
@@ -2020,6 +2023,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         if (owner) owner->add_nested(name, enum_ty);
     }
     bool defined = is(Tok::LBrace);
+    if (defined && pauses_at_end()) [[unlikely]] note_name(name, pos_);
     if (defined && name && !cxx() && name < table_.size() && !in_runtime())
         for (const Entry& e : table_[name])
             if (e.kind == EntryKind::Type && e.value == 1 && e.depth == depth())
@@ -2047,6 +2051,7 @@ Type* Parser::enum_spec(StructDef* owner) {
         Type* body_ty = int_type;
         while (!accept(Tok::RBrace)) {
             const Token& id = expect(Tok::Ident);
+            if (pauses_at_end()) [[unlikely]] note_name(id.sym, pos_);
             if (wrapped && fixed && !is(Tok::Assign) && !in_runtime() && !in_pattern_)
                 fatal(id.loc(), "overflow in enumeration values");
             bool given = accept(Tok::Assign);
@@ -6303,6 +6308,7 @@ void Parser::top_level() {
         cur_ns_ = ns_restore.ns, decl_ns_ = -1;
         c_decl_const_ = !cxx() && c_declares_const(pos_, ds.is_const);
         Type* ty = declarator(ds, &name, &params, cxx() && !ds.is_typedef);
+        if (pauses_at_end()) [[unlikely]] note_declarator(name, ty, ds);
         if (anon_u) name = anon_decl_name_ = anon_u, anon_u = 0;
         u8 gcv = decl_cv_;
         if (cxx() && ds.is_constexpr && !ds.is_constinit && !ds.is_auto
@@ -6618,7 +6624,7 @@ void Parser::top_level() {
                 }
                 if (tu_main_lines_ && !unit_langs_ && !cxx() && !in_runtime() && ds.static_kw && is(Tok::LBrace) && !f->runtime
                     && !f->referenced && !(f->attrs & FnAttr::Naked)
-                    && !(header_pause && header_pause->moved && tu_count_ + 1 == header_pause->units)
+                    && !(header_pause && (header_pause->moved || (header_pause->at_end && resumed)) && tu_count_ + 1 == header_pause->units)
                     && !header_statics_parsed_.insert(u64{diag_text_line(dloc.line)} << 32 | f->name).second) {
                     f->def_loc = dloc;
                     f->lazy = arena().make<LazyBody>(pos_, params);
@@ -6636,6 +6642,7 @@ void Parser::top_level() {
                 bool c_inline = !cxx() && ds.is_inline && !ds.is_extern && !ds.is_static && !gnu89_inline
                     && f->c_ext_unit() != tu_count_ + 1;
                 if (tu_main_lines_) tu_defs_.try_emplace(f, TuDef{tu_count_, pos_, dloc, false, weak_here || c_inline});
+                if (pauses_at_end()) [[unlikely]] return edited_body(f, params, ds);
                 function_body(f, params);
                 return;
             }

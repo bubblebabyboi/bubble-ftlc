@@ -2224,6 +2224,7 @@ bool Parser::take_rest() {
     std::copy(rest.begin(), rest.end(), toks_.begin() + rest_at_);
     prog_end_ = rest_at_ + rest.size();
     if (!cxx()) c_names(rest_at_, prog_end_);
+    if (hp.at_end) return read_edited(prog_end_), false;
     if (tu_unit_defs_built_) {
         find_unit_defs(rest_at_, rest_at_);
         for (const TagAnswer& a : tag_answers_)

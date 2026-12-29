@@ -690,6 +690,22 @@ class Parser : TokenCursor, ParseState, SoftState {
    private:
     void leave_room_for_rest();
     bool take_rest();
+    // edited_functions.cpp, for a pause at the end of the file:
+    struct Body {
+        Func* f;
+        u32 at, end, globals;  // its tokens, and how many variables there were before it
+        int counter;
+        Pair<u32, u32> strings;  // that its parse made
+    };
+    Vec<Body> bodies_;
+    Pair<u32, u32> old_strings_{};  // of a body that is read again
+    Vec<u32> declared_at_;                // by name: the last declaration
+    Vec<Pair<Type*, u32>> completed_;     // the structs, and where
+    void note_name(u32 name, usize at);
+    void note_declarator(u32 name, Type* ty, const DeclSpec& ds);
+    void note_struct(Type* t);
+    void edited_body(Func* f, Vec<Var*>& params, const DeclSpec& ds);
+    void read_edited(usize end);
     usize rest_at_ = 0;
     bool headers_throw_ = false, std_renamed_ = false;
     LexResult& lx_;
@@ -2603,6 +2619,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     u32 presumed_line_file(SrcLoc at, String* shown) const {
         const char* file = "";
         u32 line = at.line;
+        uses_line(at.line);
         diag_line_file(at.line, &file, &line);
         *shown = file;
         const auto& marks = lx_.line_marks;

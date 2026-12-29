@@ -2599,7 +2599,10 @@ bool Parser::user_formatter(Type* t, Type* ch) {
 
 Expr* Parser::str_literal(const String& s, SrcLoc loc) {
     u32 idx = u32(lx_.strings.size());
-    lx_.strings.push_back(s);
+    // The text of a function that is read again is there from the first time.
+    for (u32 k = old_strings_.first; k < old_strings_.second && idx == lx_.strings.size(); ++k)
+        if (lx_.strings[k] == s) idx = k, old_strings_.first = k + 1;
+    if (idx == lx_.strings.size()) lx_.strings.push_back(s);
     Expr* e = mk(ExprKind::Str, array(char_type, i64(s.size()) + 1), loc);
     e->ival = idx;
     return e;
