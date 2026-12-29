@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -608,7 +609,26 @@ static void linux_call() {
         case 29: x[10] = u64(-25); return; // no file is a terminal
         case 34: return result(mkdirat(at_folder(x[10]), name(11), mode_t(x[12])));
         case 35: return result(unlinkat(at_folder(x[10]), name(11), x[12] & 0x200 ? AT_REMOVEDIR : 0));
+        case 33: return S_ISFIFO(x[12]) ? result(mkfifo(name(11), mode_t(x[12] & 07777))) : void(x[10] = u64(-1)); // a device needs root
+        case 36: return result(symlinkat(name(10), at_folder(x[11]), name(12)));
+        case 37: return result(linkat(at_folder(x[10]), name(11), at_folder(x[12]), name(13), x[14] & 0x400 ? AT_SYMLINK_FOLLOW : 0));
+        case 43: { // statfs
+            struct statfs v;
+            if (statfs(name(10), &v)) return result(-1);
+            const u64 o[15] = {0, v.f_bsize, v.f_blocks, v.f_bfree, v.f_bavail, v.f_files, v.f_ffree, 0, 255, v.f_bsize};
+            return memcpy(ram + x[11], o, sizeof o), void(x[10] = 0);
+        }
+        case 166: return result(umask(mode_t(x[10])));
+        case 45: return result(truncate(name(10), i64(x[11])));
         case 46: return result(ftruncate(int(x[10]), i64(x[11])));
+        case 52: return result(fchmod(int(x[10]), mode_t(x[11])));
+        case 53: return result(fchmodat(at_folder(x[10]), name(11), mode_t(x[12]), 0));
+        case 88: { // utimensat
+            timespec when[2] = {};
+            if (x[12]) memcpy(when, ram + x[12], sizeof when);
+            for (timespec& w : when) w.tv_nsec = !x[12] || w.tv_nsec == 0x3FFFFFFF ? UTIME_NOW : w.tv_nsec == 0x3FFFFFFE ? UTIME_OMIT : w.tv_nsec;
+            return result(x[11] ? utimensat(at_folder(x[10]), name(11), when, x[13] & 0x100 ? AT_SYMLINK_NOFOLLOW : 0) : futimens(int(x[10]), when));
+        }
         case 48: return result(faccessat(at_folder(x[10]), name(11), int(x[12]), 0));
         case 49: return result(chdir(name(10)));
         case 59: {
