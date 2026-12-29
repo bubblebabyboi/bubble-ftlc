@@ -51,6 +51,8 @@ struct FuncCode {
     bool handwritten = false, has_far_jumps = false;
     Vec<Pair<u32, u32>> code_words; // of the jump tables: where, and to what place
     Vec<Pair<u32, u32>> table_uses; // the auipc of jump_table(), and its table
+    Vec<CallFix> table_calls;       // the auipc of call_through_table(), and whose table it is
+    Vec<Function*> functions;       // of one that is nothing but a table of functions, a word for each
     void addr(u32 r, i32 index, i64 addend, bool is_string) {
         data.push_back({u32(a.pos()), index, addend, is_string, RelocKind::RvHi20});
         a.ins(lui(r, 0));
@@ -1577,14 +1579,17 @@ class FuncGen : public LoopSteps<FuncGen> {
             else mem_access({false, false, false, 3, R(o, S0)}, SP, 8 * (-1 - r));
         }
         parallel(moves);
+        auto go = [&](u32 link) {
+            if (!i->callee->fnptr_table.empty()) return call_through_table(i, link);
+            out_.calls.push_back({u32(a_.pos()), i->callee});
+            a_.ins(jal(link));
+        };
         if (tail_call(i)) {
             tail_ret_ = next_inst(i);
             epilogue(false);
-            out_.calls.push_back({u32(a_.pos()), i->callee});
-            return a_.ins(jal(ZERO));
+            return go(ZERO);
         }
-        out_.calls.push_back({u32(a_.pos()), i->callee});
-        a_.ins(jal(RA));
+        go(RA);
         Inst* hi = next_inst(i);
         if (!hi || hi->op != Op::CallHi || hi->ops[0] != i || !live(hi)) hi = nullptr;
         Vec<PMove> results;
@@ -1592,6 +1597,23 @@ class FuncGen : public LoopSteps<FuncGen> {
         if (hi) results.push_back({loc_[hi->id], result_reg(i, hi), hi});
         parallel(results);
         restore_after_call(i);
+    }
+
+    // A function pointer is a number, here in the register of an argument. The first place of the table is for what is no function.
+    void call_through_table(const Inst* i, u32 link) {
+        u32 n[3] = {};
+        i32 id = 0;
+        for (i32 k = 0; k <= i->callee->dispatch_arg; ++k) id = next_arg(is_fp(i->ops[k]->ty), n);
+        const i64 size = i64(i->callee->fnptr_table.size());
+        if (fits12(size)) a_.ins(sltiu(S0, u32(id), i32(size)));
+        else a_.li(S0, size), a_.ins(alu(Alu::Sltu, false, S0, u32(id), S0));
+        a_.ins(alu(Alu::CzeroEqz, false, S0, u32(id), S0));
+        out_.table_calls.push_back({u32(a_.pos()), i->callee});
+        pinned_.push_back({u32(a_.pos() / 4), u32(a_.pos() / 4 + 4)});
+        a_.ins(auipc(S1, 0)); // aim_at_table()
+        a_.ins(alu(Alu::Sh2add, false, S1, S0, S1));
+        a_.ins(RV64::load(2, false, S1, S1, 0));
+        a_.ins(jalr(link, S1, 0));
     }
 
     static constexpr i64 asm_acquire = 1 << 8, asm_release = 1 << 9, asm_full = 1 << 10, asm_stripped = 1 << 12;
@@ -2261,6 +2283,7 @@ class FuncGen : public LoopSteps<FuncGen> {
             }
             for (DataFix& x : out_.data) x.at = u32(moved(x.at));
             for (CallFix& x : out_.calls) x.at = u32(moved(x.at));
+            for (CallFix& x : out_.table_calls) x.at = u32(moved(x.at));
         }
     }
 };
@@ -2510,8 +2533,10 @@ void shorten(FuncCode& fc) {
         whole[w] = 1;
         if (!k || fc.code_words[k - 1].first / 4 + 1 != w) aligned[w] = 1;
     }
-    for (const auto& use : fc.table_uses)
-        for (usize j = 0; j < 3; ++j) whole[use.first / 4 + j] = 1;
+    for (usize j = 0; j < 3; ++j) {
+        for (const auto& use : fc.table_uses) whole[use.first / 4 + j] = 1;
+        for (const CallFix& c : fc.table_calls) whole[c.at / 4 + j] = 1;
+    }
     auto is_jump = [&](usize i) { return (code[i] & 0x7F) == 0x6F; };
     auto goes = [&](usize i) { return !whole[i] && ((code[i] & 0x7F) == 0x63 || is_jump(i)); };
     auto target = [&](usize i) { return usize(i64(i) + (is_jump(i) ? jump_offset(code[i]) : branch_offset(code[i])) / 4); };
@@ -2563,6 +2588,7 @@ void shorten(FuncCode& fc) {
     if (n) std::memcpy(fc.a.code.data(), out.data(), out.size() * 2);
     for (DataFix& d : fc.data) d.at = at[d.at / 4];
     for (CallFix& c : fc.calls) c.at = at[c.at / 4];
+    for (CallFix& c : fc.table_calls) c.at = at[c.at / 4];
     for (auto& [from, to] : fc.code_words) from = at[from / 4], to = at[to / 4];
     for (auto& [use, table] : fc.table_uses) {
         use = at[use / 4], table = at[table / 4];
@@ -2575,6 +2601,10 @@ void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode
     if ((out.handwritten = emit_handwritten(f, m, out))) { // the first one counts its own instructions
         if (opts.optimize && f->name != "__ftl_sig_tramp") shorten(out);
         return;
+    }
+    if (!f->fnptr_table.empty()) {
+        out.functions.assign(f->fnptr_table.begin(), f->fnptr_table.end());
+        return out.a.code.resize(out.functions.size());
     }
     if (f->naked_asm)
         for (const Inst* i : insts_of(*f))
@@ -2596,7 +2626,7 @@ void hash_code(FuncCode&) {}
 String encode_code(const FuncCode& fc, CodeRefs& refs, const Vec<Vec<u8>>& consts) {
     String out;
     // Never reused: which functions such code calls depends on the module, not on the body its key has.
-    if (fc.handwritten || !fc.code_words.empty()) return out;
+    if (fc.handwritten || !fc.code_words.empty() || !fc.table_calls.empty() || !fc.functions.empty()) return out;
     code_put(out, fc.a.code.size());
     out.append(reinterpret_cast<const char*>(fc.a.code.data()), fc.a.pos());
     code_put(out, fc.data.size());
@@ -2736,6 +2766,10 @@ void Executable::write(const char* path) {
     auto call = [&](usize at, IR::Function* to, RelocKind kind) { link.relocs.push_back({u32(at), kind, false, -1, 0, to}); };
     add(0, s_->entry.data, nullptr);
     for (const CallFix& c : s_->entry.calls) call(c.at, c.target, RelocKind::RvCall);
+    // What only jumps on to a function gives its place in a table to that one.
+    for (IR::Function* f : m.funcs)
+        for (IR::Function*& to : static_cast<FuncCode*>(f->code)->functions)
+            if (const auto& c = *static_cast<const FuncCode*>(to->code); c.a.code.size() == 1 && c.calls.size() == 1) to = c.calls[0].target;
     // The long jumps push the functions apart, so a program near the limit may need a shorter reach.
     Layout l;
     i64 reach = (i64{1} << 20) - 4096;
@@ -2775,6 +2809,9 @@ void Executable::write(const char* path) {
             text.push_back(auipc(S1, 0));
             text.push_back(jalr(ZERO, S1, 0));
         }
+        for (const CallFix& c : fc.table_calls)
+            aim_at_table(reinterpret_cast<char*>(text.data()) + base + c.at, c.target->text_pos - i64(base + c.at), 8);
+        for (usize n = 0; n < fc.functions.size(); ++n) link.relocs.push_back({u32(base + 4 * n), RelocKind::FuncAbs32, false, -1, 0, fc.functions[n]});
         for (auto [at, to] : fc.code_words)
             link.relocs.push_back({u32(base + at), RelocKind::Abs32Code, false, -1, i64(base + to)});
     }
