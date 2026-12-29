@@ -82,6 +82,7 @@ static u64 load(u64 a, u32 n) {
 }
 static void store(u64 a, u64 v, u32 n) {
     if (a & (n - 1)) throw Trap{6, a, "misaligned store to"};
+    if (a >> 3 == reserved >> 3) reserved = ~u64{0};
     if (in_ram(a)) return void(memcpy(ram + a, &v, n));
     if (!bare) throw Trap{7, a, "store to"};
     if (a - 0x10000000 < 8) return void(a == 0x10000000 ? uart(int(v & 255)) : void());
@@ -131,17 +132,18 @@ template <class T> static u64 to_int(T v, u32 kind, u32 rm) {
     if (low) return kind == 0 ? u64(i64(INT32_MIN)) : kind == 2 ? u64(INT64_MIN) : 0;
     return kind == 3 ? u64(r) : kind == 1 ? u64(i64(i32(u32(r)))) : u64(i64(r));
 }
-static bool signals(double v) { u64 w; memcpy(&w, &v, 8); return v != v && !(w >> 51 & 1); }
-static bool signals(float v) { u32 w; memcpy(&w, &v, 4); return v != v && !(w >> 22 & 1); }
-template <class T> static u64 fclass(T v) {
-    bool n = signbit(v);
-    switch (fpclassify(v)) {
-        case FP_INFINITE: return n ? 1 : 1 << 7;
-        case FP_NORMAL: return n ? 1 << 1 : 1 << 6;
-        case FP_SUBNORMAL: return n ? 1 << 2 : 1 << 5;
-        case FP_ZERO: return n ? 1 << 3 : 1 << 4;
-        default: return signals(v) ? 1 << 8 : 1 << 9;
-    }
+// The bits of a number: comparing it would already raise a flag for a signaling NaN.
+struct Bits {
+    u64 exponent, fraction, top, quiet;
+    bool minus;
+    explicit Bits(double v) { u64 w; memcpy(&w, &v, 8); exponent = w >> 52 & 2047, fraction = w << 12, top = 2047, quiet = w >> 51 & 1, minus = w >> 63; }
+    explicit Bits(float v) { u32 w; memcpy(&w, &v, 4); exponent = w >> 23 & 255, fraction = w << 9, top = 255, quiet = w >> 22 & 1, minus = w >> 31; }
+    bool signals() const { return exponent == top && fraction && !quiet; }
+};
+static u64 fclass(Bits v) {
+    if (v.exponent == v.top && v.fraction) return v.quiet ? 1 << 9 : 1 << 8;
+    u32 k = v.exponent == v.top ? 0 : v.exponent ? 1 : v.fraction ? 2 : 3; // infinite, normal, subnormal, zero
+    return 1u << (v.minus ? k : 7 - k);
 }
 // The instructions that round.
 template <class T> static void rounded_op(u32 w, T p, T q) {
@@ -169,7 +171,7 @@ template <class T> static void float_op(u32 w, T (*get)(u32)) {
     switch (w >> 27) {
         case 4: f[d] = (fa & ~sign) | ((rm == 0 ? fb : rm == 1 ? ~fb : fa ^ fb) & sign); return;
         case 5: {
-            if (signals(p) || signals(q)) feraiseexcept(FE_INVALID);
+            if (Bits(p).signals() || Bits(q).signals()) feraiseexcept(FE_INVALID);
             if (isnan(p) || isnan(q)) return isnan(p) && isnan(q) ? set(d, T(NAN)) : void(f[d] = isnan(p) ? fb : fa);
             bool less = p < q || (p == q && signbit(p));
             f[d] = less == (rm == 0) ? fa : fb;
@@ -177,7 +179,7 @@ template <class T> static void float_op(u32 w, T (*get)(u32)) {
             return;
         }
         case 20: out = rm == 2 ? p == q : rm == 1 ? p < q : p <= q; break;
-        case 28: out = rm == 1 ? fclass(p) : sizeof(T) == 8 ? f[a] : u64(i64(i32(f[a]))); break;
+        case 28: out = rm == 1 ? fclass(Bits(p)) : sizeof(T) == 8 ? f[a] : u64(i64(i32(f[a]))); break;
         case 30: f[d] = sizeof(T) == 8 ? x[a] : 0xFFFFFFFF00000000 | u32(x[a]); return;
         default: throw Trap{2, w, "unknown float instruction"};
     }
@@ -464,7 +466,7 @@ static u32 expand(u32 c) {
                 case 0: return I(0x03, 4, b, a, k);
                 case 1: return I(0x03, c >> 6 & 1 ? 1 : 5, b, a, h);
                 case 2: return St(0x23, 0, a, b, k);
-                case 3: return St(0x23, 1, a, b, h);
+                case 3: return c >> 6 & 1 ? 0 : St(0x23, 1, a, b, h);
                 default: return 0;
             }
         }
@@ -472,9 +474,10 @@ static u32 expand(u32 c) {
         case 6: return St(0x23, 2, a, b, w4);
         case 7: return St(0x23, 3, a, b, d8);
         case 8: return I(0x13, 0, rd, rd, imm6);
-        case 9: return I(0x1B, 0, rd, rd, imm6);
+        case 9: return rd ? I(0x1B, 0, rd, rd, imm6) : 0;
         case 10: return I(0x13, 0, rd, 0, imm6);
         case 11:
+            if (!imm6) return 0;
             if (rd == 2) return I(0x13, 0, 2, 2, u32(sx(bit(12, 1, 9) | bit(6, 1, 4) | bit(5, 1, 6) | bit(3, 2, 7) | bit(2, 1, 5), 10)));
             return 0x37 | rd << 7 | imm6 << 12;
         case 12:
@@ -514,10 +517,10 @@ static u32 expand(u32 c) {
         }
         case 16: return I(0x13, 1, rd, rd, sh);
         case 17: return I(0x07, 3, rd, 2, bit(12, 1, 5) | bit(5, 2, 3) | bit(2, 3, 6));
-        case 18: return I(0x03, 2, rd, 2, bit(12, 1, 5) | bit(4, 3, 2) | bit(2, 2, 6));
-        case 19: return I(0x03, 3, rd, 2, bit(12, 1, 5) | bit(5, 2, 3) | bit(2, 3, 6));
+        case 18: return !rd ? 0 : I(0x03, 2, rd, 2, bit(12, 1, 5) | bit(4, 3, 2) | bit(2, 2, 6));
+        case 19: return !rd ? 0 : I(0x03, 3, rd, 2, bit(12, 1, 5) | bit(5, 2, 3) | bit(2, 3, 6));
         case 20:
-            if (!(c >> 12 & 1)) return r2 ? R(0x33, 0, 0, rd, 0, r2) : I(0x67, 0, 0, rd, 0);
+            if (!(c >> 12 & 1)) return r2 ? R(0x33, 0, 0, rd, 0, r2) : rd ? I(0x67, 0, 0, rd, 0) : 0;
             return r2 ? R(0x33, 0, 0, rd, rd, r2) : rd ? I(0x67, 0, 1, rd, 0) : 0x100073;
         case 21: return St(0x27, 3, 2, r2, bit(10, 3, 3) | bit(7, 3, 6));
         case 22: return St(0x23, 2, 2, r2, bit(9, 4, 2) | bit(7, 2, 6));
@@ -628,7 +631,12 @@ static u64 step() { // one instruction; gives the address of the next one
         case 0x3B: x[d] = alu(w, a, b, true); return next;
         case 0x37: x[d] = u64(i64(i32(w & 0xFFFFF000))); return next;
         case 0x17: x[d] = pc + u64(i64(i32(w & 0xFFFFF000))); return next;
-        case 0x6F: x[d] = next; return pc + u64(sx(u64(w >> 31) << 20 | (w >> 12 & 255) << 12 | (w >> 20 & 1) << 11 | (w >> 21 & 1023) << 1, 21));
+        case 0x6F: {
+            u64 to = pc + u64(sx(u64(w >> 31) << 20 | (w >> 12 & 255) << 12 | (w >> 20 & 1) << 11 | (w >> 21 & 1023) << 1, 21));
+            if (to == pc && look_at == ~u64{0}) finish(failed); // it would stay here
+            x[d] = next;
+            return to;
+        }
         case 0x67: if (f3) break; x[d] = next; return (a + u64(imm)) & ~u64{1};
         case 0x63: {
             if (f3 == 2 || f3 == 3) break;
