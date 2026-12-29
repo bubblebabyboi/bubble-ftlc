@@ -61,6 +61,7 @@ bool wide(Ty t) { return t != Ty::I32 && t != Ty::I16 && t != Ty::I8; }
 u32 dbl_of(Ty t) { return t == Ty::F64 ? 1 : 0; }
 u32 log2_size(Ty t) { return u32(std::countr_zero(ty_size(t))); }
 i64 imm_of(const Inst* c) { return wide(c->ty) ? c->imm : i64(i32(c->imm)); }
+bool same_value(const Inst* a, const Inst* b) { return a == b || (a->op == Op::Const && b->op == Op::Const && imm_of(a) == imm_of(b)); }
 // The register of the next argument, or -1 - k for the k-th word on the stack.
 i32 next_arg(bool fp, u32 (&n)[3]) { return n[fp] < 8 ? (fp ? V : 0) + i32(A0 + n[fp]++) : -1 - i32(n[2]++); }
 
@@ -735,8 +736,8 @@ class FuncGen : public LoopSteps<FuncGen> {
             case Op::Select: {
                 const Inst* c = v->ops[0];
                 u64 x = in(1), y = in(2);
-                bool least = ((c->op == Op::Ult || c->op == Op::Ule) && c->ops[0] == v->ops[1] && c->ops[1] == v->ops[2])
-                    || ((c->op == Op::Ugt || c->op == Op::Uge) && c->ops[0] == v->ops[2] && c->ops[1] == v->ops[1]);
+                bool least = ((c->op == Op::Ult || c->op == Op::Ule) && c->ops[0] == v->ops[1] && same_value(c->ops[1], v->ops[2]))
+                    || ((c->op == Op::Ugt || c->op == Op::Uge) && c->ops[0] == v->ops[2] && same_value(c->ops[1], v->ops[1]));
                 if (!least) return x | y;
                 u64 m = std::min(x, y);
                 return m ? ~u64{0} >> std::countl_zero(m) & all : 0;
@@ -794,6 +795,61 @@ class FuncGen : public LoopSteps<FuncGen> {
             case Op::Ugt: return second && fits12(v + 1) && v != -1 && !branches(u);
             default: return false;
         }
+    }
+    // Most 16-bit instructions reach only s0, s1 and a0 to a5. How often a value is in one that would be short with them.
+    Vec<f32> short_gain_, hint_cost_;
+    void short_registers(RegAllocConfig& cfg) {
+        const usize n = usize(f_.next_id);
+        short_gain_.assign(n, 0), hint_cost_.assign(n, 0);
+        for (const Block* b : f_.blocks) {
+            const f32 w = weight_of(b);
+            const auto gain = [&](std::initializer_list<const Inst*> vs) {
+                for (const Inst* v : vs) short_gain_[v->id] += w / f32(vs.size());
+            };
+            for (const Inst* i : b->insts) {
+                if (i->dead || skip_[i->id] == Fold::Remat) continue;
+                const Inst* x = i->ops.empty() ? nullptr : i->ops[0];
+                const Inst* y = i->ops.size() > 1 ? i->ops[1] : nullptr;
+                const i64 k = y && y->op == Op::Const ? imm_of(y) : -1;
+                const f32 move = 3 * w; // what a move costs beside the two bytes that a short instruction saves
+                switch (i->op) {
+                    case Op::Load:
+                    case Op::Store: {
+                        const i64 off = skip_[x->id] == Fold::Address ? imm_of(x->ops[1]) : 0;
+                        const Inst* base = skip_[x->id] == Fold::Address ? x->ops[0] : x;
+                        const i64 size = i64(ty_size(i->mem)), end = size == 1 ? 4 : size == 2 ? 4 : 32 * size;
+                        if (base->op == Op::Alloca || base->op == Op::GlobalAddr || off < 0 || off >= end || off % size) break;
+                        const Inst* value = i->op == Op::Load ? i : y;
+                        if (is_fp(value->ty)) gain({base});
+                        else if (value->op != Op::Const) gain({base, value});
+                        break;
+                    }
+                    case Op::And: case Op::Or: case Op::Xor: case Op::Sub: case Op::Mul:
+                        if (y->op != Op::Const) gain({i, x, y});
+                        else if (i->op == Op::And && (k == 255 || (k >= -32 && k < 32))) gain({i, x});
+                        break;
+                    case Op::Add:
+                        if (i->ty == Ty::I32 && y->op != Op::Const) gain({i, x, y});
+                        break;
+                    case Op::Shr: case Op::Sar:
+                        if (wide(i->ty) && y->op == Op::Const) gain({i, x});
+                        break;
+                    case Op::SExt8: case Op::SExt16: case Op::ZExt8: case Op::ZExt16: gain({i, x}); break;
+                    case Op::CondBr:
+                        if (skip_[x->id] != Fold::Fused) gain({x});
+                        else if ((x->op == Op::Eq || x->op == Op::Ne) && x->ops[1]->is_const(0)) gain({x->ops[0]});
+                        break;
+                    case Op::Call: hint_cost_[i->id] += move; [[fallthrough]];
+                    case Op::Ret:
+                        for (const Inst* o : i->ops) hint_cost_[o->id] += move;
+                        break;
+                    case Op::Arg: hint_cost_[i->id] += move; break;
+                    default: break;
+                }
+            }
+        }
+        cfg.short_regs = RegMask{0xFF} << 8;
+        cfg.short_gain = &short_gain_, cfg.hint_cost = &hint_cost_;
     }
     static bool stores_zero(const Inst* u, const Inst* c) { return u->op == Op::Store && u->ops[1] == c; }
     bool branches(const Inst* c) const {
@@ -903,6 +959,13 @@ class FuncGen : public LoopSteps<FuncGen> {
                 if (users.size() <= 8 && plain(x) && std::ranges::all_of(users, [&](Inst* u) {
                         return u->block == i->block && (adds(u, i) || (u->op == Op::Shl && u->ops[0] == i && u->ops[1]->op == Op::Const));
                     }))
+                    fold_reader(i, Fold::Operand);
+                return;
+            case Op::Shr:
+            case Op::Sar:
+                if (optimized_ && users.size() == 1 && users[0]->block == i->block && users[0]->op == Op::And && users[0]->ty == i->ty
+                    && users[0]->ops[0] == i && users[0]->ops[1]->is_const(1) && plain(x) && plain(i->ops[1])
+                    && (wide(i->ty) || (i->ty == Ty::I32 && i->ops[1]->op == Op::Const)))
                     fold_reader(i, Fold::Operand);
                 return;
             case Op::Not:
@@ -1736,7 +1799,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         u32 d = D(i, S0);
         bool fused = skip_[c->id] == Fold::Fused;
         if (fused && is_int_compare(c->op) && c->op != Op::Eq && c->op != Op::Ne && wide(c->ops[0]->ty) == wide(i->ty)
-            && ((c->ops[0] == x && c->ops[1] == y) || (c->ops[0] == y && c->ops[1] == x))) {
+            && ((c->ops[0] == x && same_value(c->ops[1], y)) || (c->ops[0] == y && same_value(c->ops[1], x)))) {
             bool less = c->op == Op::Slt || c->op == Op::Sle || c->op == Op::Ult || c->op == Op::Ule, least = less == (c->ops[0] == x);
             Alu op = c->op >= Op::Ult ? (least ? Alu::Minu : Alu::Maxu) : least ? Alu::Min : Alu::Max;
             u32 a = R(x, S0);
@@ -1765,6 +1828,12 @@ class FuncGen : public LoopSteps<FuncGen> {
         const Inst *x = i->ops[0], *y = i->ops[1];
         Op op = i->op;
         bool w = !wide(i->ty);
+        if (op == Op::And && skip_[x->id] == Fold::Operand && (x->op == Op::Shr || x->op == Op::Sar)) { // one bit
+            const Inst *v = x->ops[0], *n = x->ops[1];
+            const u32 d = D(i, S0), a = R(v, S0);
+            a_.ins(n->op == Op::Const ? bexti(d, a, u32(n->imm) & (w ? 31 : 63)) : alu(Alu::Bext, false, d, a, R(n, S1)));
+            return done(i, d);
+        }
         if (is_commutative(op) && ((x->op == Op::Const && y->op != Op::Const) || skip_[x->id] == Fold::Operand)) std::swap(x, y);
         u32 d = D(i, S0);
         if (skip_[y->id] == Fold::Operand) {
@@ -2476,10 +2545,25 @@ void shorten(FuncCode& fc) {
         if (stays[i]) continue;
         else if (goes(i)) half[i] = is_jump(i) ? !(code[i] >> 7 & 31) : has_short_branch(code[i]);
         else if (!whole[i]) half[i] = u16(short_form(code[i]));
+    // The processor reads eight bytes at a time, from a multiple of eight. A short loop starts at one if it then needs one read less.
+    Vec<u32> loop_end(n, 0);
+    for (usize i = 0, inner = 0; i < n; ++i)
+        if (goes(i) && target(i) <= i) {
+            const usize t = target(i);
+            if (t >= inner && i - t < 10 && !stays[t]) loop_end[t] = u32(i); // nothing comes into inline assembly
+            inner = max(inner, t + 1);
+        }
+    auto start = [&](usize i, u32 p) {
+        if (aligned[i]) p = (p + aligned[i] - 1) & ~(aligned[i] - 1u);
+        if (!loop_end[i]) return p;
+        u32 bytes = 0;
+        for (usize k = i; k <= loop_end[i]; ++k) bytes += half[k] ? 2 : 4;
+        return (p % 8 + bytes + 7) / 8 > (bytes + 7) / 8 ? (p + 7) & ~7u : p;
+    };
     for (bool again = true; again;) {
         u32 p = 0;
         for (usize i = 0; i < n; ++i) {
-            if (aligned[i]) p = (p + aligned[i] - 1) & ~(aligned[i] - 1u);
+            p = start(i, p);
             at[i] = p;
             p += half[i] ? 2 : 4;
         }

@@ -187,6 +187,7 @@ class LinearScan {
             }
         }
         recolor_copies();
+        if (cfg_.short_regs) swap_into_short();
         join_spilled_copies();
         if (cfg_.from_def) *cfg_.from_def = from_def_;
         return assign_slots();
@@ -1220,6 +1221,82 @@ class LinearScan {
             }
         }
     }
+
+    // Two registers can be exchanged in a group of values that holds all that overlap each other or are joined by a copy. So the
+    // values in the busiest instructions get the registers that make them short.
+    void swap_into_short() {
+        auto root = [&](i32 v) {
+            while (ivs_[v].parent >= 0) v = ivs_[v].parent;
+            return v;
+        };
+        auto part = [&](const Vec<f32>& of, i32 v) {
+            const i32 r = root(v);
+            const f32 all = usize(r) < of.size() ? of[r] : 0;
+            return r == v || !(ivs_[r].weight > 0) ? all : all * min(1.0f, ivs_[v].weight / ivs_[r].weight);
+        };
+        RegMask ints = cfg_.order_mask & ~cfg_.vector;
+        Occupancy occ = occupancy(ints);
+        f32 total[64] = {};
+        for (usize v = 0; v < ivs_.size(); ++v)
+            if (reg_[v] >= 0 && (ints >> reg_[v] & 1)) total[reg_[v]] += part(*cfg_.short_gain, i32(v));
+        Vec<i32> from;
+        for (RegMask m = ints & ~cfg_.short_regs; m; m &= m - 1)
+            if (const i32 r = __builtin_ctzll(m); total[r] > 0) from.push_back(r);
+        stable_sort(from, [&](i32 a, i32 b) { return total[a] > total[b]; });
+        Vec<i32> group(ivs_.size());
+        Vec<f32> gain(ivs_.size(), 0);
+        for (i32 q : from)
+            for (RegMask m = cfg_.short_regs; m; m &= m - 1) {
+                const i32 r = __builtin_ctzll(m);
+                if ((cfg_.clobber_mask >> q & 1) != (cfg_.clobber_mask >> r & 1)) continue;
+                const auto join = [&](i32 a, i32 b) {
+                    a = find_root(group, a), b = find_root(group, b);
+                    if (a != b) group[max(a, b)] = min(a, b);
+                };
+                const auto each = [&](auto&& f) {
+                    for (i32 x : {q, r})
+                        for (const auto& [range, v] : occ[x]) f(v);
+                };
+                each([&](i32 v) { group[v] = v, gain[v] = 0; });
+                for (usize i = 0, j = 0; i < occ[q].size() && j < occ[r].size();) {
+                    const auto& [a, v] = occ[q][i];
+                    const auto& [b, w] = occ[r][j];
+                    if (a.from < b.to && b.from < a.to) join(v, w);
+                    a.to < b.to ? ++i : ++j;
+                }
+                const auto here = [&](i32 h) { return h >= 0 && (reg_[h] == q || reg_[h] == r); };
+                each([&](i32 v) {
+                    for (const LiveCopy& c : ivs_[v].copies)
+                        if (here(c.partner)) join(v, c.partner);
+                    for (i32 h : ivs_[v].hints)
+                        if (here(h)) join(v, h);
+                    if (here(ivs_[v].parent)) join(v, ivs_[v].parent);
+                });
+                for (i32 x : {q, r})
+                    for (const auto& [range, v] : occ[x]) {
+                        if (range.from != ivs_[v].ranges[0].from) continue; // once for each value
+                        const i32 other = x == q ? r : q, g = find_root(group, v);
+                        const f32 w = part(*cfg_.short_gain, v), h = part(*cfg_.hint_cost, v);
+                        gain[g] += x == q ? w : -w;
+                        if (ivs_[v].fixed_hint == x) gain[g] -= h;
+                        if (ivs_[v].fixed_hint == other) gain[g] += h;
+                        if (!(ivs_[v].allowed >> other & 1) || (fixed_mask(v) >> other & 1)) gain[g] = -INFINITY;
+                    }
+                bool any = false;
+                for (i32 x : {q, r})
+                    erase_if(occ[x], [&](const auto& y) {
+                        const i32 v = y.second;
+                        if (!(gain[find_root(group, v)] > 0.01f)) return false;
+                        any = true, moved_ranges_.push_back({y, x == q ? r : q});
+                        return true;
+                    });
+                if (!any) continue;
+                for (const auto& [y, to] : moved_ranges_) occ[to].push_back(y), reg_[y.second] = loc_[y.second] = to;
+                moved_ranges_.clear();
+                for (i32 x : {q, r}) sort(occ[x], [](const auto& a, const auto& b) { return a.first.from < b.first.from; });
+            }
+    }
+    Vec<Pair<Pair<LiveRange, i32>, i32>> moved_ranges_;
 
     Vec<i32> web_;
     template <class List> struct Sparse {

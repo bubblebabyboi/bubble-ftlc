@@ -163,6 +163,10 @@ struct RegAllocConfig {
     const Vec<i32>* outer = nullptr;
     f32 (*edge_freq)(void* ctx, i32 pred, i32 succ) = nullptr;
     void* edge_ctx = nullptr;
+    // Registers that make instructions short, what each value would gain by one of them, and what it costs a value to lose the
+    // register that its fixed_hint names. None: all are the same.
+    RegMask short_regs = 0;
+    const Vec<f32>*short_gain = nullptr, *hint_cost = nullptr;
 
     [[nodiscard]] bool is_vector(i32 r) const { return vector >> r & 1; }
 
