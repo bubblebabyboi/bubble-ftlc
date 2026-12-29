@@ -2180,9 +2180,9 @@ void emit_block_copy(Asm& a, bool down) {
     Hand h{a};
     const u32 to = 13, from = 11, end = 14, last = 15, x = 16, y = 17, bits = 28, rest = 29, held = 30, z = 31;
     const i32 sign = down ? -1 : 1;
-    // `to` has not reached `limit`.
-    auto again = [&](usize loop, u32 limit) { down ? h.back(loop, Cc::Ltu, limit, to) : h.back(loop, Cc::Ltu, to, limit); };
-    auto over = [&](u32 limit) { return down ? h.ahead(Cc::Geu, limit, to) : h.ahead(Cc::Geu, to, limit); };
+    // `to` has not reached `limit`. Signed, because nothing may be copied from null to null: its limit is -31.
+    auto again = [&](usize loop, u32 limit) { down ? h.back(loop, Cc::Lt, limit, to) : h.back(loop, Cc::Lt, to, limit); };
+    auto over = [&](u32 limit) { return down ? h.ahead(Cc::Ge, limit, to) : h.ahead(Cc::Ge, to, limit); };
     auto at = [&](i32 k, i32 size) { return down ? -size * (k + 1) : size * k; };
     auto step = [&](i32 n) { a.ins(addi(from, from, sign * n)), a.ins(addi(to, to, sign * n)); };
     auto byte = [&] {
