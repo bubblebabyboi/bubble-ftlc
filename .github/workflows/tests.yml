@@ -54,6 +54,7 @@ jobs:
         run: |
           ../ftlc-a64-macos run -O2 tests/small.cpp edits ../out/new/stage2/ftlc
           ../ftlc-a64-macos run -O2 tests/small.cpp meanings ../out/new/stage2/ftlc
+          ../ftlc-a64-macos run -O2 tests/small.cpp large ../out/new/stage2/ftlc
       - name: Programs of several files, with one of them changed
         if: success() || failure()
         working-directory: new

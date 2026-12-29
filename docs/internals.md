@@ -89,6 +89,10 @@ helper asks for it. A large file is written in pieces, so the helper first makes
 stopped, and the next copy starts over. If a header changed, the helper starts another one that reads the new header,
 and ends.
 
+**No `#include` in front.** In `sqlite3.c` the first code comes before the first `#include`, and both are inside an `#ifndef`. The
+helper then pauses at the last line that is outside of every `#if` (`header_part()`). Only the library is ready at that place, so
+a build that comes right after the save gains little at `-O0`. But the file is compiled when it is saved, like any other.
+
 **Includes after the first code.** The skipped part is inside an `#if 1-1`. Only the preprocessor works that out, so the
 files that the rest includes are found, read and turned into tokens with all others. The new text has to include the
 same files in the same order, and finds them by name (`HeaderPause::files`).
