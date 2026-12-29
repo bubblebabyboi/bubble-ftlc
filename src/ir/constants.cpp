@@ -420,6 +420,29 @@ bool fold_unwritten_loads(const Module& m, Function& f) {
     return changed;
 }
 
+// The globals whose address goes anywhere else than into the address of a load or a store. An index may be added to it.
+static void find_taken(const Function& f, GlobalUses& u) {
+    InstMap<i32> in(f, -1); // the global that an address lies in
+    auto of = [&](const Inst* v) { return in.has(v) ? in[v] : -1; };
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (Inst* i : insts_of(f)) {
+            if (!in.has(i) || in[i] >= 0) continue;
+            i32 g = -1;
+            if (i->op == Op::GlobalAddr) g = i32(i->imm);
+            else if (i->op == Op::Add && (!i->int_addr || i->ops[1]->is_const()) && (of(i->ops[0]) < 0 || of(i->ops[1]) < 0))
+                g = max(of(i->ops[0]), of(i->ops[1]));
+            if (g >= 0) in[i] = g, grew = true;
+        }
+    }
+    for (Inst* i : insts_of(f))
+        for (usize k = 0; k < i->ops.size(); ++k) {
+            const i32 g = of(i->ops[k]);
+            if (g < 0 || (k == 0 && (i->op == Op::Load || i->op == Op::Store)) || i->op == Op::MemCopy || (i->op == Op::Add && of(i) == g)) continue;
+            u.taken_in.push_back(u32(g));
+        }
+}
+
 GlobalUses scan_global_uses(const Function& f, usize n) {
     GlobalUses u;
     bool names_global = false;
@@ -428,6 +451,7 @@ GlobalUses scan_global_uses(const Function& f, usize n) {
             if (i->op == Op::GlobalAddr) names_global = true;
             else if (i->op == Op::Load && fold_candidate(i)) u.loads.push_back({b, i});
     if (names_global) finish_global_uses(f, n, u);
+    if (names_global && target_follows_indexed_globals) u.taken_in.clear(), find_taken(f, u);
     return u;
 }
 void finish_global_uses(const Function& f, usize n, GlobalUses& u) {
@@ -510,6 +534,9 @@ void fold_unwritten_globals(Module& m) {
         if (m.globals[g].readonly) written[g] = 0;
         if (m.globals[g].tls) taken[g] = 1;
     }
+    // An address that went nowhere in the program as it was written goes nowhere now, however the loops walk through it.
+    if (target_follows_indexed_globals)
+        for (usize g = 0; g < min(n, m.address_taken_globals.size()); ++g) taken[g] &= m.address_taken_globals[g];
     m.address_taken_globals = std::move(taken);
     m.written_globals = std::move(written);
 #if defined(FTL_ARCH_A64)
