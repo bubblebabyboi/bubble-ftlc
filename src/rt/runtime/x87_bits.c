@@ -1233,7 +1233,9 @@ static int __ftl_atomic_locks[64 * 16];
 void __ftl_atomic_lock(const volatile void* p) { __ftl_spin_lock(&__ftl_atomic_locks[((unsigned long)p >> 4 & 63) * 16]); }
 void __ftl_atomic_unlock(const volatile void* p) { __ftl_spin_unlock(&__ftl_atomic_locks[((unsigned long)p >> 4 & 63) * 16]); }
 _Bool __ftl_atomic_cas16(void* p, void* e, const void* d) {
+#if !defined(__riscv)  // no instruction for it there: every access takes the lock
   if (!((unsigned long)p & 15)) return __builtin_ftl_asm(26, 0, p, e, d);
+#endif
   __ftl_atomic_lock(p);
   _Bool ok = __builtin_memcmp(p, e, 16) == 0;
   if (ok) __builtin_memcpy(p, d, 16);

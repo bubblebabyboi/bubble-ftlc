@@ -9,6 +9,7 @@
 //   ftlc run -O2 tests/small.cpp reuse NEW                 with --cache, a changed program gets the same bytes as without it
 //   ftlc run -O2 tests/small.cpp c NEW [NATIVE]            the C programs of tests/c, and the real ones, print what they should.
 //                                                          NEW may make RV64 programs; NATIVE then builds the simulator for them
+//   ftlc run -O2 tests/small.cpp cxx NEW [NATIVE]          the same for C++ and tests/cxx; with NATIVE also the training programs
 //   ftlc run -O2 tests/small.cpp threads NEW               any number of threads writes the same bytes
 //   ftlc run -O2 tests/small.cpp awake NEW                 a helper that keeps the Mac awake stops when it should
 //   ftlc run -O2 tests/small.cpp ahead NEW                 a program that macOS examines ahead of time is moved, and never runs before
@@ -148,14 +149,18 @@ static std::pair<std::string, std::string> first_difference(const std::string& a
     }
 }
 
-// The programs in tests/c, each at four levels, and those of the real programs that are C. A program with a line of types
-// is built once for each. What they should print is in expected.txt; WRITE=1 writes it, which takes a compiler that is right.
+// The programs in tests/c or tests/cxx, each at the levels that differ, and the real programs in that language. A program with
+// a line of types is built once for each. What they should print is in expected.txt; WRITE=1 writes it, which takes a compiler
+// that is right. A training program should print what it prints when `native` builds it.
 static std::string native; // an ftlc for this machine, when the one to test makes RV64 programs
-static int c_programs(const std::string& ftlc) {
-    const fs::path from = "tests/c", dir = work / "c";
+static int code(const std::string& ftlc, const std::string& language) {
+    const bool cxx = language == "cxx";
+    const fs::path from = "tests/" + language, dir = work / language;
+    const Args levels{"-O0", "-O2", "-Os"}; // -O1 and -O3 give the same bytes as -O2
     struct Job {
         std::string name, file, type, level;
         const Program* real = nullptr;
+        bool train = false;
         std::string printed;
     };
     std::vector<Job> jobs;
@@ -169,11 +174,16 @@ static int c_programs(const std::string& ftlc) {
             types = {std::istream_iterator<std::string>(words), {}};
         }
         for (const std::string& t : types)
-            for (const char* level : {"-O0", "-O1", "-O2", "-O3"}) jobs.push_back({name + (t.empty() ? "" : " " + t), file, t, level});
+            for (const std::string& level : levels) jobs.push_back({name + (t.empty() ? "" : " " + t), file, t, level});
     }
     for (const Program& p : all)
-        if (p.name == "cjson" || p.name == "zlib" || p.name == "lua")
-            for (const char* level : {"-O0", "-O1", "-O2", "-O3"}) jobs.push_back({p.name, "", "", level, &p});
+        if (cxx != (p.name == "cjson" || p.name == "zlib" || p.name == "lua"))
+            for (const std::string& level : levels) jobs.push_back({p.name, "", "", level, &p});
+    // simd needs an x86 processor, cfiles prints its own size, and strings how far apart two letters are, or only that they are.
+    if (cxx && !native.empty())
+        for (const std::string& file : sources("src/tools/train"))
+            if (std::string name = fs::path(file).stem().string(); file.ends_with(".cpp") && name != "simd" && name != "cfiles" && name != "strings")
+                for (const std::string& level : levels) jobs.push_back({name, file, "", level, nullptr, true});
 
     std::map<std::string, std::string> expected;
     std::ifstream list(from / "expected.txt");
@@ -185,7 +195,7 @@ static int c_programs(const std::string& ftlc) {
     fs::create_directories(dir);
     Args runner;
     auto command = [&](const std::string& compiler, const Job& j, const std::string& out, bool show) {
-        Args a{compiler, "-w", "-std=c23", j.level};
+        Args a{compiler, "-w", cxx ? "-std=c++23" : "-std=c23", j.level};
         if (!j.type.empty()) a.push_back("-DT=" + j.type);
         if (show) a.push_back("-DSHOW");
         append(a, {j.file, "-o", out});
@@ -210,18 +220,19 @@ static int c_programs(const std::string& ftlc) {
         const fs::path place = dir / std::to_string(k);
         fs::create_directories(place);
         const std::string out = (place / "program").string();
-        std::string wrong;
+        std::string wrong, want = expected.contains(j.name) ? expected.at(j.name) : "";
+        if (j.train && run(command(native, j, out, false)).ok()) want = print({}, out); // from the same place: some print their name
         if (!run(j.real ? ::command(ftlc, *j.real, {j.level}, out) : command(ftlc, j, out, false), "", "", out + ".err").ok()) wrong = "does not compile\n" + contents(out + ".err").substr(0, 600);
         else if (j.real) {
             Args program = runner;
             program.push_back(out);
             if (!works(j.name, program, place)) wrong = "the program does not work";
-        } else if (j.printed = print(runner, out); j.printed != expected[j.name]) {
-            auto [got, want] = first_difference(j.printed, expected[j.name]);
-            wrong = "prints '" + got + "', should be '" + want + "'  " + contents(out + ".err").substr(0, 300);
+        } else if (j.printed = print(runner, out); j.printed != want) {
+            auto [got, good] = first_difference(j.printed, want);
+            wrong = "prints '" + got + "', should be '" + good + "'  " + contents(out + ".err").substr(0, 300);
             // Built again so that it prints each result, next to one from the other compiler: which is the first wrong one?
             const std::string shown = out + ".show", other = out + ".native";
-            if (!native.empty() && run(command(ftlc, j, shown, true)).ok() && run(command(native, j, other, true)).ok()) {
+            if (!cxx && !native.empty() && run(command(ftlc, j, shown, true)).ok() && run(command(native, j, other, true)).ok()) {
                 auto [bad_one, good_one] = first_difference(print(runner, shown), print({}, other));
                 wrong += "\n    the first wrong result is '" + bad_one + "', should be '" + good_one + "'";
             }
@@ -232,9 +243,9 @@ static int c_programs(const std::string& ftlc) {
     if (std::getenv("WRITE")) {
         std::ofstream file(from / "expected.txt");
         for (const Job& j : jobs)
-            if (!j.real && j.level == "-O0") file << "== " << j.name << "\n" << j.printed;
+            if (!j.real && !j.train && j.level == "-O0") file << "== " << j.name << "\n" << j.printed;
     }
-    std::println("c: {} builds, {} wrong", jobs.size(), bad);
+    std::println("{}: {} builds, {} wrong", language, jobs.size(), bad);
     return bad != 0;
 }
 
@@ -1514,14 +1525,15 @@ int main(int argc, char** argv) {
         {"edits", edits}, {"meanings", meanings}, {"runs", runs}, {"awake", awake}, {"ahead", ahead}, {"reuse", reuse}, {"threads", threads},
         {"links", [](const std::string& ftlc) { return links(ftlc, false); }},
         {"sources", [](const std::string& ftlc) { return links(ftlc, true); }},
-        {"c", c_programs},
+        {"c", [](const std::string& ftlc) { return code(ftlc, "c"); }},
+        {"cxx", [](const std::string& ftlc) { return code(ftlc, "cxx"); }},
     };
     const auto* test = std::ranges::find(tests, what, [](const auto& t) { return t.first; });
     const bool alone = test != std::end(tests);
     if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::print(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small c NEW [NATIVE]");
+        std::print(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small c NEW [NATIVE] | small cxx NEW [NATIVE]");
         for (const auto& [name, _] : tests)
-            if (name != "c") std::print(stderr, " | small {} NEW", name);
+            if (name != "c" && name != "cxx") std::print(stderr, " | small {} NEW", name);
         std::println(stderr);
         return 2;
     }

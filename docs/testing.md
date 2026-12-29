@@ -105,12 +105,19 @@ ftlc run -O2 tests/small.cpp reuse $after
 ```
 
 `c` tests the code itself: about 160 C programs in `tests/c`, most of them one operation with one type, and the three real C
-programs, at `-O0` to `-O3`. What they should print is in `tests/c/expected.txt`; ftlc on arm64 and Apple's Clang agree on it.
+programs, at `-O0`, `-O2` and `-Os`. (`-O1` and `-O3` give the same bytes as `-O2`.) What they should print is in `tests/c/expected.txt`; ftlc on arm64 and Apple's Clang agree on it.
 When a program prints something else, the test shows the first result in it that is wrong. After a change to the
 programs, `WRITE=1` writes the file again; do that with a compiler you trust, and compare with Clang by giving its path instead.
 
 ```sh
 ftlc run -O2 tests/small.cpp c $after
+```
+
+`cxx` does the same for C++: the programs in `tests/cxx`, one for each part of the language or the library, and the five real
+C++ programs. Clang and its library print exactly what is in `tests/cxx/expected.txt`.
+
+```sh
+ftlc run -O2 tests/small.cpp cxx $after
 ```
 
 With an ftlc that makes RISC-V programs, give one for this machine too. It builds the simulator, `src/tools/rv64_run.cpp`, and the
@@ -119,7 +126,10 @@ programs run in that. Bring up a new back end with `tests/c/first.c`, which only
 ```sh
 src/tools/rv64_cross.sh build/rv64 $after
 ftlc run -O2 tests/small.cpp c build/rv64/ftlc $after
+ftlc run -O2 tests/small.cpp cxx build/rv64/ftlc $after
 ```
+
+`cxx` then also runs the C++ programs of `src/tools/train` and compares them with what they print on this machine.
 
 `threads` compiles the small programs with 1, 2, 4 and 8 threads and compares the bytes. One more program has headers that
 include each other by two paths, which decides whether its files can be read at the same time.
