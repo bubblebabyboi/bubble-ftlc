@@ -4,6 +4,7 @@
 
 #include "arch/rv64/rv64_asm.h"
 #include "arch/rv64/choices.h"
+#include "arch/rv64/schedule.h"
 #include "backend/loop_steps.h"
 #include "backend/memo.h"
 #include "ir/cfg.h"
@@ -2125,7 +2126,9 @@ class FuncGen : public LoopSteps<FuncGen> {
                 if (i->dead) continue;
                 bool segs = !seg_at_.empty() && !seg_at_[i->id].empty();
                 if (segs) segments_before(i);
+                const usize first = a_.pos();
                 inst(i);
+                if (i->op == Op::Syscall && opt_) pinned_.push_back({u32(first / 4), u32(a_.pos() / 4)}); // volatile, atomic, asm
                 if (any_def_slot_ && i->op != Op::Arg && i->op != Op::Phi) store_def_slot(i);
                 if (segs) segments_after(i);
             }
@@ -2136,6 +2139,7 @@ class FuncGen : public LoopSteps<FuncGen> {
                 if (remat_[v]) skip_[v] = remat_[v] == RematValue ? Fold::Remat : Fold::None;
             });
         }
+        if (opt_) schedule();
         for (Table& t : tables_) {
             t.at = a_.pos();
             for (Block* x : t.to) branch_to(x, 0, Fix::Word);
@@ -2153,6 +2157,23 @@ class FuncGen : public LoopSteps<FuncGen> {
             else if (x.kind == Fix::Jump) a_.set(x.at, a_.at(x.at) | j_off(off));
             else a_.set(x.at, auipc(S0, u32(off + 0x800) >> 12)), a_.set(x.at + 4, jalr(ZERO, S0, i32(off)));
         }
+    }
+    Vec<Pair<u32, u32>> pinned_;
+    void schedule() {
+        const usize n = a_.code.size();
+        Vec<u8> stop(n + 1, 0);
+        for (usize at : block_pos_) stop[at / 4] = 1;
+        for (usize k = 0; k < n; ++k) { // jumps within what one instruction became
+            const u32 w = a_.code[k], op = w & 0x7F;
+            if (op == 0x63 && branch_offset(w)) stop[usize(i64(k) + branch_offset(w) / 4)] = 1;
+            if (op == 0x6F && jump_offset(w)) stop[usize(i64(k) + jump_offset(w) / 4)] = 1;
+        }
+        for (auto [first, end] : pinned_) std::fill(stop.begin() + first, stop.begin() + end, 2);
+        Scheduler s(a_.code, stop);
+        s.run();
+        Vec<u32> now(n + 1, 0);
+        for (usize k = 0; k < n; ++k) now[s.from[k]] = u32(k);
+        for (DataFix& d : out_.data) d.at = now[d.at / 4] * 4;
     }
     // A branch reaches 4 KB: one with farther to go becomes the opposite branch over a jump. A jump reaches 1 MB: beyond that it is two
     // instructions that go through a register.
