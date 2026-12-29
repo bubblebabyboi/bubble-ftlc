@@ -128,9 +128,9 @@ shows it as a busy `ftlc`, though it does next to nothing. When other programs k
 it 5 seconds, `FTLC_STAY_AWAKE=0` turns it off.
 
 **One huge file.** A program in a single file, such as `sqlite3.c`, has a helper too, even if its first code comes before its first
-`#include`. In C, if the file is most of the program, the helper reads all of it ahead. When you change the bodies of functions
-or comments, a build reads only these functions again. After any other change, such as a new function or a struct with
-another member, it is an ordinary compile, which begins when you save the file. With `-Wall` or `-c`, the helper reads only the
+`#include`. In C, if the file is most of the program, the helper reads all of it ahead. When you change the bodies of functions,
+a build reads only these functions again. After any other change, such as a new function, a comment between two functions or a
+struct with another member, it is an ordinary compile, which begins when you save the file. With `-Wall` or `-c`, the helper reads only the
 headers ahead, as for any other file, and a build with warnings is an ordinary compile.
 
 A helper ends after 10 minutes without a command, and there are at most 4. One takes 10 to 150 MB of memory,
