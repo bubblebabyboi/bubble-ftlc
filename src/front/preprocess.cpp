@@ -4801,8 +4801,8 @@ struct Preprocessor {
             if (text[k].kind == Tok::Hash && text[k].line_start) {
                 const u32 name = name_sym(text[k + 1]);
                 const StringView d = name == ~0u ? StringView() : interner().name(name);
-                depth += d.starts_with("if") ? 1 : d == "endif" ? -1 : 0;
-                if (depth < 0 || !(d.starts_with("if") || d == "endif" || d == "define" || d == "undef" || (depth && d.starts_with("el")))) return false;
+                if (d.starts_with("if")) ++depth;
+                else if (d == "endif" ? !depth-- : d.starts_with("el") ? !depth : d != "define" && d != "undef") return false;
             }
             if (sym == ~0u || !seen.insert(sym).second) continue;
             if (!changed_after(sym, first)) work.push_back(sym);
