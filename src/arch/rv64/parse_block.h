@@ -280,6 +280,10 @@ Stmt* Parser::rv64_block_asm(const String& tmpl, Vec<AsmOperand>& outs, Vec<AsmO
             text += '%';
             continue;
         }
+        if (tmpl[i] == '=') { // a number that no other block has; labels are the block's own anyway
+            text += '0';
+            continue;
+        }
         if (tmpl[i] == '[') {
             const usize end = tmpl.find(']', i);
             for (usize s = 0; end != String::npos && s < slots.size(); ++s)

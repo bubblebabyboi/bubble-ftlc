@@ -322,6 +322,7 @@ struct Sanitize {
 };
 extern Sanitize sanitize;
 inline bool signed_wrap = false;
+inline bool no_inline = false; // -fno-inline, on RISC-V only: elsewhere the option changes nothing
 inline bool int_conversion_off = false;
 inline bool implicit_decl_off = false;
 inline bool implicit_int = false; // C: a function without a type returns int, as before C99

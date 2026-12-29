@@ -735,6 +735,7 @@ class Lowerer {
             irf->exc_always = f->may_throw && (irf->attrs & FnAttr::NoReturn);
             if (f->may_throw) irf->attrs &= u16(~(FnAttr::NoReturn | FnAttr::Pure | FnAttr::Const));
         }
+        if (no_inline && (!f->runtime || f->user_def) && !irf->always_inline && !(irf->attrs & FnAttr::AlwaysInline)) irf->attrs |= FnAttr::NoInline;
         return irf;
     }
     Function* func_of(Func* f) {

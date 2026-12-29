@@ -222,6 +222,7 @@ struct LinkFlags {
     bool hardened = false;
     bool common = false;
     bool frame_pointer = false;
+    bool no_inline = false;
     bool pie = false;
 };
 
@@ -1082,6 +1083,7 @@ Options parse_args(int argc, char** argv) {
             o.predefs += "#undef __STDC_HOSTED__\n#define __STDC_HOSTED__ 0\n";
         } else if (a.starts_with("-f")) {
             if (a == "-fno-omit-frame-pointer" || a == "-fomit-frame-pointer") o.link.frame_pointer = a[2] == 'n';
+            if (Ftl::target_is_rv64 && (a == "-fno-inline" || a == "-finline")) o.link.no_inline = a[2] == 'n';
             const AcceptedOption* e = accepted_f_option(a);
             if (StringView p = StringView(a).substr(a.starts_with("-fno-") ? 5 : 2);
                 p == "pic" || p == "PIC" || p == "pie" || p == "PIE") {
@@ -1941,14 +1943,14 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
     {"common", &LinkFlags::common, false},
-    {"fp", &LinkFlags::frame_pointer, false},
+    {"fp", &LinkFlags::frame_pointer, false},   {"noinline", &LinkFlags::no_inline, false},
 };
 
 void code_flags(const Options& opt) {
     const LinkFlags& l = opt.link;
     Ftl::lex_options.optimize = opt.opt_level > 0, Ftl::lex_options.optimize_size = opt.opt_level == 2, Ftl::lex_options.hardened = l.hardened;
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
-    Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
+    Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv, Ftl::no_inline = l.no_inline;
     Ftl::rounding_math = l.rounding_math;
 }
 

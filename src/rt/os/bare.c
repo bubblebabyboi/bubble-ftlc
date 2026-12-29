@@ -142,6 +142,7 @@ __FTL_BARE(fsync) { return __ftl_open_file(a, -22); }
 __FTL_BARE(fdatasync) { return __ftl_open_file(a, -22); }
 __FTL_BARE(ftruncate) { return __ftl_open_file(a, -22); }
 __FTL_BARE(getdents64) { return __ftl_open_file(a, -20); }
+__FTL_BARE(dup3) { return -9; } // freopen() wants it, after it has opened a file
 __FTL_BARE(openat) { return c & 0100 ? -30 : -2; }
 __FTL_BARE(newfstatat) { return d & 0x1000 && !*(const char*)b ? __FTL_NR_fstat(a, c, 0, 0, 0, 0) : -2; }
 __FTL_BARE(faccessat) { return -2; }
@@ -344,13 +345,12 @@ __FTL_BARE(rt_sigaction) {
   if (b) __ftl_sig_kernel[a] = *(unsigned long*)b;
   return 0;
 }
-__FTL_BARE(rt_sigprocmask) {
-  if (c) *(unsigned long*)c = 0;
-  return 0;
-}
+static unsigned long __ftl_sig_blocked; // signal 1 is bit 0
+static unsigned long __ftl_sig_waiting;
 static long __ftl_bare_raise(long sig) {
   if (sig < 0 || sig > 64) return -22;
   if (!sig || __ftl_sig_kernel[sig] == 1) return 0;
+  if (__ftl_sig_blocked >> (sig - 1) & 1) return __ftl_sig_waiting |= 1UL << (sig - 1), 0;
   if (__ftl_sig_kernel[sig]) {
     if (__ftl_sig_flags[sig] & 0x80000000) __ftl_sig_kernel[sig] = 0;
     siginfo_t si;
@@ -362,5 +362,17 @@ static long __ftl_bare_raise(long sig) {
   if (sig == 17 || sig == 18 || sig == 23 || sig == 28) return 0;
   __ftl_bare_exit(128 + (int)sig);
 }
+__FTL_BARE(rt_sigprocmask) {
+  if (c) *(unsigned long*)c = __ftl_sig_blocked;
+  if (!b) return 0;
+  unsigned long m = *(unsigned long*)b;
+  __ftl_sig_blocked = a == 0 ? __ftl_sig_blocked | m : a == 1 ? __ftl_sig_blocked & ~m : m;
+  for (unsigned long now; (now = __ftl_sig_waiting & ~__ftl_sig_blocked);) {
+    __ftl_sig_waiting &= ~(now & -now);
+    __ftl_bare_raise(1 + __builtin_ctzl(now));
+  }
+  return 0;
+}
+__FTL_BARE(rt_sigpending) { return *(unsigned long*)a = __ftl_sig_waiting, 0; }
 __FTL_BARE(kill) { return a == 0 || a == 1 || a == -1 ? __ftl_bare_raise(b) : -3; }
 __FTL_BARE(tgkill) { return a == 1 && b == 1 ? __ftl_bare_raise(c) : -3; }

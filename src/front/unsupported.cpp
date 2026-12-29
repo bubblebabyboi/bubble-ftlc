@@ -140,6 +140,7 @@ const AbsentFacility* absent_facility(StringView fn) {
          "do not exist)",
          " sigsuspend sigwait sigwaitinfo sigtimedwait pause alarm ualarm setitimer getitimer timer_create"
          " timer_settime timer_gettime timer_getoverrun timer_delete sigaltstack killpg "},
+        {target_has_threads, "threads", "it has one thread", " __ftl_clone "},
         {target_has_ipc, "mmap", "it has no shared memory, IPC or page residency",
          " shm_open shm_unlink shmget shmat shmdt shmctl semget"
          " semop semctl msgget msgsnd msgrcv msgctl mq_open mq_close mq_unlink mq_send mq_receive mq_timedsend"

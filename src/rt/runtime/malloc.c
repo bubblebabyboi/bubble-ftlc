@@ -446,11 +446,19 @@ long __ftl_class_size(long c) {
   return (4 + (k & 3) + 1) << (10 + k / 4 - 2);
 }
 __thread char* __ftl_big_cache[2];
+#if defined(__ftl_bare__) // little memory, and mapping costs next to nothing: larger blocks go back to it at once, and none is clear
+#define __FTL_CLASSES_MOST 32768
+#define __FTL_BIG_KEEP (1L << 40)
+#define __FTL_BIG_CACHED 0
+#else
+#define __FTL_CLASSES_MOST 1048576
 #define __FTL_BIG_KEEP (8388608L - 16)
+#define __FTL_BIG_CACHED 67108864
+#endif
 long __ftl_big_size(char* b) { return b ? __FTL_SIZE(*(long*)(b - 16)) : 0; }
 __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
   if (__FTL_HARD && !__ftl_heap_key) __ftl_heap_key_init();
-  if (n > 1048576) {
+  if (n > __FTL_CLASSES_MOST) {
     if (n > 0x7fffffffffffL) { errno = 12; return 0; }
     long s0 = __ftl_big_size(__ftl_big_cache[0]), s1 = __ftl_big_size(__ftl_big_cache[1]);
     int k = s0 >= s1 ? 0 : 1;
@@ -467,13 +475,18 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
     long up = (len + 2097151) & ~2097151L;
     if (up - len <= len / 16) len = up;
     else if (len >= 2097152) len = (len + 65535) & ~65535L;
+#if defined(__ftl_bare__)
+    long at = __builtin_syscall(__FTL_NR_mmap, 0, len, 3, 0x4000022, -1, 0);
+    char* h = at < 0 ? 0 : (char*)at;
+#else
     char* h = len >= 2097152 ? __ftl_mmap_aligned(len, 2097152, 34) : __ftl_mmap_raw(len);
+#endif
     if (!h) { errno = 12; return 0; }
     if (len >= 2097152) __ftl_huge(h, len);
     *(long*)h = (len - 16) | (255L << 48);
     *(long*)(h + 8) = __FTL_TAG(h + 16);
     __ftl_mem_live += len - 16;
-    __ftl_last_block_zeroed = 1;
+    __ftl_last_block_zeroed = __FTL_BIG_CACHED != 0;
     return h + 16;
   }
   long c, sz;
@@ -548,7 +561,7 @@ __thread char* __ftl_grown;
 __attribute__((noinline)) int __ftl_grow_in_place(char* p, long w, unsigned long n) {
   long cls = w >> 48, have = __FTL_SIZE(w);
   if ((long)n <= have) return cls < 105 || cls == 255;
-  if (cls >= 105 || p + have != __ftl_heap || n > 1048576) return 0;
+  if (cls >= 105 || p + have != __ftl_heap || n > __FTL_CLASSES_MOST) return 0;
   long c = __ftl_class_of(n), sz = __ftl_class_size(c);
   char* l = __ftl_free_lists[c];
   if (sz - have > __ftl_heap_left || (l && (__FTL_HARD || *(char**)l))) return 0;
@@ -590,7 +603,7 @@ void __ftl_free_slow(char* c, long w) {
   long sz = __FTL_SIZE(w);
   if (cls == 255) {
     __ftl_mem_live -= sz;
-    if (sz <= 67108864) {
+    if (sz <= __FTL_BIG_CACHED) {
       int k = __ftl_big_size(__ftl_big_cache[0]) <= __ftl_big_size(__ftl_big_cache[1]) ? 0 : 1;
       char* e = __ftl_big_cache[k];
       if (__ftl_big_size(e) < sz &&
@@ -811,7 +824,7 @@ void* realloc(void* p, unsigned long n) {
   long cls = w >> 48;
   if ((long)n <= old && (cls == 254 || (long)n >= old / (cls >= __FTL_PURGE_CLASS && cls != 255 ? 4 : 2))) return p;
   if ((long)n > old && cls < 105 && __ftl_grow_in_place(c, w, n)) return p;
-  if (cls == 255 && n > 1048576) {
+  if (cls == 255 && n > __FTL_CLASSES_MOST) {
     if ((long)n <= old && ((long)n >= old / 2 || old - (long)n <= 8388608)) return p;
     long len = ((long)n + 16 + 4095) & ~4095L, exact = len;
 #if !defined(__wasm__)

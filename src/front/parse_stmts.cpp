@@ -1450,6 +1450,9 @@ Var* Parser::add_local(u32 name, Type* ty, SrcLoc loc) {
             int num = 0, cls = 0;
             bool apx = r.size() >= 3 && r[0] == 'r' && (r[1] == '1' || r[1] == '2' || r[1] == '3') && r[2] >= '0'
                 && r[2] <= '9' && (r.size() == 3 || std::strchr("dwb", r[3]));
+#if defined(FTL_ARCH_RV64)
+            apx |= rv64_register(r) >= 0;
+#endif
             if (!apx && r != "ah" && r != "bh" && r != "ch" && r != "dh" && !att_register(r, num, cls))
                 error(loc, "invalid register name for '{}'", interner().name(name));
         }
