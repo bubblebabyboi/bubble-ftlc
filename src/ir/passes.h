@@ -81,7 +81,7 @@ bool infer_noreturn(Module& m);
 bool fold_exception_flag(const Module& m, Function& f);
 bool thread_decided_branches(Function& f, bool copy_joins = false);
 bool decision_op(Op op);
-bool if_convert(Function& f, bool wide, bool floats = false, bool extremes = false);
+bool if_convert(Function& f, bool wide, bool floats = false, bool extremes = false, bool loads = false);
 bool blend_condition(const Inst* c, Ty ty);
 bool extreme_update(const Block* s);
 bool fold_branch_selects(Function& f);
