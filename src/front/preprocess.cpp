@@ -4082,17 +4082,23 @@ struct Preprocessor {
     Vec<u32> read_at;
     u32 tokens_line(u32 f) const { return f < read_at.size() && read_at[f] ? read_at[f] : first_line_of(f); }
     TokenSpan reading(u32 f) {
-        TokenSpan s = file_span(f);
-        if (program_files->units.empty()) return s;
         usize n = program_files->tok_begin.size() - 1;
+        const bool second = trial && f >= n;
+        const u32 with_tokens = second ? program_files->id_file[program_files->id[f]] : f;
+        TokenSpan s = file_span(with_tokens);
+        if (program_files->units.empty()) return s;
         u32 first = first_line_of(f);
         u32 end = f < n ? program_files->first_line[f + 1] : program_files->late_end[f - n];
         u32 base = program_files->next_line;
         program_files->next_line += end - first;
-        u32 from = tokens_line(f);
+        u32 from = tokens_line(with_tokens);
         if (from != first || !lx.plugin_uses.empty() || trial) {
             own.assign(s.p, s.p + s.n);
             s = TokenSpan(own);
+            if (second) {
+                if (!program_files->late_includes[f - n].followed) end_trial();
+                for (auto [k, file] : program_files->late_includes[f - n].includes) own[k].ival = file;
+            }
         } else {
             if (read_at.size() <= f) read_at.resize(f + 1, 0);
             read_at[f] = base;
@@ -4291,12 +4297,58 @@ struct Preprocessor {
         bool angle = in[i].suffix & 1, next = in[i].suffix & 2;
         ++i;
         if (f == ProgramFiles::Unseen) {
+            end_trial();
             String name = lx.strings[in[i++].str].substr(1);
             skip_line();
             return include_named(loc, name, angle, next);
         }
         skip_line();
         include_file(loc, f);
+    }
+    // Only this thread looks files up. So before the workers start, it follows the #includes that lead to a file by a second
+    // path, and those of that file. Once per real file in each unit: headers that include each other by "../b/B.h" and
+    // "../a/A.h" have a new path at every step. What a worker does not find here is left to this thread.
+    void follow_second_paths() {
+        ProgramFiles& pf = *program_files;
+        if (!pf.second_paths) return;
+        const usize n = pf.tok_begin.size() - 1;
+        auto has_tokens = [&](u32 f) { return f < n || (pf.late_files[f - n].first.empty() && pf.id_file[pf.id[f]] < n); };
+        // The #include on this line of the text, seen from file f.
+        auto look_up = [&](u32 f, u32 line, const Token& t) {
+            const i32 to = pf.late(pf.resolver, f, pf.name_at(line), t.suffix & 1, t.suffix & 2);
+            return to == ProgramFiles::Builtin || (to >= 0 && !has_tokens(u32(to))) ? ProgramFiles::Unseen : to;
+        };
+        Vec<u32> work, seen_in;
+        for (u32 u = 0; u < pf.units.size(); ++u) {
+            for (work.assign(1, pf.units[u].root); !work.empty();) {
+                const u32 f = take_back(work);
+                seen_in.resize(pf.id_file.size(), ~0u);
+                if (exchange(seen_in[pf.id[f]], u) == u) continue;
+                const u32 with_tokens = f < n ? f : pf.id_file[pf.id[f]];
+                const TokenSpan s = file_span(with_tokens);
+                const usize first = work.size();
+                pf.late_includes.resize(pf.late_files.size());
+                const bool known = f >= n && exchange(pf.late_includes[f - n].followed, true);
+                if (known)
+                    for (auto [k, to] : pf.late_includes[f - n].includes)
+                        if (to >= 0) work.push_back(u32(to));
+                for (auto it = std::ranges::lower_bound(pf.includes, pf.first_line[with_tokens], {}, &Pair<u32, i32>::first);
+                     !known && it != pf.includes.end() && it->first < pf.first_line[with_tokens + 1]; ++it) {
+                    if (f < n && it->second != ProgramFiles::Unseen) {
+                        if (it->second >= 0) work.push_back(u32(it->second));
+                        continue;
+                    }
+                    const auto k = usize(std::ranges::lower_bound(s.p, s.p + s.n, it->first, {}, &Token::line) - s.p) + 1;
+                    if (k >= s.n || s[k].kind != Tok::EmbedLit || s[k].line != it->first) continue;
+                    const i32 to = look_up(f, it->first, s[k]);
+                    if (f < n) it->second = const_cast<Token&>(s[k]).ival = to;
+                    else pf.late_includes[f - n].includes.push_back({u32(k), to});
+                    if (to >= 0) work.push_back(u32(to));
+                }
+                std::reverse(work.begin() + isize(first), work.end());
+            }
+        }
+        pf.late_includes.resize(pf.late_files.size());
     }
     void include_named(SrcLoc loc, const String& name, bool angle, bool next) {
         end_trial();
@@ -4570,6 +4622,7 @@ struct Preprocessor {
         Vec<Token>& to = *dst;
         const auto& units = program_files->units;
         const usize n = units.size(), names_each = 2048, base = to.size();
+        follow_second_paths();
         lines_from = program_files->next_line, strings_at = u32(lx.strings.size());
         Vec<UnitOut> outs(n);
         u64 total = 0;
