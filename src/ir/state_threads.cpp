@@ -151,7 +151,7 @@ struct StateThreads {
         if (latch->preds.size() < 2 || latch->preds.size() > 64) return false;
 
         auto arm_of = [&](Block* p, const Inst* v) -> Block* {
-            if (contains(path, p) || std::ranges::count(p->succs, latch) > 1) return nullptr;
+            if ((p != latch && contains(path, p)) || std::ranges::count(p->succs, latch) > 1) return nullptr;
             Block* arm = nullptr;
             if (v->is_const()) arm = sb->succs[switch_succ(f, sw, v->imm)];
             else if (v == st)
@@ -198,6 +198,8 @@ struct StateThreads {
                 if (Block* arm = k != back && st->ops[k]->is_const() ? arm_of(h->preds[k], st->ops[k]) : nullptr; arm && std::ranges::count(h->preds[k]->succs, h) == 1)
                     edges.push_back({h->preds[k], arm, true});
 
+        // The latch's own edge comes last: the other copies leave to the latch as it is.
+        std::ranges::stable_partition(edges, [&](const Edge& e) { return e.from != latch; });
         Vec<Block*> in_order = path;
         std::ranges::rotate(in_order, std::ranges::find(in_order, h));
         Vec<Inst*> defs, slots;

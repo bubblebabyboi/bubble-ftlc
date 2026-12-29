@@ -98,7 +98,7 @@ class LoopSteps : public FuncAlloc<Gen> {
             if (v->op == Op::Const) {
                 r.off = v->imm;
             } else if (!inside(v)) {
-                if (v->op == Op::Add && v->ops[1]->op == Op::Const) r.off = v->ops[1]->imm, v = v->ops[0];
+                if (v->ty == Ty::I64 && v->op == Op::Add && v->ops[1]->op == Op::Const) r.off = v->ops[1]->imm, v = v->ops[0];
                 r.add_term(v, 1);
             } else if (any_of(ivs, [&](const Step& s) { return s.phi == v; })) {
                 r.iv = v, r.scale = 1;

@@ -63,7 +63,7 @@ bool merge_constant_stores(Function& f, bool* fresh_loads) {
     auto widest = [&](i64 off) {
         if constexpr (!target_strict_align) return i64{8};
         u32 a = align_at(known_align(gbase), off);
-        for (const Piece& p : group) a = max(a, align_at(max<u32>(p.st->align(), u32(p.w)), off - p.off));
+        for (const Piece& p : group) a = max(a, align_at(max<u32>(p.st->align(), 1), off - p.off));
         return i64(a);
     };
     auto flush = [&](Block* b) {

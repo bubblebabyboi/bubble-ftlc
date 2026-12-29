@@ -1010,22 +1010,56 @@ class Lowerer {
     }
     // What is known of the alignment of an lvalue, for targets that need it: a member of a packed struct has less than its
     // type asks for, and one that lies well in its struct has more.
-    static u32 lvalue_align(const Expr* e) {
+    u32 lvalue_align(const Expr* e) const {
         if constexpr (!target_strict_align) return 0;
-        if (e->kind == ExprKind::Member && e->a) return align_at(lvalue_align(e->a), e->ival);
-        u32 own = max<u32>(e->ty->align, 1);
-        if (e->kind != ExprKind::Deref) return own;
-        const Expr* p = e->a;
+        const u32 own = type_align(e->ty);
+        switch (e->kind) {
+            case ExprKind::Member: return e->a ? align_at(lvalue_align(e->a), e->ival) : own;
+            case ExprKind::Deref: return pointee_align(e->a, own);
+            case ExprKind::Cond: return min(lvalue_align(e->b), lvalue_align(e->c));
+            case ExprKind::Comma: return lvalue_align(e->b);
+            case ExprKind::Assign:
+            case ExprKind::Cast:
+            case ExprKind::StmtExpr: return e->a ? lvalue_align(e->a) : own;
+            default: return own;
+        }
+    }
+    // `_Alignas(16) char b[32]` gives the type of its elements an alignment of 16, but they lie one after the other.
+    static u32 type_align(const Type* t) { return max<u32>(align_at(t->align, t->size), 1); }
+    u32 pointee_align(const Expr* p, u32 own) const {
         while (p->kind == ExprKind::Add || p->kind == ExprKind::Sub || p->kind == ExprKind::Cast) p = p->a;
-        return p->kind == ExprKind::AddrOf ? min(own, lvalue_align(p->a)) : own;
+        if (p->kind == ExprKind::AddrOf) return min(own, lvalue_align(p->a));
+        auto low = p->kind == ExprKind::Var ? low_pointers_.find(p->var) : low_pointers_.end();
+        return low != low_pointers_.end() ? min(own, low->second) : own;
+    }
+    // Pointers to members of packed structs, such as the one that the parser makes for `x.m += 1`, and the alignment there.
+    UnorderedMap<const Var*, u32> low_pointers_;
+    void note_pointer(const Expr* set) {
+        if (set->a->kind != ExprKind::Var || !set->a->ty->is_ptr()) return;
+        const u32 own = type_align(set->a->ty->base), align = pointee_align(set->b, own);
+        if (align < own) low_pointers_[set->a->var] = align;
     }
     // In the initializer of a packed struct.
     bool packed_init_ = false;
     void note_align(Inst* i, const Type* t, u32 align) {
-        if constexpr (target_strict_align) i->set_align(align ? align : packed_init_ ? 1 : t->align);
+        if constexpr (target_strict_align) i->set_align(align ? align : packed_init_ ? 1 : type_align(t));
+    }
+    // A volatile member of a packed struct is read and written in as many parts as its alignment asks for.
+    static bool low_volatile(const Type* t, u32 align) { return target_strict_align && !t->atomic && align && align < t->size; }
+    Inst* load_low_volatile(const Type* t, Inst* addr, u8 tb, u32 align) {
+        Inst* v = iconst(0, Ty::I64);
+        for (u32 at = 0; at < t->size; at += align) {
+            Inst* part = emit(Op::ZExt, Ty::I64, {load(word_type(align), offset(addr, at), tb, true)});
+            v = emit(Op::Or, Ty::I64, {v, emit(Op::Shl, Ty::I64, {part, iconst(8 * at, Ty::I64)})});
+        }
+        if (t->kind == TypeKind::Double) return emit(Op::Bitcast, Ty::F64, {v});
+        if (value_ty(t) == Ty::I64) return v;
+        v = emit(Op::Trunc, Ty::I32, {v});
+        return t->kind == TypeKind::Float ? emit(Op::FExt, Ty::F64, {emit(Op::Bitcast, Ty::F32, {v})}) : narrow(v, t);
     }
     // `align`: 0 as the type says, 1 unknown.
     Inst* load(const Type* t, Inst* addr, u8 tb = TbaaAny, bool vol = false, u32 align = 0) {
+        if (barrier_access(t, vol) && low_volatile(t, align)) return load_low_volatile(t, addr, tb, align);
         if (barrier_access(t, vol)) {
             Ty ft = t->kind == TypeKind::Double ? Ty::F64 : t->kind == TypeKind::Float ? Ty::F32 : Ty::I64;
             Inst* r = asm_op(AsmOp::AtomicLoad, access_width(t), {iconst(0, Ty::I64), addr}, ft);
@@ -1047,7 +1081,7 @@ class Lowerer {
         store(t, offset(base, off), c, TbaaAny, false, 1);
     }
     void store(const Type* t, Inst* addr, Inst* v, u8 tb = TbaaAny, bool vol = false, u32 align = 0) {
-        if (barrier_access(t, vol)) {
+        if (barrier_access(t, vol) && !low_volatile(t, align)) {
             if (t->kind == TypeKind::Float) v = to_f32(v);
             if (t->atomic && (v->ty == Ty::F32 || v->ty == Ty::F64)) v = emit(Op::Bitcast, v->ty == Ty::F32 ? Ty::I32 : Ty::I64, {v});
             if (v->ty == Ty::I32) v = emit(Op::ZExt, Ty::I64, {v});
@@ -2068,7 +2102,7 @@ class Lowerer {
         bool vol;
         u32 align;
     };
-    static u32 bit_align(const Expr* m, u32 off) { return m->a ? align_at(lvalue_align(m->a), m->ival + off) : 1; }
+    u32 bit_align(const Expr* m, u32 off) const { return m->a ? align_at(lvalue_align(m->a), m->ival + off) : 1; }
     BitWord bit_word(const Expr* m, Inst* addr, BitSpan s) {
         const Type* u = bit_unit(m->ty);
         u32 n = s.hi - s.lo;
@@ -2163,7 +2197,7 @@ class Lowerer {
             } else if (a->kind == ExprKind::Str && et->kind == TypeKind::Array) {
                 store_string(addr, a->ival, et->size);
             } else if (et->is_class()) {
-                copy(addr, value(a), et);
+                copy(addr, value(a), et, 0, min(packed_init_ ? 1u : u32(et->align), lvalue_align(a)));
             } else {
                 store(et, addr, value(a));
             }
@@ -3104,6 +3138,7 @@ class Lowerer {
                     store(ref_word(), a, v);
                     return v;
                 }
+                if constexpr (target_strict_align) note_pointer(e);
                 store(e->a->ty, a, v, tbaa_of(e->a, e->a->ty), vol_lvalue(e->a), lvalue_align(e->a));
                 return v;
             }

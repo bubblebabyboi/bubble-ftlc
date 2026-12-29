@@ -635,6 +635,9 @@ static void linux_call() {
             int l = int(x[12]), o = (l & 3) | (l & 0100 ? O_CREAT : 0) | (l & 0200 ? O_EXCL : 0) | (l & 01000 ? O_TRUNC : 0) | (l & 02000 ? O_APPEND : 0) | (l & 0200000 ? O_DIRECTORY : 0);
             return result(openat(at_folder(x[10]), name(11), o, int(x[13])));
         }
+        case 82: case 83: return result(fsync(int(x[10])));
+        case 174: case 175: x[10] = getuid(); return;
+        case 176: case 177: x[10] = getgid(); return;
         case 57: return result(close(int(x[10])));
         case 62: return result(lseek(int(x[10]), i64(x[11]), int(x[12])));
         case 214: if (x[10] > brk_at) brk_at = x[10]; x[10] = brk_at; return;

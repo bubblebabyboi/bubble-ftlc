@@ -68,10 +68,13 @@ struct CrcLoop {
             case Op::Select: return of(1, n) && of(2, n);
             case Op::Shr:
             case Op::Sar: return v->ops[1]->is_const() && of(0, min(n + u32(v->ops[1]->imm & 63), width(v) - 1));
-            case Op::Phi:
+            case Op::Phi: {
                 if (contains(phis, v)) return true;
                 phis.push_back(v);
-                return std::ranges::all_of(v->ops, [&](const Inst* o) { return fits(o, n, phis, budget); });
+                const bool all = std::ranges::all_of(v->ops, [&](const Inst* o) { return fits(o, n, phis, budget); });
+                phis.pop_back(); // it may be asked for again with fewer bits
+                return all;
+            }
             default: return false;
         }
     }
@@ -190,8 +193,8 @@ struct CrcLoop {
     void enter(const Block* b, const Block* from) {
         Vec<Bits> v;
         const usize k = pred_index(b, from);
+        if (k == SIZE_MAX) return void(ok = false);
         for (Inst* phi : b->phis()) v.push_back(get(phi->ops[k]));
-        k == SIZE_MAX ? void(ok = false) : void();
         usize n = 0;
         for (Inst* phi : b->phis()) known[phi] = v[n++];
     }
