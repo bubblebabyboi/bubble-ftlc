@@ -3783,7 +3783,7 @@ int main_on_large_stack(int argc, char** argv) {
     if (helper) {
         // The color is part of the cache's key.
         diag_set_color(*helper_color == '1' ? ColorMode::Always : ColorMode::Never);
-        if (*helper_color) std::sscanf(helper_color + 1, "%d:%d", &KeepHeaders::unasked, &KeepHeaders::idle_before);
+        if (*helper_color) std::sscanf(helper_color + 1, "%d:%d:%d", &KeepHeaders::unasked, &KeepHeaders::idle_before, &KeepHeaders::new_file);
         unsetenv(KeepHeaders::helper_variable);
     }
     const char* held = std::getenv(KeepHeaders::ordinary_variable);

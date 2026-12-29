@@ -65,6 +65,11 @@ String output;
 int unasked = 0;
 // How long the helper before this one had been waiting for a command.
 int idle_before = 0;
+// A helper for a file that is new, which no command has asked for yet, waits only so long.
+constexpr int new_file_seconds = 120;
+int new_file = 0;
+String cache_dir;
+bool one_file = false;
 const auto started = std::chrono::steady_clock::now();
 // The file that changes from one compile to the next: the source, or for a program of several files the newest of them.
 const char* input = nullptr;
@@ -109,7 +114,8 @@ void refuse(bool ahead) {
     if (ahead) put_mark(mark_file(".plain"), 1);
     else put_mark(refusal(), refusals + 1);
 }
-void start_helper();
+void start_helper(const Vec<String>* command = nullptr);
+void make_room();
 bool later(const timespec& a, const timespec& b) { return a.tv_sec != b.tv_sec ? a.tv_sec > b.tv_sec : a.tv_nsec > b.tv_nsec; }
 }
 
@@ -620,8 +626,11 @@ String before_output(InitList<StringView> parts, bool executable) {
     Go go{};
     if (!read_all(go_ahead, &go, sizeof go) || !go.ok) none(), _exit(not_now);
     umask(mode_t(go.mask));
-    if (own_inputs && ((go.begun && own_inputs->uncacheable) || !read_that_version() || !inputs_hold(*own_inputs, shared_inputs)))
-        none(), _exit(not_now);
+    auto out_of_date = [&] {
+        if (go.begun && own_inputs->uncacheable) return true;
+        return !read_that_version() || !inputs_hold(*own_inputs, shared_inputs);
+    };
+    if (own_inputs && out_of_date()) none(), _exit(not_now);
     go_ahead = -1;
     if (!made.empty() && !can_move(made, mode_t(go.mask))) none();
     return made;
@@ -867,7 +876,9 @@ void stop(Worker& w) {
 // Says when the main file may have changed. Editors write into it, or put another file in its place.
 struct Watch {
     int queue = -1;
+    bool folder_changed = false;
 #if defined(__APPLE__) && !defined(__FTLC__)
+    int folder = -1;
     // The main file, and then the headers.
     Vec<const char*> names;
     Vec<int> files;
@@ -887,7 +898,7 @@ struct Watch {
         const usize slash = path.rfind('/');
         const int dir = open(slash == String::npos ? "." : path.substr(0, slash + 1).c_str(), O_EVTONLY | O_CLOEXEC);
         if (dir < 0 || (queue = kqueue()) < 0) return;
-        look(dir);
+        look(folder = dir);
         names.push_back(input);
         for (const Track::Entry& e : r.entries)
             if (e.kind == Track::Read && e.path != input && names.size() < max_watched) names.push_back(e.path.c_str());
@@ -901,6 +912,7 @@ struct Watch {
         bool header = false;
         for (int n = 8; n == 8;) {
             n = kevent(queue, nullptr, 0, e, 8, &now);
+            for (int i = 0; i < n; ++i) folder_changed |= e[i].ident == uintptr_t(folder);
             for (int i = 0; i < n; ++i)
                 for (usize k = 1; k < files.size(); ++k)
                     if (e[i].ident == uintptr_t(files[k])) {
@@ -915,6 +927,110 @@ struct Watch {
     void begin(const Track::Recorder&) {}
     bool take() { return false; }
 #endif
+};
+
+// A new source file next to the one that was compiled last will soon be compiled too, most likely with the same command. So the
+// helper of the last command in a directory starts another one for the new file, which then has its program ready.
+struct NewFiles {
+    StringSet known;
+    String folder, last_mark, own_name;
+    static StringView name_of(StringView path) { return path.substr(path.rfind('/') + 1); }
+    static StringView stem_of(StringView name) { return name.substr(0, name.rfind('.')); }
+
+    // The source files that were not there before; at first those that came with the last command or since.
+    Vec<String> look(bool first = false) {
+        Vec<String> fresh;
+        const StringView own = name_of(input);
+        const usize dot = own.rfind('.');
+        DIR* d = dot == StringView::npos ? nullptr : opendir(folder.empty() ? "." : folder.c_str());
+        if (!d) return fresh;
+        known.insert(String(own));
+        while (dirent* e = readdir(d)) {
+            const String name = e->d_name;
+            if (name[0] == '.' || !name.ends_with(own.substr(dot)) || !known.insert(name).second) continue;
+            if (!first || just_came(folder + name)) fresh.push_back(name);
+        }
+        closedir(d);
+        return fresh;
+    }
+    void begin() {
+        const StringView path = input;
+        folder = String(path.substr(0, path.rfind('/') + 1));
+        last_mark = socket_path.substr(0, socket_path.rfind('/')) + "/last-" + hash128(real_path(folder.empty() ? "." : folder.c_str())).hex().substr(0, 16);
+        own_name = String(name_of(socket_path));
+        if (!unasked) used();
+        guess(look(true));
+    }
+    static bool just_came(const String& path) {
+#if defined(__APPLE__) && !defined(__FTLC__)
+        static const timespec before = [] {
+            timespec now{};
+            clock_gettime(CLOCK_REALTIME, &now);
+            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count();
+            const i64 at = i64(now.tv_sec) * 1'000'000'000 + now.tv_nsec - ns - 1'000'000'000;
+            return timespec{time_t(at / 1'000'000'000), long(at % 1'000'000'000)};
+        }();
+        struct stat st;
+        return stat(path.c_str(), &st) == 0 && later(st.st_birthtimespec, before);
+#else
+        return static_cast<void>(path), false;
+#endif
+    }
+    // Whether no other source file came within half a second of this one, as they do from a checkout or an archive.
+    static bool came_alone() {
+#if defined(__APPLE__) && !defined(__FTLC__)
+        const StringView path = input, own = name_of(path), kind = own.substr(own.rfind('.'));
+        const String folder(path.substr(0, path.rfind('/') + 1));
+        struct stat mine, other;
+        DIR* d = opendir(folder.empty() ? "." : folder.c_str());
+        if (!d || stat(input, &mine) != 0) return false;
+        auto born = [](const struct stat& st) { return i64(st.st_birthtimespec.tv_sec) * 1000 + st.st_birthtimespec.tv_nsec / 1'000'000; };
+        bool alone = true;
+        while (dirent* e = readdir(d)) {
+            const StringView name = e->d_name;
+            if (name == own || !name.ends_with(kind) || stat((folder + String(name)).c_str(), &other) != 0) continue;
+            alone &= std::abs(born(other) - born(mine)) > 500;
+        }
+        closedir(d);
+        return alone;
+#else
+        return false;
+#endif
+    }
+    void used() {
+        if (String was; read_regular_file(last_mark, was) && was == own_name) return;
+        const int f = open(last_mark.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        static_cast<void>(!write(f, own_name.data(), own_name.size()));
+        close(f);
+    }
+    // The command with the name of the new file in the place of the old one, also in the names of what is written.
+    Vec<String> command(const String& name) {
+        const String old_stem(stem_of(name_of(input))), stem(stem_of(name)), path = folder + name;
+        const Vec<String> was(main_argv, main_argv + main_argc);
+        // "dir/old.o" becomes "dir/new.o", and "dir/other" stays.
+        auto rename = [&](String& w, usize from) {
+            const usize at = max(from, w.rfind('/') + 1), end = at + old_stem.size();
+            if (StringView(w).substr(at).starts_with(old_stem) && (end == w.size() || w[end] == '.')) w.replace(at, old_stem.size(), stem);
+        };
+        Vec<String> words = was;
+        for (usize k = 1; k < words.size(); ++k) {
+            if (was[k] == input) {
+                words[k] = path;
+                continue;
+            }
+            for (StringView option : {"-o", "-MF", "-MT", "-MQ"})
+                if (was[k - 1] == option) rename(words[k], 0);
+                else if (was[k].starts_with(option)) rename(words[k], option.size());
+            // `ftlc run` has its own name for the program.
+            if (was[k - 1] == "-o" && was[k].starts_with(cache_dir + "/run/")) {
+                BuildCache::Config c;
+                c.dir = cache_dir;
+                words[k] = BuildCache::run_path(c, path, {was.begin() + 1, std::ranges::find(was, "--cache=on")}, {}) + ".build";
+            }
+        }
+        return words;
+    }
+    void guess(const Vec<String>& fresh);
 };
 
 // False in the new process, when there is a rest to compile.
@@ -1068,6 +1184,9 @@ void wait(HeaderPause&) {
     awake.again();
     // A helper that follows another one has a text that nobody has compiled yet.
     if (watch.queue >= 0 && !compile_saved(unasked > 0)) return;
+    NewFiles others;
+    const bool looks = one_file && watch.queue >= 0;
+    if (looks) others.begin();
     for (;;) {
         const bool compiles = ahead.pid && !saved_done;
         awake.compiles(compiles);
@@ -1107,6 +1226,7 @@ void wait(HeaderPause&) {
                 changed = unasked < max_unasked && header && other_headers();
                 if (changed) forget_saved();
                 else if (!compile_saved(false)) return;
+                if (std::exchange(watch.folder_changed, false) && looks) others.guess(others.look());
             }
             continue;
         }
@@ -1114,6 +1234,7 @@ void wait(HeaderPause&) {
         awake.again();
         // make_room() goes by the time of the last use.
         utimensat(AT_FDCWD, socket_path.c_str(), nullptr, 0);
+        if (looks) others.used();
         int c = accept(h.listener, nullptr, nullptr);
         if (c < 0) continue;
         fcntl(c, F_SETFD, FD_CLOEXEC);
@@ -1156,8 +1277,9 @@ void wait(HeaderPause&) {
                 words.resize(usize(max<off_t>(n, 0)));
                 if (n < 0 || pread(2, words.data(), words.size(), 0) != ssize_t(words.size())) answer.done = 0;
                 // The messages of a link come in the order of the files. An error counts when the ordinary compile has it too.
-                if (counts && end >= 0 && end < cannot_serve) answer.status = u32(end), answer.done = 2;
-                else if ((end == 0 && link && !words.empty()) || (end > 0 && end < cannot_serve)) answer.done = 3;
+                const bool failed = end > 0 && end < cannot_serve;
+                if (failed && counts) answer.status = u32(end), answer.done = 2;
+                else if (failed || (end == 0 && link && !counts && !words.empty())) answer.done = 3;
                 if (answer.done == 3) words.clear();
                 answer.said = words.size();
                 forget_said();
@@ -1213,7 +1335,8 @@ bool serves(const Options& opt) {
     // It can only be read once.
     for (StringView in : opt.inputs)
         if (in.starts_with("/dev/") || in.starts_with("/proc/")) return false;
-    if (opt.inputs.size() == 1) return !is_object_path(opt.input) && input_lang(opt, opt.input) < Options::Lang::Asm;
+    one_file = opt.inputs.size() == 1;
+    if (one_file) return !is_object_path(opt.input) && input_lang(opt, opt.input) < Options::Lang::Asm;
     if (opt.compile_only || opt.assembly || opt.preprocess || opt.syntax_only || opt.deps || !link_want.empty()
         || !opt.exports.empty() || opt.inputs.empty())
         return false;
@@ -1261,6 +1384,7 @@ bool find_place(const Options& opt, const BuildCache::Config& cfg, const Hash128
     if (!input) return false;
     one_of_many = opt.compile_only;
     output = opt.output_set ? opt.output : opt.compile_only ? source_stem(input) + ".o" : String("a.out");
+    cache_dir = cfg.dir;
     // `ftlc run` starts its programs from memory.
     const char* v = std::getenv("FTLC_CHECK_AHEAD");
     check_ahead = !(v && std::strcmp(v, "0") == 0) && !output.starts_with(cfg.dir + "/run/");
@@ -1271,8 +1395,26 @@ bool find_place(const Options& opt, const BuildCache::Config& cfg, const Hash128
     return lstat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 077);
 }
 
+// A new file may not have its text yet.
+void wait_for_text() {
+    String bytes, text;
+    usleep(50000);
+    if (!NewFiles::came_alone()) _exit(0);
+    for (int k = 0; k < 1000; ++k, usleep(2000)) {
+        struct stat a, b;
+        if (stat(input, &a) != 0) _exit(0);
+        if (!a.st_size) continue;
+        usleep(3000);
+        if (stat(input, &b) != 0 || b.st_size != a.st_size || later(b.st_mtim, a.st_mtim)) continue;
+        if (!read_regular_file(input, bytes) || !source_in(bytes, text) || !header_part(text)) _exit(0);
+        return;
+    }
+    _exit(0);
+}
+
 // In a helper: compile on one thread, so that the process can fork, and keep what the compile says apart.
 void become_helper() {
+    if (new_file) wait_for_text(), make_room();
     helper = new Helper;
     header_pause = helper;
     helper->wait = wait;
@@ -1361,6 +1503,13 @@ void make_room() {
     for (usize k = 0; k + max_helpers <= places.size(); ++k) dismiss(places[k].second);
 }
 
+void NewFiles::guess(const Vec<String>& fresh) {
+    String last;
+    if (fresh.size() != 1 || !read_regular_file(last_mark, last) || last != own_name) return;
+    const Vec<String> words = command(fresh[0]);
+    start_helper(&words);
+}
+
 // Whether another file got its helper just before, as when a script compiles one program after the other, or when many
 // files of a program have changed.
 bool one_after_another() {
@@ -1398,12 +1547,15 @@ void leave_helper() {
     start_helper();
 }
 
-void start_helper() {
-    String mark = String(helper_variable) + (diag_color() ? "=1" : "=0") + std::to_string(unasked) + ":" + std::to_string(idle_before);
+// With a command: for a new file. Otherwise for this one.
+void start_helper(const Vec<String>* command) {
+    String mark = String(helper_variable) + (diag_color() ? "=1" : "=0")
+        + (command ? "1:" + std::to_string(idle_seconds - new_file_seconds) + ":1" : std::to_string(unasked) + ":" + std::to_string(idle_before) + ":0");
     Vec<char*> env;
     for (char** e = environ; *e; ++e) env.push_back(*e);
     env.push_back(mark.data()), env.push_back(nullptr);
     Vec<char*> args(main_argv, main_argv + main_argc);
+    if (command) std::ranges::transform(*command, args.begin(), [](const String& w) { return const_cast<char*>(w.c_str()); });
     args.push_back(nullptr);
     posix_spawn_file_actions_t f;
     posix_spawnattr_t at;

@@ -259,19 +259,11 @@ inline int main(int argc, char** argv, int first, bool diff) {
 
     BuildCache::Config cfg = BuildCache::config(cache_flag < 0 ? 1 : cache_flag);
     if (cfg.enabled) {
-        String real = real_path(script.c_str());
-        Hasher h;
-        h.field("ftlc run 1").field(current_dir()).field(real.empty() ? script : real);
-        for (const String& o : opts) h.field(o);
-        for (const String& u : units) {
-            String r = real_path(u.c_str());
-            h.field(r.empty() ? u : r);
-        }
         String run_dir = cfg.dir + "/run";
         BuildCache::mark(cfg);
         for (usize at = 1; at <= run_dir.size(); ++at)
             if (at == run_dir.size() || run_dir[at] == '/') mkdir(run_dir.substr(0, at).c_str(), 0777);
-        String exe = run_dir + "/" + h.finish().hex();
+        String exe = BuildCache::run_path(cfg, script, opts, units);
         int lock = -1;
         for (struct stat mine, now;;) {
             lock = open((exe + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);

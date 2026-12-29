@@ -53,6 +53,19 @@ inline Config config(int flag , bool always_dir = false) {
 inline bool put_atomic(const String& path, StringView bytes) { return write_file_atomically(path, bytes, true) == 0; }
 inline void touch(const String& path) { utimensat(AT_FDCWD, path.c_str(), nullptr, 0); }
 
+// Where `ftlc run` keeps the program of a source file.
+inline String run_path(const Config& c, const String& script, const Vec<String>& opts, const Vec<String>& units) {
+    const String real = real_path(script.c_str());
+    Hasher h;
+    h.field("ftlc run 1").field(current_dir()).field(real.empty() ? script : real);
+    for (const String& o : opts) h.field(o);
+    for (const String& u : units) {
+        const String r = real_path(u.c_str());
+        h.field(r.empty() ? u : r);
+    }
+    return c.dir + "/run/" + h.finish().hex();
+}
+
 inline String tag_path(const Config& c) { return c.dir + "/CACHEDIR.TAG"; }
 inline bool marked(const Config& c) { return access(tag_path(c).c_str(), F_OK) == 0; }
 inline void mark(const Config& c) {

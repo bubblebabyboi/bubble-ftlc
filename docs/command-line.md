@@ -110,6 +110,11 @@ The helper also starts to compile when you save the file, so part of the work is
 comes. It writes nothing until then. After 8 versions in a row that no command asked for, it stops doing this until the next
 command. It also reads your headers again when you change one. `FTLC_COMPILE_ON_SAVE=0` turns both off.
 
+**It compiles new files too.** When a new source file appears next to the one you compiled last, a helper compiles it with
+the same options, and with its name in the place of the old one: after `ftlc a.cpp -o a` it expects `ftlc b.cpp -o b`. When your
+command is another one, the file is compiled in the ordinary way. Several files that appear within
+half a second, as from a checkout, are left alone. A helper for a new file ends after 2 minutes if no command comes.
+
 **macOS examines the program before you start it.** The first start of a new program takes 100 to 250 ms, because macOS asks
 Apple's servers about it and scans it for malware. So when you save the file, the helper also starts the finished program,
 but frozen: it ends without having run a single instruction, and macOS examines it as always. Your command then moves it to
