@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <initializer_list>
@@ -386,12 +387,202 @@ static u64 alu_imm(u32 w, u64 a, bool word) {
     throw Trap{2, w, "unknown instruction"};
 }
 
+static u64 csr_read(u32 n);
+static void csr_write(u32 n, u64 v);
+
+// The threads of a Linux program take turns, 1000 instructions each. x, f and pc are those of threads[now]; the others' are kept here.
+struct Thread {
+    u64 x[32], f[32], pc, fcsr;
+    u64 waits, until; // what it waits for (a futex, or 1: only the time) and when that ends, 0: never
+    u64 clear;        // set to 0 when it ends
+    u64 masked, due;  // signals: bit n - 1 is signal n
+    int id;
+};
+static Thread threads[500];
+static u32 thread_count = 1, now, threads_made;
+static u64 actions[65][3]; // of a signal: its handler, flags and mask
+static bool gone;          // the thread that ran last has ended
+static const u64 sigreturn_at = 0x1000;
+
+static u64 clock_ns() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return u64(t.tv_sec) * 1000000000 + u64(t.tv_nsec);
+}
+static u64 word(u64 at, u32 k = 0) {
+    u64 v;
+    return memcpy(&v, ram + at + 8 * k, 8), v;
+}
+static void put(u64 at, u64 v, u32 n = 8) { memcpy(ram + at, &v, n); }
+static u64 wake(u64 at, u64 most) {
+    u64 n = 0;
+    for (u32 k = 0; k < thread_count && n < most; ++k)
+        if (k != now && threads[k].waits == at) threads[k].waits = 0, ++n;
+    return n;
+}
+static void wait_for(u64 what, u64 ns) { threads[now].waits = what, threads[now].until = ns ? clock_ns() + ns : 0, look_at = 0; }
+
+// The frame that Linux makes for a handler: siginfo at 0, ucontext at 128 with the mask at 40, the registers at 176 and the floats after them.
+static void signals() {
+    Thread& t = threads[now];
+    while (u64 ready = t.due & ~t.masked) {
+        const u32 s = u32(__builtin_ctzll(ready)) + 1;
+        t.due &= ~(u64{1} << (s - 1));
+        const u64 *a = actions[s], handler = a[0];
+        if (handler == 1 || (!handler && (s == 17 || s == 18 || s == 23 || s == 28))) continue;
+        if (!handler) finish(int(128 + s));
+        const u64 at = (x[2] - 1024) & ~u64{15}, regs = at + 128 + 176;
+        memset(ram + at, 0, 1024);
+        put(at, s, 4), put(at + 8, u32(-6), 4), put(at + 128 + 40, t.masked);
+        put(regs, pc), memcpy(ram + regs + 8, x + 1, 248), memcpy(ram + regs + 256, f, 256), put(regs + 512, csr_read(3), 4);
+        x[1] = sigreturn_at, x[2] = at, x[10] = s, x[11] = at, x[12] = at + 128, pc = handler;
+        t.masked |= a[2] | (a[1] & 0x40000000 ? 0 : u64{1} << (s - 1));
+        if (a[1] & 0x80000000) actions[s][0] = 0;
+    }
+}
+static void next_thread() {
+    if (!gone) {
+        Thread& t = threads[now];
+        memcpy(t.x, x, sizeof x), memcpy(t.f, f, sizeof f), t.pc = pc, t.fcsr = csr_read(3);
+    }
+    gone = false;
+    for (u32 k = 1;; ++k) {
+        const u32 n = (now + k) % thread_count;
+        Thread& t = threads[n];
+        if (t.waits && t.until && clock_ns() >= t.until) t.x[10] = t.waits == 1 ? 0 : u64(-110), t.waits = 0;
+        if (t.waits && t.due & ~t.masked) t.x[10] = u64(-4), t.waits = 0;
+        if (!t.waits) {
+            now = n;
+            break;
+        }
+        if (k % thread_count) continue;
+        bool any = false;
+        for (u32 j = 0; j < thread_count; ++j) any |= threads[j].until != 0;
+        if (!any) stop("every thread waits, the first one for", threads[0].waits);
+        usleep(100);
+    }
+    const Thread& t = threads[now];
+    memcpy(x, t.x, sizeof x), memcpy(f, t.f, sizeof f), pc = t.pc, csr_write(3, t.fcsr);
+    reserved = ~u64{0}, look_at = thread_count > 1 ? done + 1000 : ~u64{0};
+    signals();
+}
+static int new_thread(u64 flags) {
+    fflush(stdout);
+    if (!(flags & 0x10000)) { // a process of its own. It has a copy of the memory even where Linux would share it.
+        const int id = fork();
+        if (id) return id < 0 ? -11 : id;
+        threads[0] = threads[now], threads[0].id = getpid(), now = 0, thread_count = 1;
+        if (x[11]) x[2] = x[11];
+        return 0;
+    }
+    if (thread_count == 500) return -11;
+    Thread& t = threads[thread_count++];
+    t = {};
+    memcpy(t.x, x, sizeof x), memcpy(t.f, f, sizeof f), t.pc = pc, t.fcsr = csr_read(3);
+    t.x[10] = 0, t.x[2] = x[11], t.masked = threads[now].masked, t.id = getpid() + int(++threads_made);
+    if (flags & 0x80000) t.x[4] = x[13];
+    if (flags & 0x100000) put(x[12], u64(t.id), 4);
+    if (flags & 0x1000000) put(x[14], u64(t.id), 4);
+    if (flags & 0x200000) t.clear = x[14];
+    look_at = 0;
+    return t.id;
+}
+static int at_folder(u64 v) { return int(v) == -100 ? AT_FDCWD : int(v); }
+
 static void linux_call() {
-    char* at0 = reinterpret_cast<char*>(ram) + x[10];
-    auto put = [&](u64 at, u64 v) { memcpy(ram + at, &v, 8); };
-    auto result = [&](i64 r) { x[10] = r < 0 ? u64(-i64(errno)) : u64(r); };
+    Thread& me = threads[now];
+    auto result = [&](i64 r) { x[10] = r >= 0 ? u64(r) : errno == EAGAIN ? u64(-11) : errno == ENOTEMPTY ? u64(-39) : u64(-i64(errno)); };
+    auto name = [&](u32 r) { return reinterpret_cast<char*>(ram) + x[r]; };
+    auto status = [&](const struct stat& s) {
+        u64 o[16] = {u64(s.st_dev), u64(s.st_ino), u64(s.st_mode) | u64(s.st_nlink) << 32, u64(s.st_uid) | u64(s.st_gid) << 32, 0, 0, u64(s.st_size), 4096,
+                     u64(s.st_blocks), u64(s.st_atimespec.tv_sec), u64(s.st_atimespec.tv_nsec), u64(s.st_mtimespec.tv_sec), u64(s.st_mtimespec.tv_nsec),
+                     u64(s.st_ctimespec.tv_sec), u64(s.st_ctimespec.tv_nsec)};
+        memcpy(ram + x[x[17] == 80 ? 11 : 12], o, 128);
+    };
     switch (x[17]) {
-        case 93: case 94: finish(int(x[10] & 255)); break;
+        case 93:
+            if (thread_count == 1) finish(int(x[10] & 255));
+            if (me.clear) put(me.clear, 0, 4), wake(me.clear, 1);
+            me = threads[--thread_count], gone = true, look_at = 0;
+            return;
+        case 94: finish(int(x[10] & 255)); break;
+        case 98: { // futex
+            const u32 op = x[11] & 127, value = u32(word(x[10] & ~u64{7}) >> (x[10] & 4 ? 32 : 0));
+            if (op == 1 || op == 10) return void(x[10] = wake(x[10], x[12]));
+            if (op) return void(x[10] = u64(-38));
+            if (value != u32(x[12])) return void(x[10] = u64(-11));
+            wait_for(x[10], x[13] ? word(x[13]) * 1000000000 + word(x[13], 1) + 1 : 0);
+            x[10] = 0;
+            return;
+        }
+        case 101: wait_for(1, word(x[10]) * 1000000000 + word(x[10], 1) + 1); x[10] = 0; return;
+        case 124: look_at = 0, x[10] = 0; return;
+        case 220: x[10] = u64(i64(new_thread(x[10]))); return;
+        case 260: {
+            int s = 0;
+            const int id = waitpid(int(x[10]), &s, int(x[12]) & 3);
+            if (id > 0 && x[11]) put(x[11], u64(s), 4);
+            return result(id);
+        }
+        case 129: case 131: { // kill, tgkill
+            const bool one = x[17] == 131;
+            const u64 s = x[one ? 12 : 11];
+            u32 k = 0;
+            while (k < thread_count && !(one ? threads[k].id == int(x[11]) : int(x[10]) == getpid() && !(threads[k].masked >> (s - 1) & 1))) ++k;
+            if (k == thread_count && !one && int(x[10]) == getpid()) k = 0;
+            if (k == thread_count || s > 64) return void(x[10] = u64(-3)); // other processes are left alone
+            if (s) threads[k].due |= u64{1} << (s - 1), look_at = 0;
+            x[10] = 0;
+            return;
+        }
+        case 134: {
+            u64* a = actions[x[10] & 63], old[3] = {a[0], a[1], a[2]};
+            if (x[11]) memcpy(a, ram + x[11], 24);
+            if (x[12]) memcpy(ram + x[12], old, 24);
+            x[10] = 0;
+            return;
+        }
+        case 135: {
+            const u64 old = me.masked, v = x[11] ? word(x[11]) : 0;
+            if (x[11]) me.masked = (x[10] == 0 ? old | v : x[10] == 1 ? old & ~v : v) & ~u64{0x40100}, look_at = 0;
+            if (x[12]) put(x[12], old);
+            x[10] = 0;
+            return;
+        }
+        case 136: put(x[10], me.due), x[10] = 0; return;
+        case 139: { // back from a handler
+            const u64 regs = x[2] + 128 + 176;
+            me.masked = word(x[2] + 128 + 40), pc = word(regs), look_at = 0;
+            csr_write(3, u32(word(regs + 512))), memcpy(f, ram + regs + 256, 256), memcpy(x + 1, ram + regs + 8, 248);
+            return;
+        }
+        case 17: return x[10] = getcwd(name(10), x[11]) ? strlen(name(10)) + 1 : u64(-34), void();
+        case 23: return result(dup(int(x[10])));
+        case 24: return result(dup2(int(x[10]), int(x[11])));
+        case 25: { // fcntl: only what means the same here, and the flags that it reads
+            if (x[11] == 1030) return result(fcntl(int(x[10]), F_DUPFD_CLOEXEC, int(x[12])));
+            const i64 r = x[11] > 3 ? 0 : fcntl(int(x[10]), int(x[11]), int(x[12]));
+            return result(x[11] == 3 && r > 0 ? (r & 3) | (r & O_APPEND ? 02000 : 0) | (r & O_NONBLOCK ? 04000 : 0) : r);
+        }
+        case 29: x[10] = u64(-25); return; // no file is a terminal
+        case 34: return result(mkdirat(at_folder(x[10]), name(11), mode_t(x[12])));
+        case 35: return result(unlinkat(at_folder(x[10]), name(11), x[12] & 0x200 ? AT_REMOVEDIR : 0));
+        case 46: return result(ftruncate(int(x[10]), i64(x[11])));
+        case 48: return result(faccessat(at_folder(x[10]), name(11), int(x[12]), 0));
+        case 49: return result(chdir(name(10)));
+        case 59: {
+            int p[2];
+            if (pipe(p) < 0) return result(-1);
+            return memcpy(ram + x[10], p, 8), void(x[10] = 0);
+        }
+        case 67: return result(pread(int(x[10]), ram + x[11], x[12], i64(x[13])));
+        case 68: return result(pwrite(int(x[10]), ram + x[11], x[12], i64(x[13])));
+        case 79: {
+            struct stat s;
+            if (x[13] & 0x1000 && !*name(11) ? fstat(int(x[10]), &s) : fstatat(at_folder(x[10]), name(11), &s, x[13] & 0x100 ? AT_SYMLINK_NOFOLLOW : 0)) return result(-1);
+            return status(s), void(x[10] = 0);
+        }
+        case 276: return result(renameat(at_folder(x[10]), name(11), at_folder(x[12]), name(13)));
         case 64: fflush(stdout); return result(write(int(x[10]), ram + x[11], x[12]));
         case 63: return result(read(int(x[10]), ram + x[11], x[12]));
         case 66: {
@@ -408,21 +599,25 @@ static void linux_call() {
         }
         case 56: {
             int l = int(x[12]), o = (l & 3) | (l & 0100 ? O_CREAT : 0) | (l & 0200 ? O_EXCL : 0) | (l & 01000 ? O_TRUNC : 0) | (l & 02000 ? O_APPEND : 0);
-            return result(open(reinterpret_cast<char*>(ram) + x[11], o, int(x[13])));
+            return result(openat(at_folder(x[10]), name(11), o, int(x[13])));
         }
         case 57: return result(close(int(x[10])));
         case 62: return result(lseek(int(x[10]), i64(x[11]), int(x[12])));
         case 214: if (x[10] > brk_at) brk_at = x[10]; x[10] = brk_at; return;
         case 222: {
             u64 n = (x[11] + 4095) & ~u64{4095}, at = x[13] & 16 ? x[10] : (map_at + 0xFFFF) & ~u64{0xFFFF};
-            if (!(x[13] & 32) || at + n >= room - 0x10000000) return void(x[10] = u64(-12));
+            if (at + n >= room - 0x10000000) return void(x[10] = u64(-12));
             if (x[13] & 16) memset(ram + at, 0, n);
             else map_at = at + n;
+            // A file is read; what is written to a shared one stays here.
+            if (!(x[13] & 32) && pread(int(x[14]), ram + at, x[11], i64(x[15])) < 0) return result(-1);
             x[10] = at;
             return;
         }
         case 215: memset(ram + x[10], 0, x[11] < u64{1} << 26 ? x[11] : 0); [[fallthrough]];
-        case 96: case 99: case 134: case 135: case 226: case 233: case 132: x[10] = x[17] == 96; return;
+        case 96: case 178: x[10] = u64(me.id); return;
+        case 99: case 226: case 132: x[10] = 0; return;
+        case 233: if (x[12] == 4) memset(ram + x[10], 0, x[11]); x[10] = 0; return; // 4: its pages are not needed any more
         case 113: {
             timespec t;
             clock_gettime(x[10] == 0 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &t);
@@ -430,15 +625,12 @@ static void linux_call() {
             x[10] = 0;
             return;
         }
-        case 278: for (u64 k = 0; k < x[11]; ++k) at0[k] = char(k * 37 + 11); x[10] = x[11]; return;
-        case 172: case 178: x[10] = 1; return;
+        case 278: for (u64 k = 0; k < x[11]; ++k) name(10)[k] = char(k * 37 + 11); x[10] = x[11]; return;
+        case 172: x[10] = u64(getpid()); return;
         case 80: {
             struct stat s;
             if (fstat(int(x[10]), &s) < 0) return result(-1);
-            u64 o[16] = {u64(s.st_dev), u64(s.st_ino), u64(s.st_mode) | u64(s.st_nlink) << 32, 0, 0, 0, u64(s.st_size), 4096, u64(s.st_blocks)};
-            memcpy(ram + x[11], o, 128);
-            x[10] = 0;
-            return;
+            return status(s), void(x[10] = 0);
         }
         default:
             if (getenv("RV64_CALLS")) fprintf(stderr, "rv64_run: system call %llu is not there\n", (unsigned long long)x[17]);
@@ -575,8 +767,9 @@ static u64 system_op(u32 w, u64 a, u64 next) {
     switch (w) {
         case 0x73:
             if (bare) throw Trap{11, 0, "ecall"};
+            pc = next;
             linux_call();
-            return next;
+            return pc;
         case 0x100073: throw Trap{3, pc, "ebreak at"};
         case 0x30200073: // mret
             csr[mstatus] = (csr[mstatus] & ~u64{0x1888}) | (csr[mstatus] >> 4 & 8) | 0x80;
@@ -697,7 +890,8 @@ static u64 step() { // one instruction; gives the address of the next one
 [[noreturn]] static void run() {
     for (;;) try {
         for (;;) {
-            if (done >= look_at) throw Trap{u64{1} << 63 | (soft_due && csr[mie] & 8 ? 3 : 7), 0, "interrupt"};
+            if (done >= look_at && !bare) next_thread();
+            else if (done >= look_at) throw Trap{u64{1} << 63 | (soft_due && csr[mie] & 8 ? 3 : 7), 0, "interrupt"};
             pc = step();
             x[0] = 0;
             ++done;
@@ -735,6 +929,8 @@ int main(int argc, char** argv) {
         if (v[1] + v[4] > brk_at) brk_at = (v[1] + v[4] + 4095) & ~u64{4095};
     }
     bare = pc - ram_at < ram_size;
+    threads[0].id = getpid();
+    put(sigreturn_at, 0x0000007308B00893); // li a7, 139; ecall
     // The stack as Linux leaves it: argc, argv, environment, auxiliary values.
     u64 sp = 0x1F0000000, text = sp, words[600], m = 0;
     words[m++] = u64(argc - k);

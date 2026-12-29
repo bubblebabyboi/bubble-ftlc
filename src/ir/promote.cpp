@@ -518,7 +518,9 @@ class Promoter {
             IRBuilder sb = IRBuilder(f_).collect(cb, seq);
             sb.store(mem, a, sb.load(ty, ty, slot))->align_log = acc[0]->align_log;
             seq.push_back(c);
-            sb.store(ty, slot, sb.load(ty, mem, a, sgn));
+            Inst* again = sb.load(ty, mem, a, sgn);
+            again->align_log = acc[0]->align_log;
+            sb.store(ty, slot, again);
             if (!stored) seq.erase(seq.begin(), seq.begin() + 2);
             cb->erase_at(k);
             for (usize j = 0; j < seq.size(); ++j) cb->insert_at(k + j, seq[j]);
@@ -534,7 +536,7 @@ class Promoter {
                 x->succs.set(si, nbk);
                 e->preds.replace_first(x, nbk);
                 IRBuilder eb(f_, nbk);
-                eb.store(mem, a, eb.load(ty, ty, slot));
+                eb.store(mem, a, eb.load(ty, ty, slot))->align_log = acc[0]->align_log;
                 eb.make(Op::Br, Ty::None);
             }
         }
