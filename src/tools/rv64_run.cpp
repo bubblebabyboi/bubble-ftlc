@@ -4,22 +4,29 @@
 // - Programs for the bare core, which start at 0x80000000, as the Slopcore SDK makes them: machine mode with traps, timer and
 //   UART. Every instruction takes one cycle. There are no caches, so no event counters, and no vectors.
 //   The status is 1 if the program printed "SLOP TEST FAIL".
-// Usage: rv64_run [-c] [-t] program [arguments]     -c prints the number of instructions, -t every address that runs
+// Usage: rv64_run [-c] [-t] [-e] program [arguments]
+//   -c prints the number of instructions, -t every address that runs, -e gives the program this one's environment
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <fenv.h>
+#include <limits.h>
 #include <math.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <algorithm>
 #include <initializer_list>
+#include <vector>
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -394,7 +401,8 @@ static void csr_write(u32 n, u64 v);
 // The threads of a Linux program take turns, 1000 instructions each. x, f and pc are those of threads[now]; the others' are kept here.
 struct Thread {
     u64 x[32], f[32], pc, fcsr;
-    u64 waits, until; // what it waits for (a futex, or 1: only the time) and when that ends, 0: never
+    u64 waits, until; // what it waits for (a futex, 1: only the time, or 2: to make the same call again) and when that ends, 0: never
+    u64 ends;         // when the time of such a call is over, 0: it is a new one
     u64 clear;        // set to 0 when it ends
     u64 masked, due;  // signals: bit n - 1 is signal n
     u64 stack[3];     // the one for handlers that ask for it: address, flags, size
@@ -457,8 +465,8 @@ static void next_thread() {
     for (u32 k = 1;; ++k) {
         const u32 n = (now + k) % thread_count;
         Thread& t = threads[n];
-        if (t.waits && t.until && clock_ns() >= t.until) t.x[10] = t.waits == 1 ? 0 : u64(-110), t.waits = 0;
-        if (t.waits && t.due & ~t.masked) t.x[10] = u64(-4), t.waits = 0;
+        if (t.waits && t.due & ~t.masked) t.pc += t.waits == 2 ? 4 : 0, t.x[10] = u64(-4), t.waits = t.ends = 0;
+        if (t.waits && t.until && clock_ns() >= t.until) t.x[10] = t.waits == 2 ? t.x[10] : t.waits == 1 ? 0 : u64(-110), t.waits = 0;
         if (!t.waits) {
             now = n;
             break;
@@ -503,6 +511,15 @@ static i64 linux_errno() { // the numbers are Linux's up to 34, but for one
 }
 static int at_folder(u64 v) { return int(v) == -100 ? AT_FDCWD : int(v); }
 
+static int closing(int fd, u64 flags) { // of pipe2 and dup3: it does not outlive an execve
+    if (fd >= 0 && flags & 02000000) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+}
+static char self[PATH_MAX]; // where the simulator is
+static bool is_rv64(const u8* head) { return !memcmp(head, "\177ELF\2\1", 6) && head[18] == 243; }
+struct Hole { u64 at, size; };
+static std::vector<Hole> holes; // what was unmapped, for the next map of the same size
+
 static void linux_call() {
     Thread& me = threads[now];
     auto result = [&](i64 r) { x[10] = u64(r >= 0 ? r : -linux_errno()); };
@@ -513,6 +530,8 @@ static void linux_call() {
                      u64(s.st_ctimespec.tv_sec), u64(s.st_ctimespec.tv_nsec)};
         memcpy(ram + x[x[17] == 80 ? 11 : 12], o, 128);
     };
+    // Where Linux would let this thread wait, the others go on, and it asks again every millisecond.
+    auto again = [&] { wait_for(2, 1000000), pc -= 4; };
     switch (x[17]) {
         case 93:
             if (thread_count == 1) finish(int(x[10] & 255));
@@ -532,6 +551,23 @@ static void linux_call() {
         case 101: wait_for(1, word(x[10]) * 1000000000 + word(x[10], 1) + 1); x[10] = 0; return;
         case 124: look_at = 0, x[10] = 0; return;
         case 220: x[10] = u64(i64(new_thread(x[10]))); return;
+        case 279: { // memfd_create: a file without a name
+            char path[] = "/tmp/rv64_run.XXXXXX";
+            const int fd = mkstemp(path);
+            if (fd >= 0) unlink(path);
+            return result(fd);
+        }
+        case 221: { // execve: the simulator again, with the other program. One that is not for RV64, like /bin/sh, runs by itself.
+            std::vector<char*> args{self, const_cast<char*>("-e"), name(10)}, more;
+            for (u64 p = x[11]; word(p) && word(p, 1); p += 8) args.push_back(reinterpret_cast<char*>(ram) + word(p, 1));
+            for (u64 p = x[12]; p && word(p); p += 8) more.push_back(reinterpret_cast<char*>(ram) + word(p));
+            args.push_back(nullptr), more.push_back(nullptr);
+            u8 head[20] = {};
+            if (int fd = open(name(10), O_RDONLY); fd >= 0) read(fd, head, sizeof head), close(fd);
+            const bool ours = is_rv64(head);
+            if (!access(name(10), X_OK)) execve(ours ? self : name(10), args.data() + (ours ? 0 : 2), more.data());
+            return result(-1);
+        }
         case 260: {
             int s = 0;
             const int id = waitpid(int(x[10]), &s, int(x[12]) & 3);
@@ -572,7 +608,7 @@ static void linux_call() {
         }
         case 17: return x[10] = getcwd(name(10), x[11]) ? strlen(name(10)) + 1 : u64(-34), void();
         case 23: return result(dup(int(x[10])));
-        case 24: return result(dup2(int(x[10]), int(x[11])));
+        case 24: return result(closing(dup2(int(x[10]), int(x[11])), x[12]));
         case 25: { // fcntl: only what means the same here, and the flags that it reads
             if (x[11] == 1030) return result(fcntl(int(x[10]), F_DUPFD_CLOEXEC, int(x[12])));
             if (x[11] == 5) put(x[12], 2, 2); // F_GETLK: nobody has a lock
@@ -582,13 +618,52 @@ static void linux_call() {
         case 29: x[10] = u64(-25); return; // no file is a terminal
         case 34: return result(mkdirat(at_folder(x[10]), name(11), mode_t(x[12])));
         case 35: return result(unlinkat(at_folder(x[10]), name(11), x[12] & 0x200 ? AT_REMOVEDIR : 0));
+        case 33: return S_ISFIFO(x[12]) ? result(mkfifo(name(11), mode_t(x[12] & 07777))) : void(x[10] = u64(-1)); // a device needs root
+        case 36: return result(symlinkat(name(10), at_folder(x[11]), name(12)));
+        case 37: return result(linkat(at_folder(x[10]), name(11), at_folder(x[12]), name(13), x[14] & 0x400 ? AT_SYMLINK_FOLLOW : 0));
+        case 43: { // statfs
+            struct statfs v;
+            if (statfs(name(10), &v)) return result(-1);
+            const u64 o[15] = {0, v.f_bsize, v.f_blocks, v.f_bfree, v.f_bavail, v.f_files, v.f_ffree, 0, 255, v.f_bsize};
+            return memcpy(ram + x[11], o, sizeof o), void(x[10] = 0);
+        }
+        case 166: return result(umask(mode_t(x[10])));
+        case 45: return result(truncate(name(10), i64(x[11])));
         case 46: return result(ftruncate(int(x[10]), i64(x[11])));
+        case 52: return result(fchmod(int(x[10]), mode_t(x[11])));
+        case 53: return result(fchmodat(at_folder(x[10]), name(11), mode_t(x[12]), 0));
+        case 88: { // utimensat
+            timespec when[2] = {};
+            if (x[12]) memcpy(when, ram + x[12], sizeof when);
+            for (timespec& w : when) w.tv_nsec = !x[12] || w.tv_nsec == 0x3FFFFFFF ? UTIME_NOW : w.tv_nsec == 0x3FFFFFFE ? UTIME_OMIT : w.tv_nsec;
+            return result(x[11] ? utimensat(at_folder(x[10]), name(11), when, x[13] & 0x100 ? AT_SYMLINK_NOFOLLOW : 0) : futimens(int(x[10]), when));
+        }
         case 48: return result(faccessat(at_folder(x[10]), name(11), int(x[12]), 0));
         case 49: return result(chdir(name(10)));
         case 59: {
             int p[2];
             if (pipe(p) < 0) return result(-1);
+            for (int fd : p) closing(fd, x[11]), x[11] & 04000 ? fcntl(fd, F_SETFL, O_NONBLOCK) : 0;
             return memcpy(ram + x[10], p, 8), void(x[10] = 0);
+        }
+        case 72: case 73: { // pselect6, ppoll
+            const bool polls = x[17] == 73, alone = thread_count == 1;
+            const u64 at = x[polls ? 12 : 14];
+            if (!me.ends) me.ends = at ? clock_ns() + word(at) * 1000000000 + word(at, 1) : ~u64{0};
+            const u64 left = me.ends - std::min(me.ends, clock_ns()), most = alone ? std::min(left, u64{1} << 50) : 0;
+            timeval limit = {time_t(most / 1000000000), int(most % 1000000000 / 1000)};
+            fd_set sets[3];
+            for (u32 k = 0; k < 3 && !polls; ++k)
+                if (x[11 + k]) memcpy(&sets[k], name(11 + k), sizeof sets[k]);
+            auto set = [&](u32 k) { return x[11 + k] ? &sets[k] : nullptr; };
+            const int n = polls ? poll(reinterpret_cast<pollfd*>(name(10)), nfds_t(x[11]), int(std::min<u64>((most + 999999) / 1000000, INT_MAX)))
+                                : select(int(x[10]), set(0), set(1), set(2), &limit);
+            if (!n && left > most) return again();
+            for (u32 k = 0; k < 3 && !polls && n >= 0; ++k)
+                if (x[11 + k]) memcpy(name(11 + k), &sets[k], (x[10] + 63) / 64 * 8);
+            if (at) put(at, left / 1000000000), put(at + 8, left % 1000000000);
+            me.ends = 0;
+            return result(n);
         }
         case 61: { // getdents64: the names, one at a time
             static DIR* folders[256];
@@ -618,7 +693,11 @@ static void linux_call() {
         }
         case 276: return result(renameat(at_folder(x[10]), name(11), at_folder(x[12]), name(13)));
         case 64: fflush(stdout); return result(write(int(x[10]), ram + x[11], x[12]));
-        case 63: return result(read(int(x[10]), ram + x[11], x[12]));
+        case 63: {
+            pollfd p = {int(x[10]), POLLIN, 0};
+            if (thread_count > 1 && !poll(&p, 1, 0) && !(fcntl(p.fd, F_GETFL) & O_NONBLOCK)) return again();
+            return result(read(p.fd, ram + x[11], x[12]));
+        }
         case 66: {
             fflush(stdout);
             i64 sum = 0;
@@ -632,7 +711,7 @@ static void linux_call() {
             return result(sum);
         }
         case 56: {
-            int l = int(x[12]), o = (l & 3) | (l & 0100 ? O_CREAT : 0) | (l & 0200 ? O_EXCL : 0) | (l & 01000 ? O_TRUNC : 0) | (l & 02000 ? O_APPEND : 0) | (l & 0200000 ? O_DIRECTORY : 0);
+            int l = int(x[12]), o = (l & 3) | (l & 0100 ? O_CREAT : 0) | (l & 0200 ? O_EXCL : 0) | (l & 01000 ? O_TRUNC : 0) | (l & 02000 ? O_APPEND : 0) | (l & 0200000 ? O_DIRECTORY : 0) | (l & 02000000 ? O_CLOEXEC : 0);
             return result(openat(at_folder(x[10]), name(11), o, int(x[13])));
         }
         case 82: case 83: return result(fsync(int(x[10])));
@@ -643,15 +722,19 @@ static void linux_call() {
         case 214: if (x[10] > brk_at) brk_at = x[10]; x[10] = brk_at; return;
         case 222: {
             u64 n = (x[11] + 4095) & ~u64{4095}, at = x[13] & 16 ? x[10] : (map_at + 0xFFFF) & ~u64{0xFFFF};
-            if (at + n >= room - 0x10000000) return void(x[10] = u64(-12));
-            if (x[13] & 16) memset(ram + at, 0, n);
+            const auto hole = std::ranges::find(holes, n, &Hole::size);
+            if (at + n >= room - 0x10000000 && hole == holes.end()) return void(x[10] = u64(-12));
+            if (x[13] & 16) memset(ram + at, 0, n), std::erase_if(holes, [&](Hole h) { return h.at < at + n && at < h.at + h.size; });
+            else if (hole != holes.end()) at = hole->at, *hole = holes.back(), holes.pop_back();
             else map_at = at + n;
             // A file is read; what is written to a shared one stays here.
             if (!(x[13] & 32) && pread(int(x[14]), ram + at, x[11], i64(x[15])) < 0) return result(-1);
             x[10] = at;
             return;
         }
-        case 215: memset(ram + x[10], 0, x[11] < u64{1} << 26 ? x[11] : 0); [[fallthrough]];
+        case 215:
+            if (x[11] < u64{1} << 26) memset(ram + x[10], 0, x[11]), holes.push_back({x[10], (x[11] + 4095) & ~u64{4095}});
+            [[fallthrough]];
         case 96: case 178: x[10] = u64(me.id); return;
         case 99: case 226: x[10] = 0; return;
         case 132: { // sigaltstack
@@ -959,15 +1042,17 @@ static u64 step() { // one instruction; gives the address of the next one
 
 int main(int argc, char** argv) {
     int k = 1;
-    for (; k < argc && argv[k][0] == '-'; ++k) (argv[k][1] == 'c' ? counts : traces) = true;
-    if (k >= argc) return fprintf(stderr, "usage: rv64_run [-c] [-t] program [arguments]\n"), 2;
+    bool environment = false;
+    for (; k < argc && argv[k][0] == '-'; ++k) (argv[k][1] == 'c' ? counts : argv[k][1] == 'e' ? environment : traces) = true;
+    realpath(argv[0], self);
+    if (k >= argc) return fprintf(stderr, "usage: rv64_run [-c] [-t] [-e] program [arguments]\n"), 2;
     ram = static_cast<u8*>(mmap(nullptr, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0));
     if (ram == MAP_FAILED) return perror("mmap"), 2;
     int fd = open(argv[k], O_RDONLY);
     struct stat st;
     if (fd < 0 || fstat(fd, &st) < 0) return perror(argv[k]), 2;
     u8* e = static_cast<u8*>(mmap(nullptr, size_t(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0));
-    if (e == MAP_FAILED || st.st_size < 64 || memcmp(e, "\177ELF\2\1", 6) || e[18] != 243) return fprintf(stderr, "%s: not an RV64 program\n", argv[k]), 2;
+    if (e == MAP_FAILED || st.st_size < 64 || !is_rv64(e)) return fprintf(stderr, "%s: not an RV64 program\n", argv[k]), 2;
     for (u32 c = 0; c < 65536; ++c)
         if ((c & 3) != 3) wide[c] = expand(c);
     aes_tables();
@@ -989,13 +1074,17 @@ int main(int argc, char** argv) {
     // The stack as Linux leaves it: argc, argv, environment, auxiliary values.
     u64 sp = 0x1F0000000, text = sp, words[600], m = 0;
     words[m++] = u64(argc - k);
-    for (int j = k; j < argc && m < 500; ++j) {
-        size_t len = strlen(argv[j]) + 1;
-        text -= len;
-        memcpy(ram + text, argv[j], len);
-        words[m++] = text;
-    }
-    words[m++] = 0, words[m++] = 0;
+    auto texts = [&](char** from) {
+        for (; *from && m < 500; ++from) {
+            size_t len = strlen(*from) + 1;
+            text -= len;
+            memcpy(ram + text, *from, len);
+            words[m++] = text;
+        }
+        words[m++] = 0;
+    };
+    char* none = nullptr;
+    texts(argv + k), texts(environment ? environ : &none);
     text = (text - 16) & ~u64{15};
     // Page size, clock ticks, the user twice, 16 random bytes.
     for (u64 v : {u64{6}, u64{4096}, u64{17}, u64{100}, u64{11}, u64{1000}, u64{12}, u64{1000}, u64{25}, text, u64{0}, u64{0}}) words[m++] = v;
