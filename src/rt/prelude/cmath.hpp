@@ -428,7 +428,7 @@ inline double __ftl_bs_mad(double a, double b, double c) {
 #if defined(__x86_64__)
   if constexpr (!(__builtin_ftl_isa() & 512)) return a * b + c;
   return fma(a, b, c);
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(__riscv)
   return fma(a, b, c);
 #else
   return a * b + c;

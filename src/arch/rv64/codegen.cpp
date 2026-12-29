@@ -42,7 +42,7 @@ struct FuncCode {
     Vec<DataFix> data;
     Vec<CallFix> calls;
     FuncCodeCache::Code cached;
-    bool handwritten = false;
+    bool handwritten = false, has_far_jumps = false;
     Vec<Pair<u32, u32>> code_words;
     void addr(u32 r, i32 index, i64 addend, bool is_string) {
         data.push_back({u32(a.pos()), index, addend, is_string, RelocKind::RvHi20});
@@ -138,7 +138,7 @@ class FuncGen : public LoopSteps<FuncGen> {
     struct Fix {
         usize at;
         i32 block;
-        enum Kind : u8 { Branch, Jump, Word } kind;
+        enum Kind : u8 { Branch, Jump, Far, Word } kind;
     };
     const Module& mod_;
     FuncCode& out_;
@@ -1942,17 +1942,22 @@ class FuncGen : public LoopSteps<FuncGen> {
             i64 off = i64(block_pos_[x.block]) - i64(x.at);
             if (x.kind == Fix::Word) out_.code_words.push_back({u32(x.at), u32(block_pos_[x.block])});
             else if (x.kind == Fix::Branch) a_.set(x.at, a_.at(x.at) | b_off(off));
-            else if (jump_reaches(off)) a_.set(x.at, a_.at(x.at) | j_off(off));
-            else fatal("function '{}' is too large for RISC-V jumps", codegen_fn);
+            else if (x.kind == Fix::Jump) a_.set(x.at, a_.at(x.at) | j_off(off));
+            else a_.set(x.at, auipc(S0, u32(off + 0x800) >> 12)), a_.set(x.at + 4, jalr(ZERO, S0, i32(off)));
         }
     }
-    // A branch reaches 4 KB. One with farther to go becomes the opposite branch over a jump.
+    // A branch reaches 4 KB: one with farther to go becomes the opposite branch over a jump. A jump reaches 1 MB: beyond that it is two
+    // instructions that go through a register.
     void reach() {
-        Vec<u32> far; // the branches to change, in order
+        Vec<u32> far; // those to change, in order
+        auto too_far = [&](const Fix& x) {
+            const i64 off = i64(block_pos_[x.block]) - i64(x.at);
+            return x.kind == Fix::Branch ? !branch_reaches(off) : x.kind == Fix::Jump && !jump_reaches(off);
+        };
         for (;;) {
             far.clear();
             for (Fix& x : fixes_)
-                if (x.kind == Fix::Branch && !branch_reaches(i64(block_pos_[x.block]) - i64(x.at))) far.push_back(u32(x.at));
+                if (too_far(x)) far.push_back(u32(x.at));
             if (far.empty()) return;
             sort(far);
             auto moved = [&](usize at) { return at + 4 * usize(std::ranges::lower_bound(far, at) - far.begin()); };
@@ -1961,15 +1966,20 @@ class FuncGen : public LoopSteps<FuncGen> {
             for (usize k = 0, next = 0; k < a_.code.size(); ++k) {
                 code.push_back(a_.code[k]);
                 if (next == far.size() || far[next] != 4 * k) continue;
-                code.back() = (code.back() ^ 1u << 12) | b_off(8);
-                code.push_back(jal(ZERO));
+                const bool jump = (code.back() & 0x7F) == 0x6F;
+                if (jump && k)
+                    if (u32& over = code[code.size() - 2]; (over & 0x7F) == 0x63 && branch_offset(over) == 8) over = (over & 0x01FFF07F) | b_off(12);
+                code.back() = jump ? auipc(S0, 0) : (code.back() ^ 1u << 12) | b_off(8);
+                code.push_back(jump ? jalr(ZERO, S0, 0) : jal(ZERO));
                 ++next;
             }
             a_.code = std::move(code);
             for (Fix& x : fixes_) {
-                bool changed = std::ranges::binary_search(far, x.at) && x.kind == Fix::Branch;
+                const bool changed = x.kind < Fix::Far && std::ranges::binary_search(far, x.at);
                 x.at = moved(x.at);
-                if (changed) x.at += 4, x.kind = Fix::Jump;
+                if (!changed) continue;
+                if (x.kind == Fix::Branch) x.at += 4, x.kind = Fix::Jump;
+                else x.kind = Fix::Far, out_.has_far_jumps = true;
             }
             for (usize& p : block_pos_) p = moved(p);
             for (DataFix& x : out_.data) x.at = u32(moved(x.at));
@@ -2210,6 +2220,7 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
 // Writes the function's code again with 16-bit instructions wherever there is one. The branches in it are finished; what the
 // linker fills in and the jump tables stay whole.
 void shorten(FuncCode& fc) {
+    if (fc.has_far_jumps) return; // over a megabyte, and those pairs would have to be decoded too
     const Vec<u32> code = std::move(fc.a.code);
     const usize n = code.size();
     Vec<u32> at(n + 1, 0);
