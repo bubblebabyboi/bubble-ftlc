@@ -60,6 +60,7 @@ bool wide(Ty t) { return t != Ty::I32 && t != Ty::I16 && t != Ty::I8; }
 u32 dbl_of(Ty t) { return t == Ty::F64 ? 1 : 0; }
 u32 log2_size(Ty t) { return u32(std::countr_zero(ty_size(t))); }
 i64 imm_of(const Inst* c) { return wide(c->ty) ? c->imm : i64(i32(c->imm)); }
+bool same_value(const Inst* a, const Inst* b) { return a == b || (a->op == Op::Const && b->op == Op::Const && imm_of(a) == imm_of(b)); }
 // The register of the next argument, or -1 - k for the k-th word on the stack.
 i32 next_arg(bool fp, u32 (&n)[3]) { return n[fp] < 8 ? (fp ? V : 0) + i32(A0 + n[fp]++) : -1 - i32(n[2]++); }
 
@@ -732,8 +733,8 @@ class FuncGen : public LoopSteps<FuncGen> {
             case Op::Select: {
                 const Inst* c = v->ops[0];
                 u64 x = in(1), y = in(2);
-                bool least = ((c->op == Op::Ult || c->op == Op::Ule) && c->ops[0] == v->ops[1] && c->ops[1] == v->ops[2])
-                    || ((c->op == Op::Ugt || c->op == Op::Uge) && c->ops[0] == v->ops[2] && c->ops[1] == v->ops[1]);
+                bool least = ((c->op == Op::Ult || c->op == Op::Ule) && c->ops[0] == v->ops[1] && same_value(c->ops[1], v->ops[2]))
+                    || ((c->op == Op::Ugt || c->op == Op::Uge) && c->ops[0] == v->ops[2] && same_value(c->ops[1], v->ops[1]));
                 if (!least) return x | y;
                 u64 m = std::min(x, y);
                 return m ? ~u64{0} >> std::countl_zero(m) & all : 0;
@@ -955,6 +956,13 @@ class FuncGen : public LoopSteps<FuncGen> {
                 if (users.size() <= 8 && plain(x) && std::ranges::all_of(users, [&](Inst* u) {
                         return u->block == i->block && (adds(u, i) || (u->op == Op::Shl && u->ops[0] == i && u->ops[1]->op == Op::Const));
                     }))
+                    fold_reader(i, Fold::Operand);
+                return;
+            case Op::Shr:
+            case Op::Sar:
+                if (optimized_ && users.size() == 1 && users[0]->block == i->block && users[0]->op == Op::And && users[0]->ty == i->ty
+                    && users[0]->ops[0] == i && users[0]->ops[1]->is_const(1) && plain(x) && plain(i->ops[1])
+                    && (wide(i->ty) || (i->ty == Ty::I32 && i->ops[1]->op == Op::Const)))
                     fold_reader(i, Fold::Operand);
                 return;
             case Op::Not:
@@ -1749,7 +1757,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         u32 d = D(i, S0);
         bool fused = skip_[c->id] == Fold::Fused;
         if (fused && is_int_compare(c->op) && c->op != Op::Eq && c->op != Op::Ne && wide(c->ops[0]->ty) == wide(i->ty)
-            && ((c->ops[0] == x && c->ops[1] == y) || (c->ops[0] == y && c->ops[1] == x))) {
+            && ((c->ops[0] == x && same_value(c->ops[1], y)) || (c->ops[0] == y && same_value(c->ops[1], x)))) {
             bool less = c->op == Op::Slt || c->op == Op::Sle || c->op == Op::Ult || c->op == Op::Ule, least = less == (c->ops[0] == x);
             Alu op = c->op >= Op::Ult ? (least ? Alu::Minu : Alu::Maxu) : least ? Alu::Min : Alu::Max;
             u32 a = R(x, S0);
@@ -1778,6 +1786,12 @@ class FuncGen : public LoopSteps<FuncGen> {
         const Inst *x = i->ops[0], *y = i->ops[1];
         Op op = i->op;
         bool w = !wide(i->ty);
+        if (op == Op::And && skip_[x->id] == Fold::Operand && (x->op == Op::Shr || x->op == Op::Sar)) { // one bit
+            const Inst *v = x->ops[0], *n = x->ops[1];
+            const u32 d = D(i, S0), a = R(v, S0);
+            a_.ins(n->op == Op::Const ? bexti(d, a, u32(n->imm) & (w ? 31 : 63)) : alu(Alu::Bext, false, d, a, R(n, S1)));
+            return done(i, d);
+        }
         if (is_commutative(op) && ((x->op == Op::Const && y->op != Op::Const) || skip_[x->id] == Fold::Operand)) std::swap(x, y);
         u32 d = D(i, S0);
         if (skip_[y->id] == Fold::Operand) {

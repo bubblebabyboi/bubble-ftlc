@@ -10,13 +10,25 @@
 namespace Ftl::Backend {
 using namespace IR;
 
-// c ? x : y is czero.eqz of x, czero.nez of y and an add. This finds forms that need less.
+// c ? x : y is czero.eqz of x, czero.nez of y and an add. This finds forms that need less, and prepares tests of single bits.
 class Choices {
 public:
     explicit Choices(Function& f) : f_(f) {}
 
     bool run() {
         uses_.build(f_);
+        for (Block* b : f_.blocks)
+            for (usize k = 0; k < b->insts.size(); ++k) {
+                Inst* i = b->insts[k];
+                if (i->dead) continue;
+                IRBuilder at = IRBuilder(f_).before(i);
+                const usize before = b->insts.size();
+                if (is_int_compare(i->op)) narrow_compare(i, at);
+                else if (i->op == Op::Select) narrow_choice(i, at);
+                else single_bit(i, at);
+                k += b->insts.size() - before;
+            }
+        if (changed_) uses_.build(f_);
         for (Block* b : f_.blocks)
             for (usize k = 0; k < b->insts.size(); ++k)
                 if (Inst* c = b->insts[k]; is_int_compare(c->op) && !c->dead) compare(c);
@@ -43,6 +55,40 @@ private:
     static bool small(i64 v) { return v >= -2048 && v < 2048; }
     static i64 value(const Inst* c) { return c->ty == Ty::I64 ? c->imm : i64(i32(c->imm)); }
     static Inst* flag(IRBuilder& at, Inst* c, Ty ty) { return ty == Ty::I64 ? at.make(Op::ZExt, ty, {c}) : c; }
+
+    // A 32-bit value is compared without its extension.
+    void narrow_compare(Inst* c, IRBuilder& at) {
+        Inst *x = c->ops[0], *k = c->ops[1];
+        const bool plain = c->op == Op::Eq || c->op == Op::Ne || is_unsigned(c->op);
+        if (!plain || x->op != Op::ZExt || x->ops[0]->ty != Ty::I32 || !k->is_const() || k->imm < 0 || k->imm > INT32_MAX) return;
+        set_operands(c, {x->ops[0], at.constant(Ty::I32, k->imm)}), changed_ = true;
+    }
+    static bool is_unsigned(Op op) { return op == Op::Ult || op == Op::Ule || op == Op::Ugt || op == Op::Uge; }
+    // And so is the choice between that value and a constant.
+    void narrow_choice(Inst* s, IRBuilder& at) {
+        const Inst* c = s->ops[0];
+        for (usize side : {1, 2}) {
+            Inst *x = s->ops[side], *k = s->ops[3 - side];
+            if (s->ty != Ty::I64 || x->op != Op::ZExt || !is_unsigned(c->op) || c->ops[0] != x->ops[0] || c->ops[0]->ty != Ty::I32) continue;
+            if (!k->is_const() || k->imm < 0 || k->imm > INT32_MAX) continue;
+            Inst *w = x->ops[0], *end = at.constant(Ty::I32, k->imm);
+            Inst* v = side == 1 ? at.select(s->ops[0], w, end) : at.select(s->ops[0], end, w);
+            s->set_op(Op::ZExt), set_operands(s, {v}), changed_ = true;
+            return;
+        }
+    }
+    // One bit that is only tested is the lowest one after a shift, which bext does. And a shift reads six bits of its count.
+    void single_bit(Inst* i, IRBuilder& at) {
+        if (i->ty == Ty::I64 && (i->op == Op::Shl || i->op == Op::Shr || i->op == Op::Sar) && i->ops[1]->op == Op::And && i->ops[1]->ops[1]->is_const(63))
+            set_operand(i, 1, i->ops[1]->ops[0]), changed_ = true;
+        if (i->op != Op::And || !i->ops[1]->is_const() || (i->ty != Ty::I32 && i->ty != Ty::I64)) return;
+        const u64 k = i->ty == Ty::I64 ? u64(i->ops[1]->imm) : u32(i->ops[1]->imm);
+        if (k < 2048 || !std::has_single_bit(k) || !known(i)) return;
+        for (const Inst* u : uses_.of(i))
+            if (u->op != Op::CondBr && !((u->op == Op::Eq || u->op == Op::Ne) && u->ops[1]->is_const(0))) return;
+        Inst* bit = at.make(Op::Shr, i->ty, {i->ops[0], at.constant(i->ty, std::countr_zero(k))});
+        set_operands(i, {bit, at.constant(i->ty, 1)}), changed_ = true;
+    }
 
     // A branch compares by itself. What is left asks for `slt`, and so not for the opposite of what that gives.
     void compare(Inst* c) {
