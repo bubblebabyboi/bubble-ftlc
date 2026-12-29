@@ -535,6 +535,10 @@ static void linux_call() {
     };
     // Where Linux would let this thread wait, the others go on, and it asks again every millisecond.
     auto again = [&] { wait_for(2, 1000000), pc -= 4; };
+    auto must_wait = [&](int fd, short what) {
+        pollfd p = {fd, what, 0};
+        return thread_count > 1 && !poll(&p, 1, 0) && !(fcntl(fd, F_GETFL) & O_NONBLOCK);
+    };
     switch (x[17]) {
         case 93:
             if (thread_count == 1) finish(int(x[10] & 255));
@@ -573,7 +577,8 @@ static void linux_call() {
         }
         case 260: {
             int s = 0;
-            const int id = waitpid(int(x[10]), &s, int(x[12]) & 3);
+            const int id = waitpid(int(x[10]), &s, int(x[12]) & 3 | (thread_count > 1 ? WNOHANG : 0));
+            if (!id && !(x[12] & 1)) return again();
             if (id > 0 && !WIFSTOPPED(s)) std::erase(children, id); // the number may soon be another program's
             if (id > 0 && x[11]) put(x[11], u64(s), 4);
             return result(id);
@@ -699,12 +704,13 @@ static void linux_call() {
             return status(s), void(x[10] = 0);
         }
         case 276: return result(renameat(at_folder(x[10]), name(11), at_folder(x[12]), name(13)));
-        case 64: fflush(stdout); return result(write(int(x[10]), ram + x[11], x[12]));
-        case 63: {
-            pollfd p = {int(x[10]), POLLIN, 0};
-            if (thread_count > 1 && !poll(&p, 1, 0) && !(fcntl(p.fd, F_GETFL) & O_NONBLOCK)) return again();
-            return result(read(p.fd, ram + x[11], x[12]));
-        }
+        case 64:
+            fflush(stdout);
+            if (must_wait(int(x[10]), POLLOUT)) return again();
+            return result(write(int(x[10]), ram + x[11], x[12]));
+        case 63:
+            if (must_wait(int(x[10]), POLLIN)) return again();
+            return result(read(int(x[10]), ram + x[11], x[12]));
         case 66: {
             fflush(stdout);
             i64 sum = 0;

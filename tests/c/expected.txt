@@ -641,6 +641,7 @@ to the shell
 0 1 1
 itself again
 1 7
+1 a
 0 2000
 0 1 1 2000
 status 0

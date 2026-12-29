@@ -57,6 +57,9 @@ int main(int argc, char** argv) {
     if (!(id = fork())) execl(argv[0], argv[0], "itself again", (char*)0), _exit(1);
     printf("%d ", waitpid(id, &status, 0) == id), printf("%d\n", WEXITSTATUS(status));
 
+    if (!(id = fork())) _exit(read(to[0], &c, 1) == 1 ? c : 0); // until the thread writes
+    pthread_create(&t, 0, writer, 0), printf("%d ", waitpid(id, &status, 0) == id), printf("%c\n", WEXITSTATUS(status)), pthread_join(t, 0);
+
     snprintf(name, sizeof name, "%s.data", argv[0]), snprintf(link, sizeof link, "%s.link", argv[0]); // next to the program
     struct stat a, b;
     struct timeval times[2] = {{1000, 0}, {2000, 0}};
