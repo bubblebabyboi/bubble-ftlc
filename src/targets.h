@@ -132,6 +132,8 @@ inline constexpr bool target_threads_long_paths = per_arch(false, false, false, 
 inline constexpr bool target_reads_ahead = per_arch(false, false, false, true);
 inline constexpr bool target_walks_indices = per_arch(false, false, false, true); // walk_indices.cpp, before loops are unrolled
 inline constexpr bool target_follows_indexed_globals = per_arch(false, false, false, true); // constants.cpp: a[i] does not take the address of a
+// memory.cpp: a load that spans fresh narrower stores waits for all of them, so small structs live in registers in up to 8 pieces.
+inline constexpr bool target_splits_small_structs = per_arch(false, false, false, true);
 inline constexpr bool target_joins_loads = per_arch(false, false, false, true); // join_loads.cpp
 inline constexpr bool target_has_clmul = per_arch(false, false, false, true); // GOpKind::Clmul and ClmulH
 inline constexpr bool target_has_fma = per_arch(true, true, false, true);

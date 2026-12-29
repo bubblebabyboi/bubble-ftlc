@@ -913,11 +913,12 @@ static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, b
         if (!bad[x.a->id]) acc[x.a->id].push_back(x);
     if (acc.empty()) return false;
     auto int_of = [](i32 size) { return size == 1 ? Ty::I8 : size == 2 ? Ty::I16 : size == 4 ? Ty::I32 : Ty::I64; };
+    constexpr i32 most = target_splits_small_structs ? 8 : 4;
     struct Split {
         Inst* a = nullptr;
         i32 np = 0;
-        i32 bounds[5] = {};
-        u8 sign[4] = {};
+        i32 bounds[most + 1] = {};
+        u8 sign[most] = {};
     };
     UnorderedMap<Inst*, Split> todo;
     Vec<Pair<Inst*, bool>> narrow_stores;
@@ -984,7 +985,7 @@ static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, b
             if (np == 1) continue;
             any_multi = true;
             Inst* i = x.i;
-            ok &= np <= 2 || (np <= 4 && i->op == Op::Store && (i->ops[1]->is_const() || i->ops[1]->op == Op::Or));
+            ok &= np <= 2 || (np <= most && (target_splits_small_structs || (i->op == Op::Store && (i->ops[1]->is_const() || i->ops[1]->op == Op::Or))));
             if (i->op == Op::Load && !wide_load)
                 for (const Access& y : as)
                     wide_load |= y.i->op == Op::Store && y.size < x.size && y.at < x.at + x.size && x.at < y.at + y.size;
