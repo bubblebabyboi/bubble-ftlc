@@ -5,6 +5,8 @@
 #include "arch/rv64/rv64_asm.h"
 #include "arch/rv64/choices.h"
 #include "arch/rv64/needed_bits.h"
+#include "arch/rv64/parts.h"
+#include "arch/rv64/products.h"
 #include "arch/rv64/schedule.h"
 #include "backend/loop_steps.h"
 #include "backend/memo.h"
@@ -593,7 +595,8 @@ class FuncGen : public LoopSteps<FuncGen> {
         if (optimized_) {
             compute_block_freq(f_);
             freq_known_ = true;
-            if (NeededBits(f_, [](const Inst* v) { return maybe_set(v); }).run()) eliminate_dead_code(f_), f_.cross_valid = false;
+            if (Parts(f_, mod_, [](const Inst* v) { return maybe_set(v); }).run()) eliminate_dead_code(f_), f_.cross_valid = false;
+            if (NeededBits(f_).run()) eliminate_dead_code(f_), f_.cross_valid = false;
             if (Choices(f_).run()) eliminate_dead_code(f_), f_.cross_valid = false;
             drop_extensions();
             narrow_loads();
@@ -603,6 +606,7 @@ class FuncGen : public LoopSteps<FuncGen> {
             walk_pointers();
             simplify_steps();
             rebase_steps();
+            if (Products(f_).run()) f_.cross_valid = false;
             sink_frame_addresses();
             place_constants();
         }
@@ -780,7 +784,7 @@ class FuncGen : public LoopSteps<FuncGen> {
             case Op::And: return fits12(v) || std::has_single_bit(~u64(v)) || zero_extends(v) || (low_ones(v) && !u->block->loop_depth);
             case Op::Or:
             case Op::Xor: return fits12(v) || std::has_single_bit(u64(v));
-            case Op::Mul: return second && wide(u->ty) && (v == 3 || v == 5 || v == 9);
+            case Op::Mul: return second && wide(u->ty) && one_shift_add(v);
             case Op::Shl:
             case Op::Shr:
             case Op::Sar:
@@ -1901,7 +1905,7 @@ class FuncGen : public LoopSteps<FuncGen> {
                 a_.ins(w ? addiw(d, R(x, S0), i32(k)) : addi(d, R(x, S0), i32(k)));
                 return true;
             case Op::Mul: {
-                if (w || (k != 3 && k != 5 && k != 9)) return false;
+                if (w || !one_shift_add(k)) return false;
                 u32 a = R(x, S0);
                 a_.ins(alu(k == 3 ? Alu::Sh1add : k == 5 ? Alu::Sh2add : Alu::Sh3add, false, d, a, a));
                 return true;
