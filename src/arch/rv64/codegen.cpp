@@ -5,6 +5,7 @@
 #include "arch/rv64/rv64_asm.h"
 #include "arch/rv64/choices.h"
 #include "arch/rv64/needed_bits.h"
+#include "arch/rv64/end_pointers.h"
 #include "arch/rv64/parts.h"
 #include "arch/rv64/products.h"
 #include "arch/rv64/schedule.h"
@@ -601,6 +602,7 @@ class FuncGen : public LoopSteps<FuncGen> {
             if (walk_indices(f_)) eliminate_dead_code(f_), f_.cross_valid = false;
             sink_to_exits();
             walk_pointers();
+            if (end_pointers(nullptr).run()) eliminate_dead_code(f_), f_.cross_valid = uses_fresh_ = false;
             simplify_steps();
             rebase_steps();
             if (Products(f_).run()) f_.cross_valid = false;
@@ -869,7 +871,15 @@ class FuncGen : public LoopSteps<FuncGen> {
             && u->ops[0] == a;
     }
     // What LoopSteps asks.
-    static constexpr bool index_registers = false;
+    static constexpr bool index_registers = false, steps_to_end = true;
+    static constexpr usize most_latches = 3;
+    // Whether the counter `i` of the loop at `h` is only there for the end of it when `gone` have gone.
+    bool only_ends(Block* h, const Inst* i, const Vec<Inst*>& gone) {
+        return end_pointers(&uses_).only_ends(h, i, [&](const Inst* u) { return contains(gone, u); });
+    }
+    EndPointers end_pointers(const UseLists* uses) {
+        return {f_, [](const Inst* v) { return maybe_set(v); }, [](const Inst* v) { return fits_word(v); }, uses};
+    }
     static constexpr i64 line_reach = 2000;
     static bool reaches(i64 off, u32) { return fits12(off); }
     static bool step_ok(i64 step) { return fits12(step); }

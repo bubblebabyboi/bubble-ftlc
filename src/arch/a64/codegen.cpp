@@ -864,7 +864,9 @@ class FuncGen : public LoopSteps<FuncGen> {
     static bool plain_access(const Inst* u) {
         return (is_asm(u, AsmOp::AtomicLoad) || is_asm(u, AsmOp::AtomicStore)) && (asm_arg(u) & asm_plain_access);
     }
-    static constexpr bool index_registers = true;
+    static constexpr bool index_registers = true, steps_to_end = false;
+    static constexpr usize most_latches = 1;
+    static bool only_ends(const Block*, const Inst*, const Vec<Inst*>&) { return false; }
     static constexpr i64 line_reach = 248;
     static bool reaches(i64 off, u32 log2) { return off >= -256 && off < (i64{4096} << log2); }
     static bool step_ok(i64 step) { return add_imm_ok(step) || add_imm_ok(-step); }
