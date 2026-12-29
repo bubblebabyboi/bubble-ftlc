@@ -1179,7 +1179,7 @@ static int large(const std::string& ftlc) {
         Args options;
         bool object;
     };
-    const std::vector<Job> jobs = {{"-O0", {"-O0"}, false}, {"-O3", {"-O3"}, false}, {"-c -O0", {"-O0", "-c"}, true}, {"-O0 -Wall", {"-O0", "-Wall"}, false}};
+    const std::vector<Job> jobs = {{"-O0", {"-O0"}, false}, {"-O3", {"-O3", "-D_FORTIFY_SOURCE=2"}, false}, {"-c -O0", {"-O0", "-c"}, true}, {"-O0 -Wall", {"-O0", "-Wall"}, false}};
     std::atomic<size_t> next = 0;
     int wrong = 0, total = 0, used = 0, errors = 0;
     std::mutex mu;

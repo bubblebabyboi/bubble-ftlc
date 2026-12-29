@@ -3777,6 +3777,7 @@ int main_on_large_stack(int argc, char** argv) {
         else if (takes_value(a)) ++i;
     }
     WpArgs wp = expand_wp_options(argc, argv);
+    if (std::getenv(KeepHeaders::ordinary_variable)) KeepHeaders::be_quiet();
     Options opt = parse_args(wp.argc, wp.argv);
 #if defined(__ftl_windows__)
     if (opt.output_set && !opt.compile_only && !opt.assembly && !opt.preprocess && !opt.syntax_only
