@@ -382,6 +382,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             simplify_cfg(f);
             eliminate_dead_code(f);
         }
+        for (int r = 0; r < 3 && target_joins_returns && join_returns(f); ++r) if_convert_rounds(1);
         if_convert_rounds(3);
         if (GATED(has_choice_loads(f), load_through_alloca_phis(f))) {
             eliminate_dead_code(f);
