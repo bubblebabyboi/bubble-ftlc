@@ -388,7 +388,7 @@ struct Directives {
     }
 };
 
-// A text without its comments and empty lines.
+// A text without its comments and empty lines. All of it if a comment goes on after its end.
 String without_comments(StringView s) {
     String out;
     for (usize k = 0; k < s.size();) {
@@ -403,7 +403,8 @@ String without_comments(StringView s) {
             continue;
         } else if (const bool comment = s.substr(k).starts_with("/*"); comment || c == ' ' || c == '\t') {
             if (!out.empty() && out.back() != ' ' && out.back() != '\n') out += ' ';
-            k = comment ? min(s.find("*/", k + 2), s.size() - 2) + 2 : e;
+            if (comment && s.find("*/", k + 2) == StringView::npos) return String(s);
+            k = comment ? s.find("*/", k + 2) + 2 : e;
             continue;
         } else if (c == '\n') {
             if (!out.empty() && out.back() == ' ') out.pop_back();
@@ -466,7 +467,8 @@ bool find_edits(Helper& h, StringView now) {
     auto find = [&](usize from, usize to) {
         const StringView after = was.substr(from);
         if (now.size() >= to + after.size() && now.ends_with(after)) return now.size() - after.size();
-        return after.size() < 200 ? StringView::npos : now.find(after.substr(0, 200), to);
+        const usize at = now.find(after.substr(0, 200), to);
+        return at == StringView::npos ? now.find(after.substr(0, 40), to) : at;
     };
     for (;;) {
         const usize same = common(was.substr(a), now.substr(b)), differ = a + same;

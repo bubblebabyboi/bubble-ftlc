@@ -1118,8 +1118,10 @@ static int bodies(const std::string& ftlc) {
         {"a macro only of the function", "", "#ifndef OWN\n#define OWN 5\n#endif\nreturn a + OWN;", "a += 2;\n#ifndef OWN\n#define OWN 5\n#endif\nreturn a + OWN;", "int own(void) { return OWN; }"},
         {"a pasted name defined later", "#define PASTE(a, b) a##b\n", "return a;", "return PASTE(LA, TER);", "#define LATER 5"},
         {"__COUNTER__", "", "return a;", "return __COUNTER__;", "int count(void) { return __COUNTER__; }"},
+        {"a macro of a header with __COUNTER__", "#include \"next.h\"\nint zero(void) { return NEXT; }\n", "return a;", "return NEXT;", "int count(void) { return NEXT; }"},
         {"_Pragma", "", "return a;", "_Pragma(\"pack(1)\") struct { char c; int n; } s; return sizeof s;", "struct Packed { char c; int n; }; int packed(void) { return sizeof(struct Packed); }"},
         {"a pragma", "", "return a;", "\n#pragma pack(1)\nstruct { char c; int n; } s; return sizeof s;", "struct Packed { char c; int n; }; int packed(void) { return sizeof(struct Packed); }"},
+        {"a header that packs all after it", "", "return a;", "struct { char c; int n; } s; return sizeof s;", "#include \"pack.h\"\nstruct Packed { char c; int n; }; int packed(void) { return sizeof(struct Packed); }"},
         {"a function declared later", "", "return a;", "return later(a);", "int later(int a) { return a * 2; }"},
         {"a function with another type later", "int later();\n", "return a;", "return later(3);", "int later(long a) { return (int)a; }"},
         {"a variable declared later", "", "return a;", "return later;", "int later = 4;"},
@@ -1149,6 +1151,15 @@ static int bodies(const std::string& ftlc) {
         {"no static variable", "", "static int n; return ++n;", "return a;", "int other(void) { static int n = 1; return ++n; }"},
         {"static variables that point to others", "", "static int n; return ++n;", "static int n = 3; static int* p = &n; return ++*p;", ""},
         {"a static compound literal", "", "return a;", "static int* p = (int[]){1, 2, 3}; return p[a % 3]++;", ""},
+        {"a static variable that nothing uses now", "static int only;\n", "return only;", "return a;", ""},
+        {"a static function that nothing uses now", "static int only(int a) { return a; }\n", "return only(a);", "return a;", ""},
+        {"a constructor", "__attribute__((constructor)) ", "static int n; return n += a > 3 ? 0 : 1;", "static int n; return n += a > 3 ? 0 : 2;", ""},
+        {"a constructor by the line before", "__attribute__((constructor))\n", "static int n; return n += a > 3 ? 0 : 1;", "static int n; return n += a > 3 ? 0 : 2;", ""},
+        {"attributes by the line before", "__attribute__((noinline, aligned(64)))\n", "return a;", "return ((long)f & 63) == 0;", ""},
+        {"a section for the function", "__attribute__((section(\"__TEXT,__own\")))\n", "return a;", "return a + 1;", ""},
+        {"a line number outside of functions", "", "return a;", "\nreturn a + 1;", "int place = __LINE__; int at(void) { return place; }"},
+        {"a comment that takes a function too", "/* BEFORE */\nint gone(int a) { return a; }\n/* one */\n", "return a;", "return a;", "int gone(int a); __attribute__((constructor)) static void use(void) { if (gone(1) > 5) puts(\"no\"); }"},
+        {"a comment and the function after it", "/* OLD words */\nint near(int a) { return a; }\n", "return a + near(1);", "return a + near(2);", ""},
         {"addresses of labels", "", "static void* t[] = {&&x, &&y}; goto *t[a & 1]; x: return 1; y: return 2;", "static void* t[] = {&&y, &&x}; goto *t[a & 1]; x: return 1; y: return 2;", ""},
         {"extern in the body", "", "extern int later; return later;", "extern int later; return later + 1;", "int later = 4;"},
         {"extern in the new body", "", "return a;", "extern int later; return later + 1;", "int later = 4;"},
@@ -1178,8 +1189,13 @@ static int bodies(const std::string& ftlc) {
             const Args& o = options[k % options.size()];
             const fs::path dir = fs::absolute(work / "bodies" / std::to_string(k));
             fs::remove_all(dir), fs::create_directories(dir);
+            std::ofstream(dir / "pack.h") << "#pragma pack(1)\n";
+            std::ofstream(dir / "next.h") << "#define NEXT __COUNTER__\n";
             for (int n = 0; n <= 2; ++n) {
-                std::ofstream(dir / "one.c") << "#include <stdio.h>\n" + c.before + "int f(int a) {\n    " + (n == 1 ? c.then : c.first) + "\n}\n" + filler + c.after
+                std::string before = c.before;
+                if (size_t at = before.find("BEFORE */"); n == 1 && at != std::string::npos) before.erase(at, 9);
+                if (size_t at = before.find("OLD"); n == 1 && at != std::string::npos) before.replace(at, 3, "NEW and longer");
+                std::ofstream(dir / "one.c") << "#include <stdio.h>\n" + before + "int f(int a) {\n    " + (n == 1 ? c.then : c.first) + "\n}\n" + filler + c.after
                                                     + "\nint main(void) {\n    printf(\"%d %d %d\\n\", f(3), f(2), __LINE__);\n}\n";
                 const Compared r = with_and_without(ftlc, dir, c.name + ", " + o.back() + (n == 2 ? ", and back" : ""), o, {"one.c"}, {}, k % 2);
                 {

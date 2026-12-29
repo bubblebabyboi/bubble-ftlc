@@ -4734,11 +4734,12 @@ struct Preprocessor {
             else if (const Change& c = changes[sym]; c.had || c.first < first || c.last > last) return false;
             else own_macros.push_back(sym);
         }
+        const u32 counter = interner().intern("__COUNTER__");
         while (!work.empty())
             if (const Macro* m = macros.find(take_back(work)))
                 for (const Token& t : m->body) {
                     const u32 sym = name_sym(t);
-                    if (sym != ~0u && changed_after(sym, first)) return false;
+                    if (sym == counter || (sym != ~0u && changed_after(sym, first))) return false;
                     if (sym != ~0u && seen.insert(sym).second) work.push_back(sym);
                 }
         return true;
