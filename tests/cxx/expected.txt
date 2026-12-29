@@ -126,7 +126,6 @@ status 0
 == startup
 +first1 +second2 +hidden3 | 42 42 21 3 750 2 a string that does not fit into the object itself 1234567
 once 6 7 8 +lazy8 8 8 no0 no1 20 20 
-6080019 8099827 6079927 8099827 10119727 12139627 11129535 36
 +last4 -last4 atexit -lazy8 -hidden3 -second2 -first1 status 0
 == text
 SHer and then ... long enough for the heap 42 18 39 r and 
@@ -152,6 +151,9 @@ ff 0xff ....42 -1...
 12 31 350 next x <7,8> rest of the line 2147483647 truetrue
 4.5twoa "b" 19
 ann/com bob/org site, place and no@where truefalse
+status 0
+== thread_local
+6080019 8099827 6079927 8099827 10119727 12139627 11129535 36
 status 0
 == values
 plain: 54 54 54 54 54 54 54 54 1

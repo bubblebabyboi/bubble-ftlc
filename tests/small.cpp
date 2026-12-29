@@ -67,10 +67,9 @@ static bool works(const std::string& name, const Args& program, const fs::path& 
     }
     Args args = program;
     if (name == "lua") args.push_back((programs / "lua/test.lua").string());
-    const bool ok = run(args, "", a).ok();
-    // Without an operating system one more line comes after the program's own.
-    if (name == "files") return ok && contents(a).starts_with(contents(programs / name / "expected.txt"));
-    return ok && contents(a) == contents(programs / name / "expected.txt");
+    if (!run(args, "", a).ok()) return false;
+    const std::string printed = contents(a), want = contents(programs / name / "expected.txt");
+    return printed == want || printed == want + "SLOP TEST PASS\n"; // the last line comes from a program without an operating system
 }
 
 static int same(const std::string& ref, const std::string& now, bool allow_changes) {
@@ -180,7 +179,7 @@ static int code(const std::string& ftlc, const std::string& language) {
     }
     Args files = sources(from);
     if (bare) {
-        static constexpr std::string_view needs[] = {"file.c", "print.c", "threads.c", "atomics.cpp", "startup.cpp"};
+        static constexpr std::string_view needs[] = {"file.c", "print.c", "threads.c", "atomics.cpp", "thread_local.cpp"};
         std::erase_if(files, [](const std::string& f) { return std::ranges::contains(needs, fs::path(f).filename().string()); });
         if (fs::exists(from / "bare")) append(files, sources(from / "bare"));
     }
@@ -200,7 +199,7 @@ static int code(const std::string& ftlc, const std::string& language) {
     auto add_real = [&](const Program& p) { for (const std::string& level : levels) jobs.push_back({p.name, "", "", level, &p}); };
     if (!cxx) add_real(several);
     for (const Program& p : all)
-        if (!bare && cxx != (p.name == "cjson" || p.name == "zlib" || p.name == "lua")) add_real(p);
+        if (p.name == "cjson" || p.name == "zlib" || p.name == "lua" ? !cxx && !bare : cxx) add_real(p);
     // simd needs an x86 processor, cfiles prints its own size, and strings how far apart two letters are, or only that they are.
     if (cxx && !bare && !native.empty())
         for (const std::string& file : sources("src/tools/train"))
