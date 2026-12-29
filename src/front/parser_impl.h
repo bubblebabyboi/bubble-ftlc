@@ -1816,6 +1816,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     String fn_display_name(const Func* f);
     Expr* virtual_call(Func* f, Vec<Expr*>& args, SrcLoc loc);
     Type* aligned_type(Type* base, u32 align);
+    Type* aligned_typedef(Type* ty, u32 align);
     void flex_storage(Var* g, Type* ty, Expr* init);
     static Type* base_named(Type* b, u32 name);
     Expr* conversion_call(Func* f, Expr* obj, SrcLoc loc);
@@ -3443,6 +3444,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         String name;
     };
     Stmt* a64_system_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc);
+    Stmt* rv64_system_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc);
     Stmt* asm_bit_idiom(const String& t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins,
                         const Vec<String>& clobbers, SrcLoc loc);
     struct AsmFile {

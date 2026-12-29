@@ -274,6 +274,17 @@ void __ftl_str_shrink(struct __ftl_string* s) {
   __ftl_ssetlen(s, n);
 }
 const char* __ftl_str_cstr(struct __ftl_string* s) { return __ftl_sdata(s); }
+// Eight bytes from anywhere.
+#if defined(__riscv)
+inline unsigned long __ftl_load8(const void* p) {
+  unsigned long w;
+  memcpy(&w, p, 8);
+  return w;
+}
+#define __FTL_WORD(p) __ftl_load8(p)
+#else
+#define __FTL_WORD(p) (*(const unsigned long*)(p))
+#endif
 long __ftl_mismatch_words(const char* x, const char* y, long n);
 long __ftl_mismatch(const char* x, const char* y, long n) {
   if ((__builtin_ftl_isa() & 256) && n >= 32) return __ftl_mismatch32(x, y, n);
@@ -283,12 +294,12 @@ long __ftl_mismatch_words(const char* x, const char* y, long n) {
   long i = 0;
   unsigned long d;
   for (; i + 8 <= n; i += 8) {
-    d = *(const unsigned long*)(x + i) ^ *(const unsigned long*)(y + i);
+    d = __FTL_WORD(x + i) ^ __FTL_WORD(y + i);
     if (d) return i + (__builtin_ctzll(d) >> 3);
   }
   if (i < n && n >= 8) {
     i = n - 8;
-    d = *(const unsigned long*)(x + i) ^ *(const unsigned long*)(y + i);
+    d = __FTL_WORD(x + i) ^ __FTL_WORD(y + i);
     return d ? i + (__builtin_ctzll(d) >> 3) : n;
   }
   for (; i < n; i++)
@@ -322,7 +333,7 @@ __attribute__((always_inline)) int __ftl_str_cmp_lit(struct __ftl_string* a, con
   const unsigned char* x = (const unsigned char*)__ftl_sdata(a);
   long an = __ftl_slen(a);
   long m = an < n ? an : n;
-  unsigned long w = *(const unsigned long*)x, y = 0;
+  unsigned long w = __FTL_WORD(x), y = 0;
   memcpy(&y, p, (unsigned long)n);
   unsigned long d = w ^ y;
   if (n < 8 || m < 8) d &= (1UL << (m * 8)) - 1;
@@ -337,7 +348,7 @@ int __ftl_str_cmp(struct __ftl_string* a, struct __ftl_string* b) {
   const unsigned char* y = (const unsigned char*)__ftl_sdata(b);
   long an = __ftl_slen(a), bn = __ftl_slen(b);
   long m = an < bn ? an : bn;
-  unsigned long d = *(const unsigned long*)x ^ *(const unsigned long*)y;
+  unsigned long d = __FTL_WORD(x) ^ __FTL_WORD(y);
   long k = 0;
   if (d) {
     k = __builtin_ctzll(d) >> 3;
@@ -347,12 +358,12 @@ int __ftl_str_cmp(struct __ftl_string* a, struct __ftl_string* b) {
   } else if (m > 8) {
     long i = 8;
     for (; i + 8 <= m; i += 8) {
-      d = *(const unsigned long*)(x + i) ^ *(const unsigned long*)(y + i);
+      d = __FTL_WORD(x + i) ^ __FTL_WORD(y + i);
       if (d) break;
     }
     if (!d && i < m) {
       i = m - 8;
-      d = *(const unsigned long*)(x + i) ^ *(const unsigned long*)(y + i);
+      d = __FTL_WORD(x + i) ^ __FTL_WORD(y + i);
     }
     if (d) {
       k = i + (__builtin_ctzll(d) >> 3);
@@ -385,12 +396,14 @@ int __ftl_str_cmp_cstr(struct __ftl_string* a, const char* p) { return __ftl_str
 __attribute__((noinline)) int __ftl_memeq_long(const char* x, const char* y, long n) {
   long i = 0;
   for (; i + 8 <= n; i += 8)
-    if (*(const long*)(x + i) != *(const long*)(y + i)) return 0;
-  return i == n || *(const long*)(x + n - 8) == *(const long*)(y + n - 8);
+    if (__FTL_WORD(x + i) != __FTL_WORD(y + i)) return 0;
+  return i == n || __FTL_WORD(x + n - 8) == __FTL_WORD(y + n - 8);
 }
 int __ftl_memeq(const char* x, const char* y, long n) {
   if (n >= 8) return __ftl_memeq_long(x, y, n);
+#if !defined(__riscv)
   if (n >= 4) return ((*(const unsigned*)x ^ *(const unsigned*)y) | (*(const unsigned*)(x + n - 4) ^ *(const unsigned*)(y + n - 4))) == 0;
+#endif
   for (long i = 0; i < n; i++)
     if (x[i] != y[i]) return 0;
   return 1;
@@ -421,15 +434,15 @@ __attribute__((noinline)) unsigned long __ftl_hash_long(const char* p, long n) {
   unsigned long h = (unsigned long)n * 0x9e3779b97f4a7c15UL;
   long i = 0;
   for (; i + 16 < n; i += 16)
-    h = __ftl_mum(*(const unsigned long*)(p + i) ^ h ^ 0xa0761d6478bd642fUL, *(const unsigned long*)(p + i + 8) ^ 0xe7037ed1a0b428dbUL);
-  return __ftl_mum(*(const unsigned long*)(p + n - 16) ^ h ^ 0x8ebc6af09c88c6e3UL, *(const unsigned long*)(p + n - 8) ^ 0x589965cc75374cc3UL);
+    h = __ftl_mum(__FTL_WORD(p + i) ^ h ^ 0xa0761d6478bd642fUL, __FTL_WORD(p + i + 8) ^ 0xe7037ed1a0b428dbUL);
+  return __ftl_mum(__FTL_WORD(p + n - 16) ^ h ^ 0x8ebc6af09c88c6e3UL, __FTL_WORD(p + n - 8) ^ 0x589965cc75374cc3UL);
 }
 unsigned long __ftl_hash_short(const char* p, long n) {
   unsigned long w0, w1, w2;
   if (n > 0 && ((unsigned long)p & 4095) <= 4096 - 24) {
-    w0 = *(const unsigned long*)p;
-    w1 = *(const unsigned long*)(p + 8);
-    w2 = *(const unsigned long*)(p + 16);
+    w0 = __FTL_WORD(p);
+    w1 = __FTL_WORD(p + 8);
+    w2 = __FTL_WORD(p + 16);
   } else {
     unsigned long b[3] = {0, 0, 0};
     memcpy(b, p, (unsigned long)n);
@@ -489,8 +502,8 @@ void __ftl_str_substr(struct __ftl_string* d, struct __ftl_string* s, long pos, 
     unsigned long q = (unsigned long)p;
     if ((q & 4095) <= 4096 - 24) {
       const unsigned long* m = __FTL_SMASK(n);
-      unsigned long w0 = *(const unsigned long*)p & m[0], w1 = *(const unsigned long*)(p + 8) & m[1];
-      unsigned long w2 = (*(const unsigned long*)(p + 16) & m[2]) | (unsigned long)n << 56;
+      unsigned long w0 = __FTL_WORD(p) & m[0], w1 = __FTL_WORD(p + 8) & m[1];
+      unsigned long w2 = (__FTL_WORD(p + 16) & m[2]) | (unsigned long)n << 56;
 #if __SIZEOF_POINTER__ == 4
       *(unsigned long*)d = w0;
 #else

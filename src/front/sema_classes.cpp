@@ -715,6 +715,14 @@ Type* Parser::aligned_type(Type* base, u32 align) {
     return t;
 }
 
+// The type of a typedef with an alignment of its own, which may also be less than the type's.
+Type* Parser::aligned_typedef(Type* ty, u32 align) {
+    if (!align || align == ty->align || ty->kind == TypeKind::Void || ty->kind == TypeKind::Func) return ty;
+    Type* t = aligned_type(ty, align);
+    typedef_aligned_[t] = ty;
+    return t;
+}
+
 Type* Parser::base_named(Type* b, u32 name) {
     if (!b->is_struct()) return nullptr;
     if (b->sd->name == name || (b->sd->tmpl && b->sd->tmpl->name == name)) return b;
@@ -9032,7 +9040,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
     if (Expr* t = flush_temps(tm)) c = comma(c, t);
     Stmt* s = mk_stmt(StmtKind::If, loc);
     Expr* seen = var_ref(guard, loc);
-    if (arch_info.arch == Arch::A64 && !tls)
+    if ((arch_info.arch == Arch::A64 || target_is_rv64) && !tls)
         seen = asm_expr(AsmOp::AtomicLoad, 8, {int_lit(0, long_type), cast(addr_of(seen), long_type)}, loc);
     s->expr = bin(tls ? ExprKind::Eq : ExprKind::Le, int_type, seen, int_lit(0, long_type));
     if (tls) {

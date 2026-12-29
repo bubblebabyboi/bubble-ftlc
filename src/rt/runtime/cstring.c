@@ -148,6 +148,16 @@ int __ftl_cmp_diff(const unsigned char* x, const unsigned char* y, unsigned long
 __attribute__((pure)) int memcmp(const void* a, const void* b, unsigned long n) {
   const unsigned char* x = (const unsigned char*)a;
   const unsigned char* y = (const unsigned char*)b;
+#if defined(__riscv) // a misaligned load traps
+  if ((((unsigned long)a | (unsigned long)b) & 7) == 0)
+    for (; n >= 8; x += 8, y += 8, n -= 8) {
+      unsigned long d = *(const unsigned long*)x ^ *(const unsigned long*)y;
+      if (d) return __ftl_cmp_diff(x, y, d);
+    }
+  for (; n; x++, y++, n--)
+    if (*x != *y) return (int)*x - (int)*y;
+  return 0;
+#else
   if (n >= 8) {
     unsigned long d = *(const unsigned long*)x ^ *(const unsigned long*)y;
     if (d) return __ftl_cmp_diff(x, y, d);
@@ -173,6 +183,7 @@ __attribute__((pure)) int memcmp(const void* a, const void* b, unsigned long n) 
     return d ? __FTL_CMP_DIFF2(x, y, d, n) : 0;
   }
   return n ? (int)x[0] - (int)y[0] : 0;
+#endif
 }
 void* memmove(void* d, const void* s, unsigned long n) {
   char* a = (char*)d;
@@ -1357,6 +1368,8 @@ void* bsearch(const void* key, const void* base, unsigned long n, unsigned long 
 }
 #if defined(__aarch64__)
 typedef long jmp_buf[24];
+#elif defined(__riscv)
+typedef long jmp_buf[28];
 #else
 typedef long jmp_buf[10];
 #endif

@@ -1,0 +1,620 @@
+== add i8
+two numbers 158969313be78125
+constants 3eca60ec97853c21
+status 0
+== add u8
+two numbers 0c955c2b343edd20
+constants e5eef5409e285d78
+status 0
+== add i16
+two numbers 58cb8ebbb378d8a0
+constants 8c705f746d01b890
+status 0
+== add u16
+two numbers 47aa41fe01e25b02
+constants e7b45a9f5039327a
+status 0
+== add i32
+two numbers 3f3abd364267d992
+constants 9c56aaa5a57b568a
+status 0
+== add u32
+two numbers 9bcbb7868088f04b
+constants befa9b90f19037d4
+status 0
+== add i64
+two numbers 27614d885f581d19
+constants 64d73014504a8ea7
+status 0
+== add u64
+two numbers 4d6af635bf677e82
+constants 21501e67e4eb88c2
+status 0
+== args i8
+arguments 1dc29a1b989f7aad
+status 0
+== args u8
+arguments 7d6776d4885145f3
+status 0
+== args i16
+arguments 35acb957f852f54e
+status 0
+== args u16
+arguments 9b70ce1fd7ceb545
+status 0
+== args i32
+arguments a530bdf5c9ca8564
+status 0
+== args u32
+arguments b477ff625965381a
+status 0
+== args i64
+arguments a530bdf5c9ca8564
+status 0
+== args u64
+arguments a530bdf5c9ca8564
+status 0
+== args float
+arguments 1dc29a1b989f7aad
+status 0
+== args double
+arguments 1dc29a1b989f7aad
+status 0
+== atomic i8
+atomic ea617579303b582b
+status 0
+== atomic u8
+atomic 4bdd404912c72ae0
+status 0
+== atomic i16
+atomic 64f88a6cf788f6d9
+status 0
+== atomic u16
+atomic bdd0cba701b10b22
+status 0
+== atomic i32
+atomic 014f07574cb09f27
+status 0
+== atomic u32
+atomic 5f80c546c7b7c3d4
+status 0
+== atomic i64
+atomic 3e73ff7f03b464b5
+status 0
+== atomic u64
+atomic 94497e1596e9686d
+status 0
+== bits u32
+bits c49675e277a2b3e4
+status 0
+== bits u64
+bits da2d8bb4ebd3f528
+status 0
+== call
+call 33c33df1a634fb44
+status 0
+== compare i8
+two numbers 456689cccfb80058
+constants aea98e5715cefd0c
+status 0
+== compare u8
+two numbers c4f5dfdcdd16069d
+constants 190875389ea3a647
+status 0
+== compare i16
+two numbers e277c9ef3818fa8e
+constants 0248a105d414627e
+status 0
+== compare u16
+two numbers a7a9212dca2f120d
+constants 0153fe0e9abe76d5
+status 0
+== compare i32
+two numbers 829863d9b7c69ada
+constants f278f9dc57d04824
+status 0
+== compare u32
+two numbers 85aa79a96ba1e340
+constants 598e3eca70634f00
+status 0
+== compare i64
+two numbers 1573e4d5a8c6f186
+constants 4e2235ad18664f4b
+status 0
+== compare u64
+two numbers d929e7babec71557
+constants 55951f854b99c846
+status 0
+== constant
+constant cd44ea568b9b54c4
+status 0
+== convert i8
+integers 1dc63d24c880c42a
+floats e1ae868cdafbf13d
+status 0
+== convert u8
+integers 111a4388b650c7e0
+floats 5344f1afbf70644d
+status 0
+== convert i16
+integers e3f9d19913eb0705
+floats 1e0c43c145014d01
+status 0
+== convert u16
+integers bb0cd647658ba5d2
+floats d24eaf7493acc2c8
+status 0
+== convert i32
+integers 3f88f85d565bba1b
+floats 0a19deea1304c8f7
+status 0
+== convert u32
+integers 32c234b20bed2466
+floats 826c4b21332012d9
+status 0
+== convert i64
+integers 38db4c173ccd2a55
+floats 5841e8fefada97fa
+status 0
+== convert u64
+integers 4b055890bc7aba21
+floats f9fbc5c579197cf4
+status 0
+== div i8
+two numbers 30ae3d0536586653
+constants 057972d0b98e595a
+status 0
+== div u8
+two numbers baf651a47056ca5b
+constants bc7c7e3e7b99136e
+status 0
+== div i16
+two numbers 63f05fc11d27068d
+constants 123d33eabe76399f
+status 0
+== div u16
+two numbers 1fadc05f414c1dab
+constants 474f72750ab882e9
+status 0
+== div i32
+two numbers 1a7f434a6493a679
+constants 74b1c0c0e8b4bd32
+status 0
+== div u32
+two numbers 8ed75504f8a33d54
+constants 99a1b36c074d588f
+status 0
+== div i64
+two numbers 122dd8d18e8f1e59
+constants bcee2eb4c99cf35f
+status 0
+== div u64
+two numbers 4eb2bace30b67c2d
+constants 61a6a82a8a5b9e5a
+status 0
+== extend
+extend 162be037396bb2a3
+status 0
+== far
+far 257a071e58806c80
+status 0
+== fields
+fields a445528481a04726
+status 0
+== file
+48890 0
+5000 12497500 1
+51 U
+ 102
+5 4999
+5000 4999
+48894
+LINE 0
+0 1 1
+1 1
+199999
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+status 0
+== first
+status 42
+== float float
+two numbers 10349b95fd09c8c9
+one number 60d812f881319ad1
+status 0
+== float double
+two numbers cf71e76428ecc68b
+one number 03bf5fd22c7a3a9c
+status 0
+== flow
+flow 12cd343c75674450
+status 0
+== frame
+frame 44d9d504255e8676
+status 0
+== global
+global efdcab5f372ce97f
+status 0
+== heap
+heap 0a4672c758ec5f51
+status 0
+== index i8
+index babd92c0f787b0b8
+status 0
+== index i16
+index 9716f93f3e1e9e8a
+status 0
+== index i32
+index 9716f93f3e1e9e8a
+status 0
+== index i64
+index 9716f93f3e1e9e8a
+status 0
+== index double
+index 9716f93f3e1e9e8a
+status 0
+== jump
+jump fce13068076e9532
+left 00000000000000dd
+status 7
+== logic i8
+two numbers 529b2d67707f2f76
+constants 2aadaeb33cf15910
+status 0
+== logic u8
+two numbers 3deabc42b647081b
+constants 420c42f03c599a6b
+status 0
+== logic i16
+two numbers 3df550ce5e47a60a
+constants f9b5576dd61f1b25
+status 0
+== logic u16
+two numbers 85dd4c82e6daa0de
+constants cb8af61beb4868b0
+status 0
+== logic i32
+two numbers 4b359ea040dc3e03
+constants 47a086c1ac924ff8
+status 0
+== logic u32
+two numbers e9884cbd22b2e9ae
+constants d9b53b948b76d3b0
+status 0
+== logic i64
+two numbers 2e1e537203f6dbf2
+constants 0b8878555f7968e7
+status 0
+== logic u64
+two numbers 6c1b089dcd7a7ef9
+constants 0b8878555f7968e7
+status 0
+== long_double
+-1 -3.75 6 56 38 1.5 -2.5 1 0
+1.500000 5 2.500000 -1.5 0
+-6 6.75 -18 11 38 -4.5 -1.5 -4 1
+-4.500000 5 -3.500000 4.5 -1
+2999.5 -1500 12000 56 38 3000 -0.5 3000 2
+3000.000000 5 3001.000000 -3000 -2
+6.5 3 24 56 38 6 0.5 6 3
+6.000000 5 7.000000 -6 -3
+-9.75 -16.875 -45 11 38 -11.25 1.5 -11 4
+-11.250000 5 -10.250000 11.25 -4
+6002.5 15000 24000 56 38 6000 2.5 6000 5
+6000.000000 5 6001.000000 -6000 -5
+78 9223372036854775808.0 1.5 3.5
+-3 inf 8
+status 0
+== loop i8
+loop f22bc28165776134
+status 0
+== loop u8
+loop ff6946772820419d
+status 0
+== loop i16
+loop 12b454e261e996e6
+status 0
+== loop u16
+loop 57c4b3511d6ef410
+status 0
+== loop i32
+loop 29a2b06407483db5
+status 0
+== loop u32
+loop bcb0bba707fc682c
+status 0
+== loop i64
+loop 2e2f96a35d0a3b50
+status 0
+== loop u64
+loop 878d9d6e7fac87b4
+status 0
+== math
+0.1: 0.09983341665 0.099833 0.9950041653 0.995 0.1003346721 0.10033 0.1001674212 0.10017 1.470628906 1.4706 0.09966865249 0.099669 0.10016675 0.10017 1.005004168 1.005 0.09966799462 0.099668 0.0998340789 0.099834 - 0.1003353477 0.10034 1.105170918 1.1052 1.071773463 1.0718 0.1051709181 0.10517 -2.302585093 -2.3026 -3.321928095 -3.3219 -1 -1 0.0953101798 0.09531 0.316227766 0.31623 0.4641588834 0.46416 0.112462916 0.11246 0.887537084 0.88754 9.513507699 9.5135 2.252712652 2.2527 -4 -4
+0.7943282347 0.7853981634 0.1414213562 0.79433 0.316227766 0.1973955598 0.5099019514 0.31623 0.1258925412 0.1106572212 0.9055385138 0.12589 0.1 0.09966865249 1.004987562 0.1 0.05623413252 0.07982998571 1.25399362 0.056234 0.01 0.04995839572 2.002498439 0.01 0.0001995262315 0.02702044919 3.701351105 0.00019953 1e-10 0.009999666687 10.00049999 1e-10 3.16227766e-101 0.0009950245472 100.5000498 0 
+0.5: 0.4794255386 0.47943 0.8775825619 0.87758 0.5463024898 0.5463 0.5235987756 0.5236 1.047197551 1.0472 0.463647609 0.46365 0.5210953055 0.5211 1.127625965 1.1276 0.4621171573 0.46212 0.4812118251 0.48121 - 0.5493061443 0.54931 1.648721271 1.6487 1.414213562 1.4142 0.6487212707 0.64872 -0.6931471806 -0.69315 -1 -1 -0.3010299957 -0.30103 0.4054651081 0.40547 0.7071067812 0.70711 0.793700526 0.7937 0.5204998778 0.5205 0.4795001222 0.4795 1.772453851 1.7725 0.5723649429 0.57236 -1 -1
+0.9330329915 1.373400767 0.5099019514 0.93303 0.7071067812 0.7853981634 0.7071067812 0.70711 0.5358867313 0.5070985044 1.029563014 0.53589 0.5 0.463647609 1.118033989 0.5 0.4204482076 0.3805063771 1.346291202 0.42045 0.25 0.2449786631 2.061552813 0.25 0.07694652583 0.134321442 3.733630941 0.076947 0.0009765625 0.04995839572 10.0124922 0.00097656 5.578088955e-31 0.004975083331 100.5012438 5.5781e-31 
+0.9: 0.7833269096 0.78333 0.6216099683 0.62161 1.260158218 1.2602 1.119769515 1.1198 0.4510268118 0.45103 0.7328151018 0.73282 1.026516726 1.0265 1.433086385 1.4331 0.7162978702 0.7163 0.8088669357 0.80887 - 1.47221949 1.4722 2.459603111 2.4596 1.866065983 1.8661 1.459603111 1.4596 -0.1053605157 -0.10536 -0.1520030934 -0.152 -0.04575749056 -0.045758 0.6418538862 0.64185 0.9486832981 0.94868 0.9654893846 0.96549 0.7969082124 0.79691 0.2030917876 0.20309 1.068628702 1.0686 0.06637623973 0.066376 -1 -1
+0.9895192582 1.460139106 0.9055385138 0.98952 0.9486832981 1.063697822 1.029563014 0.94868 0.9095325761 0.7853981634 1.272792206 0.90953 0.9 0.7328151018 1.345362405 0.9 0.8766033718 0.624023053 1.54029218 0.8766 0.81 0.4228539261 2.19317122 0.81 0.6771693376 0.2386093225 3.807886553 0.67717 0.3486784401 0.08975817419 10.04041832 0.34868 2.51983555e-05 0.008954984501 100.5040298 2.5198e-05 
+1: 0.8414709848 0.84147 0.5403023059 0.5403 1.557407725 1.5574 1.570796327 1.5708 0 0 0.7853981634 0.7854 1.175201194 1.1752 1.543080635 1.5431 0.761594156 0.76159 0.881373587 0.88137 0 0 inf inf 2.718281828 2.7183 2 2 1.718281828 1.7183 0 0 0 0 0 0 0.6931471806 0.69315 1 1 1 1 0.8427007929 0.8427 0.1572992071 0.1573 1 1 0 0 0 0
+1 1.471127674 1.004987562 1 1 1.107148718 1.118033989 1 1 0.837981225 1.345362405 1 1 0.7853981634 1.414213562 1 1 0.6747409422 1.600781059 1 1 0.463647609 2.236067977 1 1 0.2639637236 3.832753579 1 1 0.09966865249 10.04987562 1 1 0.009949920393 100.504975 1 
+1.25: 0.9489846194 0.94898 0.3153223624 0.31532 3.009569674 3.0096 - - 0.8960553846 0.89606 1.60191908 1.6019 1.888423877 1.8884 0.84828364 0.84828 1.047593013 1.0476 0.6931471806 0.69315 - 3.490342957 3.4903 2.37841423 2.3784 2.490342957 2.4903 0.2231435513 0.22314 0.3219280949 0.32193 0.09691001301 0.09691 0.8109302162 0.81093 1.118033989 1.118 1.077217345 1.0772 0.9229001283 0.9229 0.07709987174 0.0771 0.9064024771 0.9064 -0.09827183642 -0.098272 0 0
+1.022565183 1.490966341 1.25399362 1.0226 1.118033989 1.19028995 1.346291202 1.118 1.222415961 0.9467732738 1.54029218 1.2224 1.25 0.8960553846 1.600781059 1.25 1.321714079 0.7853981634 1.767766953 1.3217 1.5625 0.5585993153 2.358495283 1.5625 2.283321406 0.3257991153 3.905444917 2.2833 9.313225746 0.1243549945 10.07782219 9.3132 5488533348 0.01243716963 100.5077733 5.4885e+09 
+2: 0.9092974268 0.9093 -0.4161468365 -0.41615 -2.185039863 -2.185 - - 1.107148718 1.1071 3.626860408 3.6269 3.762195691 3.7622 0.9640275801 0.96403 1.443635475 1.4436 1.316957897 1.317 - 7.389056099 7.3891 4 4 6.389056099 6.3891 0.6931471806 0.69315 1 1 0.3010299957 0.30103 1.098612289 1.0986 1.414213562 1.4142 1.25992105 1.2599 0.995322265 0.99532 0.004677734981 0.0046777 1 1 0 0 1 1
+1.071773463 1.520837931 2.002498439 1.0718 1.414213562 1.325817664 2.061552813 1.4142 1.866065983 1.147942401 2.19317122 1.8661 2 1.107148718 2.236067977 2 2.37841423 1.012197011 2.358495283 2.3784 4 0.7853981634 2.828427125 4 12.99603834 0.4955516735 4.205948169 12.996 1024 0.1973955598 10.19803903 1024 1.792728671e+30 0.01989787107 100.5198985 1.7927e+30 
+3.7: -0.5298361409 -0.52984 -0.8481000317 -0.8481 0.6247330752 0.62473 - - 1.306832603 1.3068 20.21129042 20.211 20.23601394 20.236 0.9987782413 0.99878 2.019260656 2.0193 1.982696945 1.9827 - 40.44730436 40.447 12.99603834 12.996 39.44730436 39.447 1.30833282 1.3083 1.887525271 1.8875 0.5682017241 0.5682 1.547562509 1.5476 1.923538406 1.9235 1.546680374 1.5467 0.9999998328 1 1.671510579e-07 1.6715e-07 4.170651784 4.1707 1.428072327 1.4281 1 1
+1.139777744 1.543775878 3.701351105 1.1398 1.923538406 1.436474885 3.733630941 1.9235 3.246246928 1.332187004 3.807886553 3.2462 3.7 1.306832603 3.832753579 3.7 5.131592422 1.244997212 3.905444917 5.1316 13.69 1.075244653 4.205948169 13.69 126.5745462 0.7853981634 5.232590181 126.57 480858.4372 0.3543799191 10.66255129 4.8086e+05 1.271373833e+57 0.03679930033 100.5680864 inf 
+10: -0.5440211109 -0.54402 -0.8390715291 -0.83907 0.6483608275 0.64836 - - 1.471127674 1.4711 11013.23287 11013 11013.23292 11013 0.9999999959 1 2.99822295 2.9982 2.993222846 2.9932 - 22026.46579 22026 1024 1024 22025.46579 22025 2.302585093 2.3026 3.321928095 3.3219 1 1 2.397895273 2.3979 3.16227766 3.1623 2.15443469 2.1544 1 1 2.088487584e-45 1.4013e-45 362880 3.6288e+05 12.80182748 12.802 3 3
+1.258925412 1.56079666 10.00049999 1.2589 3.16227766 1.520837931 10.0124922 3.1623 7.943282347 1.481038153 10.04041832 7.9433 10 1.471127674 10.04987562 10 17.7827941 1.446441332 10.07782219 17.783 100 1.373400767 10.19803903 100 5011.872336 1.216416408 10.66255129 5011.9 1e+10 0.7853981634 14.14213562 1e+10 3.16227766e+100 0.09917604169 100.9962871 inf 
+100.5: -0.03095996678 -0.03096 0.9995206253 0.99952 -0.03097481533 -0.030975 - - 1.560846406 1.5608 2.215977955e+43 inf 2.215977955e+43 inf 1 1 5.303329659 5.3033 5.303280155 5.3033 - 4.43195591e+43 inf 1.792728671e+30 1.7927e+30 4.43195591e+43 inf 4.610157727 4.6102 6.651051691 6.6511 2.002166062 2.0022 4.620058798 4.6201 10.02496883 10.025 4.649311957 4.6493 1 1 0 0 9.320963104e+156 inf 361.4355405 361.44 6 6
+1.585683862 1.569801302 100.5000498 1.5857 10.02496883 1.565821243 100.5012438 10.025 63.3795944 1.561841342 100.5040298 63.38 100.5 1.560846406 100.504975 100.5 318.2054233 1.558359157 100.5077733 318.21 10100.25 1.550898456 100.5198985 10100 25586708.92 1.533997026 100.5680864 2.5587e+07 1.051140132e+20 1.471620285 100.9962871 1.0511e+20 1.65078003e+201 0.7853981634 142.128463 inf 
+-0.3499935022 -0.5131937378 9.859676544e-305 -744.4400719
+8 1 3.4 -1.2 5 65
+9 1 2.22045e-16 -3 0.75
+4 1.79769e+308 2.22045e-16 1
+status 0
+== memory i8
+memory 8b795dd5d0d49b86
+status 0
+== memory u8
+memory 6228edb413cdabb7
+status 0
+== memory i16
+memory 4596371d2199428e
+status 0
+== memory u16
+memory 2778d66c28520715
+status 0
+== memory i32
+memory c57ee82ec0bb2b27
+status 0
+== memory u32
+memory 564296c84d43bbc5
+status 0
+== memory i64
+memory d1900ba1eeb29714
+status 0
+== memory u64
+memory d1900ba1eeb29714
+status 0
+== memory float
+memory c57ee82ec0bb2b27
+status 0
+== memory double
+memory d1900ba1eeb29714
+status 0
+== mul i8
+two numbers ff483a85be70d8de
+constants 09db5f6db76e92cc
+status 0
+== mul u8
+two numbers 093f11185f474345
+constants 3b7b091a6c53071d
+status 0
+== mul i16
+two numbers f4855f359487085d
+constants 71f1c95d7c97549b
+status 0
+== mul u16
+two numbers 3a7fe49227feb76a
+constants e3a23f13dbdfe4c9
+status 0
+== mul i32
+two numbers 0bb8bb31822e1f35
+constants 18ab3a660367ae6e
+status 0
+== mul u32
+two numbers 1c25590baf485dc2
+constants 22760e79533200e4
+status 0
+== mul i64
+two numbers bf0099f5d022ac61
+constants 83220f6f2678afb3
+status 0
+== mul u64
+two numbers 09717d4d2bc92ce4
+constants 5451ed89c38b86c0
+status 0
+== overflow i8
+overflow a22eeff59543b2a3
+status 0
+== overflow u8
+overflow f912da15a17e7fa0
+status 0
+== overflow i16
+overflow 81b3bcf5a31e0a69
+status 0
+== overflow u16
+overflow 450ece77332e6ccb
+status 0
+== overflow i32
+overflow 106c4b47b204fbe3
+status 0
+== overflow u32
+overflow bd98aa9032430cc1
+status 0
+== overflow i64
+overflow 991d8ac44fb97f6a
+status 0
+== overflow u64
+overflow b771d33429456157
+status 0
+== odd_shapes
+odd_shapes 342ce792bba680c4
+status 0
+== packed u16
+packed 880e40c7672e39be
+status 0
+== packed i16
+packed 880e40c7672e39be
+status 0
+== packed u32
+packed ebc02c82640dfbe5
+status 0
+== packed i32
+packed ebc02c82640dfbe5
+status 0
+== packed u64
+packed 1734693a9544a35e
+status 0
+== packed i64
+packed 1734693a9544a35e
+status 0
+== packed float
+packed a9a29cf46c082242
+status 0
+== packed double
+packed 803366f9e538dcaf
+status 0
+== packed_members
+packed_members d8df5c935a99f7a6
+status 0
+== print
+-5 7 4000000000 beef BEEF 10 x text %
+-9223372036854775808 9223372036854775807 18446744073709551615 123456789abcdef 4 -3 200 -9
+[   42] [42   ] [00042] [+42] [ 42] [007] [     007] [0xff] [010] [     1] [1     ]
+[     right] [left      ] [cu] [ab] [    c]
+3.141593 2 0.1 0.3333333333       2.35|2.35      |+1.0 -00001.500
+1.234568e+04 1.234E-04 0.0001 1e-05 1e+06 1.23457e+08 123456789 1E-10
+0x1p+0 -0x1.999999999999ap-4 0x1.dap+1
+inf -inf inf INF
+0.10000000000000001 9.9999999999999992e+22 4.9406564584124654e-324 1.7976931348623157e+308
+0.10000000000000000555 1000000000000000.250 1e+22 10000000000000000000000.000000
+end 0x1234
+1.5e-20 1.5e-17 1.5e-14 1.5e-11 1.5e-08 1.5e-05 0.015 15 15000 1.5e+07 1.5e+10 1.5e+13 1.5e+16 1.5e+19 1.5e+22 
+15 long text 9
+12 34 3
+7: 12 -7 ff 2.5 1000 word z
+3: 10 20 abc 9
+-123 31 63 4294967295 abc
+9223372036854775807 1
+0.10000000000000001 0.100000001
+10000000000 1e+10
+-0.0025000000000000001 -0.00249999994
+1.2345678901234568e+17 1.23456791e+17
+12 12
+9.9998886718268301e-321 0
+inf inf
+inf inf
+0.5 0.5
+5 5
+8.4099999999999995e+21 8.40999999e+21
+9007199254740992 9.00719925e+15
+2.2250738585072009e-308 0
+3.4028235999999999e+38 inf
+42 -9 1.25 4
+3 -2
+fputs pqrst
+status 0
+== programs
+crc 123456789 00000000cbf43926
+sha256 abc ba7816bf8f01cfea
+programs 3fa7ebefbcad5a67
+status 0
+== round
+round d13065b5071fbccc
+status 0
+== select i32
+select 60a3e3f1a226692f
+status 0
+== select u32
+select c0419b053182c6cd
+status 0
+== select i64
+select 60a3e3f1a226692f
+status 0
+== select u64
+select 60a3e3f1a226692f
+status 0
+== select double
+select 60a3e3f1a226692f
+status 0
+== shift i8
+by a number b4469d51549102c9
+by a constant 2e3804d0b7b0bae3
+status 0
+== shift u8
+by a number 238803621f765997
+by a constant c80fb3ffa0df52b6
+status 0
+== shift i16
+by a number f709cc1af62915bf
+by a constant ce8ba25c760b8517
+status 0
+== shift u16
+by a number fcf3ea720e975552
+by a constant 496b95324bc3a211
+status 0
+== shift i32
+by a number aa4c2dda359e1847
+by a constant 99ad694ecd216cea
+status 0
+== shift u32
+by a number e79c843fcd4c9506
+by a constant 00e39ccaf119e284
+status 0
+== shift i64
+by a number 3ea4f8b6d5c7f66d
+by a constant 1058f9d6c94f684f
+status 0
+== shift u64
+by a number dc9030f506b0f5fb
+by a constant 4dc7d61653517046
+status 0
+== signals
+abort 4f396b0cdae9b291
+status 9
+== string
+two places 0e4affcdde67c67e
+one place 702ce30dcf97fc7b
+known sizes 07f857ed7b28f810
+status 0
+== struct
+integers 94ddc765cb0afb04
+floats 0a753984ad1818d9
+mixed 225f05f785bf85de
+status 0
+== switch
+switch 65d9296cdd574d52
+status 0
+== threads
+threads a50d3d8577460bbc
+status 0
+== varargs
+varargs 7fa135b8afe2ed39
+status 0
+== volatile i8
+volatile 5412a9c8a4a01934
+status 0
+== volatile u8
+volatile 5412a9c8a4a01934
+status 0
+== volatile i16
+volatile 5412a9c8a4a01934
+status 0
+== volatile u16
+volatile 5412a9c8a4a01934
+status 0
+== volatile i32
+volatile 5412a9c8a4a01934
+status 0
+== volatile u32
+volatile 5412a9c8a4a01934
+status 0
+== volatile i64
+volatile 5412a9c8a4a01934
+status 0
+== volatile u64
+volatile 5412a9c8a4a01934
+status 0
+== volatile float
+volatile 5412a9c8a4a01934
+status 0
+== volatile double
+volatile 5412a9c8a4a01934
+status 0
+== wide __int128
+128 bits f0d87b23663bc129
+status 0
+== wide unsigned__int128
+128 bits 678a7838e30ed491
+status 0

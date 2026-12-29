@@ -164,22 +164,35 @@ static bool lower_small_memcmp(const Module& m, Function& f, Vec<Inst*>& cand) {
         Block* b = c->block;
         usize at = b->index_of(c);
         i64 len = known_length(c), w = word_width(len);
-        Ty ty = w == 8 ? Ty::I64 : Ty::I32;
+        struct Part {
+            i64 off, w;
+        };
+        SmallVec<Part, 4> parts{{0, w}};
+        if (len > w) parts.push_back({len - w, w});
+        if constexpr (target_strict_align) {
+            u32 a = 16;
+            for (int k = 0; k < 2; ++k)
+                if (u64 lit; !literal_word(m, c->ops[k], 0, 1, lit)) a = min(a, known_align(c->ops[k], &m));
+            parts.clear();
+            for (i64 off = 0; off < len; off += parts.back().w)
+                parts.push_back({off, min<i64>(word_width(len - off), align_at(a, off))});
+            if (parts.size() > 4) continue;
+        }
+        Ty ty = parts[0].w == 8 ? Ty::I64 : Ty::I32;
         Vec<Inst*> seq;
         auto sb = IRBuilder(f).collect(b, seq);
-        auto word = [&](Inst* base, i64 off) {
+        auto word = [&](Inst* base, i64 off, i64 w) {
             u64 lit;
             if (literal_word(m, base, off, w, lit))
                 return sb.constant(ty, i64(lit));
             return sb.load(ty, int_ty_of_width(w), sb.offset(base, off));
         };
         Inst* acc = nullptr;
-        for (i64 off : {i64{0}, len - w}) {
-            if (off == 0 && acc) break;
-            Inst* x = sb.make(Op::Xor, ty, {word(c->ops[0], off), word(c->ops[1], off)});
+        for (auto [off, w] : parts) {
+            Inst* x = sb.make(Op::Xor, ty, {word(c->ops[0], off, w), word(c->ops[1], off, w)});
             acc = acc ? sb.make(Op::Or, ty, {acc, x}) : x;
         }
-        if (w == 1) acc = sb.make(Op::And, ty, {acc, sb.constant(ty, 0xff)});
+        if (parts[0].w == 1) acc = sb.make(Op::And, ty, {acc, sb.constant(ty, 0xff)});
         Inst* zero = sb.constant(ty, 0);
         b->insert_range(at, seq.begin(), seq.end());
         call_becomes(c, Op::Ne, {acc, zero});
@@ -479,6 +492,11 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
     if (i->ops.size() != 3 || i->callee->params.size() != 3 || !i->ops[2]->is_const() || i->callee->user_body)
         return false;
     i64 len = i->ops[2]->imm;
+    // What is not known to be aligned is left to the function, unless it is short.
+    const u32 to = target_strict_align ? known_align(i->ops[0]) : 16;
+    const u32 from = target_strict_align && n != "memset" ? known_align(i->ops[1]) : 16;
+    auto width = [&](i64 off) { return min<i64>(word_width(len - off), min(align_at(to, off), align_at(from, off))); };
+    if (target_strict_align && len > 16 * min(to, from)) return false;
     if (n == "memcpy" && len >= 0 && len <= mem_copy_inline_max) {
         Inst* d = i->ops[0];
         if (i->ty != Ty::None) rep.set(i, d);
@@ -488,6 +506,7 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
         } else {
             call_becomes(i, Op::MemCopy, {d, i->ops[1]});
             set_ty(i, Ty::None), set_imm(i, len);
+            if constexpr (target_strict_align) i->set_align(min(min(to, from), 8u));
         }
         return true;
     }
@@ -499,7 +518,7 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
         Vec<Pair<i64, Inst*>> loads;
         auto sb = IRBuilder(f).collect(b, seq);
         for (i64 off = 0; off < len;) {
-            i64 w = word_width(len - off);
+            i64 w = width(off);
             loads.push_back({off, sb.load(w == 8 ? Ty::I64 : Ty::I32, int_ty_of_width(w), sb.offset(s, off))});
             off += w;
         }
@@ -533,7 +552,7 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
             }
         }
         for (i64 off = 0; off < len;) {
-            i64 w = word_width(len - off);
+            i64 w = width(off);
             Inst* a = sb.offset(d, off);
             Inst* v = w >= 4 ? word : byte;
             if (w == 2) v = sb.make(Op::Mul, Ty::I32, {byte, sb.constant(Ty::I32, 0x0101)});

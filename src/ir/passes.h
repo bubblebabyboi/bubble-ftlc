@@ -61,6 +61,10 @@ bool peel_hot_cases(Function& f);
 bool tighten_switches(const Module& m, Function& f);
 void lower_switches(Function& f, bool keep_dense = false);
 void realign_locals(Function& f);
+// The alignment that an address has for sure, up to 16. Without the module less is known of globals.
+[[nodiscard]] u32 known_align(const Inst* p, const Module* m = nullptr);
+[[nodiscard]] inline u32 align_at(u32 align, i64 off) { return off ? u32(min<u64>(align, u64(off) & -u64(off))) : align; }
+bool split_misaligned(Function& f, const Module& m);
 [[nodiscard]] bool dense_switch(
     const Function& f, const Inst* t
 );
@@ -82,6 +86,7 @@ bool blend_condition(const Inst* c, Ty ty);
 bool extreme_update(const Block* s);
 bool fold_branch_selects(Function& f);
 bool recognize_bit_loops(Function& f, bool popcnt);
+bool recognize_crc_loops(Function& f);
 bool unroll_and_jam(const Module& m, Function& f);
 bool fold_branch_conditions(Function& f, bool one_bit_ranges_only = false);
 bool merge_narrow_stores(Function& f);

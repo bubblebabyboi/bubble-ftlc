@@ -167,3 +167,15 @@ every core busy. Everything takes longer and the numbers are noisy, but the pict
 
 Without `only=` it does all nine. Close other programs first: on a busy machine the difference between FTLC and
 bubble-ftlc is hard to see. For quick checks while you change the compiler, see [Testing a change](testing.md).
+
+## RISC-V code
+
+[`benchmarks/rv64.cpp`](../benchmarks/rv64.cpp) counts the instructions that CoreMark, Dhrystone and five small programs of
+[Slopcore](https://github.com/bubblebabyboi/slopcore) take, built by GCC and by an ftlc that makes RISC-V programs. They
+run in our simulator, which counts instructions, not cycles. Fetch CoreMark first, with
+`sw/bench/coremark/fetch_coremark.sh` in Slopcore.
+
+```sh
+src/tools/rv64_cross.sh build/rv64
+ftlc run -O2 benchmarks/rv64.cpp /path/to/slopcore build/rv64/rv64_run /path/to/riscv64-elf-gcc build/rv64/ftlc
+```

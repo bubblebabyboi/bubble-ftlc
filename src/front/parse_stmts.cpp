@@ -233,6 +233,8 @@ Stmt* Parser::not_constant(Stmt* s, SrcLoc loc) {
 
 #if defined(FTL_ARCH_A64)
 #include "arch/a64/parse_system.h"
+#elif defined(FTL_ARCH_RV64)
+#include "arch/rv64/parse_system.h"
 #endif
 
 Stmt* Parser::asm_impossible_stmt(SrcLoc loc) {
@@ -326,6 +328,16 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
     bool known = target_is_x64 || t.empty();
     if constexpr (arch_info.arch == Arch::A64)
         if (Stmt* s = a64_system_asm(t, outs, ins, loc)) return s;
+    if constexpr (target_is_rv64)
+        if (Stmt* s = rv64_system_asm(t, outs, ins, loc)) return s;
+    if constexpr (target_is_rv64)
+        for (auto [rv64, x64] : {Pair<StringView, StringView>{"ebreak", "ud2"}, {"unimp", "ud2"}, {"nop", "nop"}, {"pause", "pause"},
+                                 {"fence", "mfence"}, {"fence rw,rw", "mfence"}, {"fence iorw,iorw", "mfence"},
+                                 {"fence r,rw", "mfence"}, {"fence rw,w", "mfence"}, {"fence.i", "isb"}})
+            if (t == rv64) {
+                t = x64, known = true;
+                break;
+            }
     if constexpr (arch_info.arch == Arch::A64)
         for (auto [a64, x64] : {Pair<StringView, StringView>{"brk", "ud2"}, {".inst 0xd4200000", "ud2"}, {"nop", "nop"},
                                 {"yield", "pause"}, {"isb", "isb"}, {"isb sy", "isb"}, {"dmb ish", "mfence"},
@@ -450,7 +462,7 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
     AsmOp simple = AsmOp::Barrier;
     if (!target_is_x64 && t == "ud2")
         simple = AsmOp::Trap;
-    else if (arch_info.arch == Arch::A64 && (t == "isb" || t == "nop"))
+    else if (!target_is_x64 && (t == "isb" || t == "nop"))
         simple = t == "isb" ? AsmOp::Isb : AsmOp::Nop;
     else if (t == "pause" || t == "rep nop")
         simple = AsmOp::Pause;
@@ -1872,8 +1884,7 @@ Stmt* Parser::local_decl() {
         if (ds.is_typedef) {
             if (Expr* pre = freeze_vla_bounds(ty, dloc))
                 group->list().push_back(expr_stmt(pre, dloc));
-            if (cxx() && ds.align > ty->align && ty->kind != TypeKind::Void && ty->kind != TypeKind::Func)
-                ty = aligned_type(ty, ds.align);
+            ty = aligned_typedef(ty, ds.align);
             declare(name, EntryKind::Type, typedef_type(ty), c_const ? Entry::c_const_typedef : 0, dloc);
         } else if (ty->kind == TypeKind::Func) {
             if (!cxx() && is(Tok::LBrace)) fatal_unsupported(dloc, Unsupported::nested_functions);

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 //@section memory
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
 #define __FTL_ORDER(...) , __VA_ARGS__
 #else
 #define __FTL_ORDER(...)

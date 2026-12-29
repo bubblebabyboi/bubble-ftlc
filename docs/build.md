@@ -64,11 +64,15 @@ Each target is a compiler of its own, chosen by two defines and a name:
 | x86-64 Linux | `x64-linux` | none |
 | arm64 Linux | `a64-linux` | `-DFTL_ARCH_A64 -DFTL_OS_LINUX` |
 | arm64 macOS | `a64-macos` | `-DFTL_ARCH_A64 -DFTL_OS_MACOS` |
+| RISC-V Linux | `rv64-linux` | `-DFTL_ARCH_RV64 -DFTL_OS_LINUX` |
 | x86-64 Windows | `x64-windows` | `-DFTL_ARCH_X64 -DFTL_OS_WINDOWS` |
 | WebAssembly | `wasm64-wasi`, `wasm32-wasi` | `-DFTL_ARCH_WASM64` or `-DFTL_ARCH_WASM32`, with `-DFTL_OS_WASI` |
 
 Put the name after `build/mkembed src build/gen` and the defines in `flags`, and the steps above give a compiler that
 runs on your machine and writes programs for that target.
+
+`src/tools/rv64_cross.sh build/rv64` does that for RISC-V and also builds `rv64_run`, a small simulator to run the programs with.
+The code is for cores with the B and Zicond extensions, such as Slopcore, and never makes a misaligned access.
 
 bubble-ftlc's work is on `a64-macos`, and that is the only target it is tested on. For the others, use
 [upstream](https://github.com/rysana-os/ftlc).

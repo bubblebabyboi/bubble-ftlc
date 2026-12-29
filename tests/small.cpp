@@ -7,6 +7,8 @@
 //   ftlc run -O2 tests/small.cpp sources NEW               the same for several source files in one command
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
 //   ftlc run -O2 tests/small.cpp reuse NEW                 with --cache, a changed program gets the same bytes as without it
+//   ftlc run -O2 tests/small.cpp c NEW [NATIVE]            the C programs of tests/c, and the real ones, print what they should.
+//                                                          NEW may make RV64 programs; NATIVE then builds the simulator for them
 //   ftlc run -O2 tests/small.cpp awake NEW                 a helper that keeps the Mac awake stops when it should
 //   ftlc run -O2 tests/small.cpp ahead NEW                 a program that macOS examines ahead of time is moved, and never runs before
 #include "tools.h"
@@ -51,15 +53,17 @@ static Args command(const std::string& ftlc, const Program& p, const Args& optio
     return a;
 }
 
-// Whether a program does its job. What it should print is in expected.txt, which does not come from ftlc.
-static bool works(const std::string& name, const std::string& program, const fs::path& dir) {
+// Whether a program does its job. What it should print is in expected.txt, which does not come from ftlc. The program can
+// need another one to run it.
+static bool works(const std::string& name, const Args& program, const fs::path& dir) {
     std::string a = (dir / "a").string(), b = (dir / "b").string();
     if (name == "zlib") {
         std::string text = (programs / "zlib/deflate.c").string();
-        return run({program}, text, a).ok() && fs::file_size(a) < fs::file_size(text) / 2 && run({program, "-d"}, a, b).ok()
-            && contents(b) == contents(text);
+        Args back = program;
+        back.push_back("-d");
+        return run(program, text, a).ok() && fs::file_size(a) < fs::file_size(text) / 2 && run(back, a, b).ok() && contents(b) == contents(text);
     }
-    Args args{program};
+    Args args = program;
     if (name == "lua") args.push_back((programs / "lua/test.lua").string());
     return run(args, "", a).ok() && contents(a) == contents(programs / name / "expected.txt");
 }
@@ -105,7 +109,7 @@ static int same(const std::string& ref, const std::string& now, bool allow_chang
             }
             bool changed = false;
             if (!built[1]) wrong = "does not compile\n" + contents(errors).substr(0, 600);
-            else if (j.program && !works(j.what, out[1], dir)) wrong = "the program does not work";
+            else if (j.program && !works(j.what, {out[1]}, dir)) wrong = "the program does not work";
             else changed = !built[0] || contents(out[0]) != contents(out[1]);
             std::lock_guard lock(mu);
             broken += !wrong.empty(), differ += changed;
@@ -119,6 +123,117 @@ static int same(const std::string& ref, const std::string& now, bool allow_chang
     }
     std::println("{} builds: {} broken, {} with other output than the reference", jobs.size(), broken, differ);
     return broken || (differ && !allow_changes);
+}
+
+// Does the jobs from 0 to n on several threads.
+template <class F>
+static void parallel(size_t n, F job) {
+    std::atomic<size_t> next = 0;
+    std::vector<std::jthread> pool;
+    for (unsigned t = std::max(2u, std::thread::hardware_concurrency() / 2); t--;)
+        pool.emplace_back([&] {
+            for (size_t k; (k = next++) < n;) job(k);
+        });
+}
+
+// The first line that is not the same in two texts, from each.
+static std::pair<std::string, std::string> first_difference(const std::string& a, const std::string& b) {
+    std::istringstream in_a(a), in_b(b);
+    for (std::string x, y;;) {
+        const bool more_a = bool(std::getline(in_a, x)), more_b = bool(std::getline(in_b, y));
+        if (!more_a) x = "nothing";
+        if (!more_b) y = "nothing";
+        if (x != y || (!more_a && !more_b)) return {x, y};
+    }
+}
+
+// The programs in tests/c, each at four levels, and those of the real programs that are C. A program with a line of types
+// is built once for each. What they should print is in expected.txt; WRITE=1 writes it, which takes a compiler that is right.
+static int c_programs(const std::string& ftlc, const std::string& native) {
+    const fs::path from = "tests/c", dir = work / "c";
+    struct Job {
+        std::string name, file, type, level;
+        const Program* real = nullptr;
+        std::string printed;
+    };
+    std::vector<Job> jobs;
+    for (const std::string& file : sources(from)) {
+        std::string line, name = fs::path(file).stem().string(), type;
+        std::ifstream(file) >> line >> type;
+        std::vector<std::string> types{""};
+        if (line == "//" && type == "types:") {
+            std::getline(std::ifstream(file), line);
+            std::istringstream words(line.substr(line.find(':') + 1));
+            types = {std::istream_iterator<std::string>(words), {}};
+        }
+        for (const std::string& t : types)
+            for (const char* level : {"-O0", "-O1", "-O2", "-O3"}) jobs.push_back({name + (t.empty() ? "" : " " + t), file, t, level});
+    }
+    for (const Program& p : all)
+        if (p.name == "cjson" || p.name == "zlib" || p.name == "lua")
+            for (const char* level : {"-O0", "-O1", "-O2", "-O3"}) jobs.push_back({p.name, "", "", level, &p});
+
+    std::map<std::string, std::string> expected;
+    std::ifstream list(from / "expected.txt");
+    std::string* to = nullptr;
+    for (std::string line; std::getline(list, line);)
+        if (line.starts_with("== ")) to = &expected[line.substr(3)];
+        else if (to) *to += line + "\n";
+
+    fs::create_directories(dir);
+    Args runner;
+    auto command = [&](const std::string& compiler, const Job& j, const std::string& out, bool show) {
+        Args a{compiler, "-w", "-std=c23", j.level};
+        if (!j.type.empty()) a.push_back("-DT=" + j.type);
+        if (show) a.push_back("-DSHOW");
+        append(a, {j.file, "-o", out});
+        return a;
+    };
+    auto print = [&](const Args& before, const std::string& program) {
+        Args a = before;
+        a.push_back(program);
+        const int status = run(a, "", program + ".out", program + ".err").status;
+        return contents(program + ".out") + "status " + std::to_string(status) + "\n";
+    };
+    const std::string first = (dir / "first").string();
+    if (!run({ftlc, "tests/c/first.c", "-o", first}, "", "", first + ".err").ok()) return std::println("FAIL first: {}", contents(first + ".err")), 1;
+    if (contents(first).starts_with("\177ELF")) {
+        runner = {(dir / "rv64_run").string()};
+        if (native.empty() || !run({native, "-O2", "src/tools/rv64_run.cpp", "-o", runner[0]}).ok()) return std::println("a native ftlc is needed for the simulator"), 2;
+    }
+    std::mutex mu;
+    int bad = 0;
+    parallel(jobs.size(), [&](size_t k) {
+        Job& j = jobs[k];
+        const fs::path place = dir / std::to_string(k);
+        fs::create_directories(place);
+        const std::string out = (place / "program").string();
+        std::string wrong;
+        if (!run(j.real ? ::command(ftlc, *j.real, {j.level}, out) : command(ftlc, j, out, false), "", "", out + ".err").ok()) wrong = "does not compile\n" + contents(out + ".err").substr(0, 600);
+        else if (j.real) {
+            Args program = runner;
+            program.push_back(out);
+            if (!works(j.name, program, place)) wrong = "the program does not work";
+        } else if (j.printed = print(runner, out); j.printed != expected[j.name]) {
+            auto [got, want] = first_difference(j.printed, expected[j.name]);
+            wrong = "prints '" + got + "', should be '" + want + "'  " + contents(out + ".err").substr(0, 300);
+            // Built again so that it prints each result, next to one from the other compiler: which is the first wrong one?
+            const std::string shown = out + ".show", other = out + ".native";
+            if (!native.empty() && run(command(ftlc, j, shown, true)).ok() && run(command(native, j, other, true)).ok()) {
+                auto [bad_one, good_one] = first_difference(print(runner, shown), print({}, other));
+                wrong += "\n    the first wrong result is '" + bad_one + "', should be '" + good_one + "'";
+            }
+        }
+        std::lock_guard lock(mu);
+        if (!wrong.empty() && !std::getenv("WRITE")) ++bad, std::println("FAIL {} {}: {}", j.name, j.level, wrong);
+    });
+    if (std::getenv("WRITE")) {
+        std::ofstream file(from / "expected.txt");
+        for (const Job& j : jobs)
+            if (!j.real && j.level == "-O0") file << "== " << j.name << "\n" << j.printed;
+    }
+    std::println("c: {} builds, {} wrong", jobs.size(), bad);
+    return bad != 0;
 }
 
 // What an object file of ftlc says. It lists the names that the file defines and needs in the order in which the compiler
@@ -921,7 +1036,7 @@ static int links(const std::string& ftlc, bool sources_only) {
                     r[with] = run(a, "", "", errors);
                     said[with] = contents(errors);
                     if (!r[with].ok() || (j.real && in_row != 2)) continue;
-                    if (j.real) printed[with] = works(j.name, out, dir) ? "works" : "does not work";
+                    if (j.real) printed[with] = works(j.name, {out}, dir) ? "works" : "does not work";
                     else printed[with] = std::to_string(run({out}, "", (dir / "printed").string()).status) + contents(dir / "printed");
                 }
                 bool by_helper = false;
@@ -1321,10 +1436,10 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
-    const bool alone = what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs"
+    const bool alone = what == "c" || what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs"
         || what == "awake" || what == "ahead" || what == "reuse";
     if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW | small awake NEW | small ahead NEW | small reuse NEW");
+        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW | small awake NEW | small ahead NEW | small reuse NEW | small c NEW [NATIVE]");
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
@@ -1332,6 +1447,7 @@ int main(int argc, char** argv) {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
+        if (what == "c") return c_programs(ftlc, argc > 3 ? fs::absolute(argv[3]).string() : "");
         return what == "reuse" ? reuse(ftlc) : what == "awake" ? awake(ftlc) : what == "ahead" ? ahead(ftlc) : what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";

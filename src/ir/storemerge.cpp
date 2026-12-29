@@ -59,6 +59,13 @@ bool merge_constant_stores(Function& f, bool* fresh_loads) {
     Vec<Ins> ins;
     u8 val[span_max];
     bool known[span_max];
+    // The widest store that may be made at an offset from gbase.
+    auto widest = [&](i64 off) {
+        if constexpr (!target_strict_align) return i64{8};
+        u32 a = align_at(known_align(gbase), off);
+        for (const Piece& p : group) a = max(a, align_at(max<u32>(p.st->align(), 1), off - p.off));
+        return i64(a);
+    };
     auto flush = [&](Block* b) {
         if (group.size() >= 2) {
             std::fill(known, known + (hi - lo), false);
@@ -82,7 +89,7 @@ bool merge_constant_stores(Function& f, bool* fresh_loads) {
                 i64 end = p;
                 while (end < hi - lo && known[end]) ++end;
                 while (p < end) {
-                    i64 w = word_width(end - p);
+                    i64 w = min(word_width(end - p), widest(lo + p));
                     u64 bits = 0;
                     for (i64 k = w; k-- > 0;) bits = bits << 8 | val[p + k];
                     cost += w == 8 && i64(bits) != i32(bits) ? 2 : 1;
@@ -100,7 +107,9 @@ bool merge_constant_stores(Function& f, bool* fresh_loads) {
                         if (!addr && p.off == ch.off) addr = p.st->ops[0];
                     if (!addr) addr = ib.offset(gbase, ch.off);
                     Inst* v = ib.constant(ch.w == 8 ? Ty::I64 : Ty::I32, i64(ch.bits));
-                    ib.store(int_ty_of_width(ch.w), addr, v)->tbaa = TbaaAny;
+                    Inst* st = ib.store(int_ty_of_width(ch.w), addr, v);
+                    st->tbaa = TbaaAny;
+                    if constexpr (target_strict_align) st->set_align(ch.w);
                 }
                 for (const Piece& p : group) kill(p.st);
                 ins.push_back(std::move(in));
@@ -372,6 +381,7 @@ bool merge_narrow_stores(Function& f) {
                 i->mem = Ty::I64;
                 i->tbaa = TbaaAny;
                 set_operands(i, {hit->store->ops[0], v});
+                i->align_log = hit->store->align_log;
                 kill(hit->store);
                 changed = true;
                 hit->store = i;
@@ -596,9 +606,11 @@ bool combine_byte_loads(Function& f) {
             if (!clean) continue;
             Inst* at = b->insts[last];
             Inst* lowest = lv.load[dir > 0 ? 0 : lv.n - 1]->ops[0];
+            if (target_strict_align && max(known_align(lowest), lv.load[dir > 0 ? 0 : lv.n - 1]->align()) < u32(lv.n)) continue;
             Ty mem = lv.n == 2 ? Ty::I16 : lv.n == 4 ? Ty::I32 : Ty::I64;
             Inst* w = IRBuilder(f).at_index(b, last).load(i->ty, mem, lowest);
             w->tbaa = at->tbaa;
+            if constexpr (target_strict_align) w->set_align(u32(lv.n));
             ++k;
             i64 width = i->ty == Ty::I64 ? 64 : 32;
             if (dir > 0) {
@@ -679,7 +691,8 @@ bool combine_byte_stores(Function& f) {
         }
         Inst* root = lo.root;
         i64 sh = le ? lo.sh : hi.sh, width = root->ty == Ty::I64 ? 64 : 32;
-        if ((le || be) && (total == 2 || total == 4 || total == 8) && sh + 8 * total <= width) {
+        const bool aligned = !target_strict_align || max(known_align(lo.store->ops[0]), lo.store->align()) >= total;
+        if ((le || be) && (total == 2 || total == 4 || total == 8) && sh + 8 * total <= width && aligned) {
             Inst* last = run[n - 1].store;
             usize at = b->index_of(last);
             auto ib = IRBuilder(f).at_index(b, at);
@@ -694,6 +707,7 @@ bool combine_byte_stores(Function& f) {
             Ty mem = total == 2 ? Ty::I16 : total == 4 ? Ty::I32 : Ty::I64;
             Inst* st = IRBuilder(f).before(last).store(mem, lo.store->ops[0], v);
             st->tbaa = run[0].store->tbaa;
+            if constexpr (target_strict_align) st->set_align(u32(total));
             for (const StorePiece& p : run) {
                 if (p.store->tbaa != st->tbaa) st->tbaa = TbaaAny;
                 kill(p.store);

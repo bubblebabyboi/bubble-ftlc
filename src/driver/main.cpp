@@ -350,7 +350,7 @@ static u64 target_attr_isa_x64(StringView spec) {
 
 String target_triple() {
     const char* wasm = Ftl::target_ptr_size == 8 ? "wasm64" : "wasm32";
-    String arch = Ftl::per_arch<const char*>("x86_64", Ftl::target_os_macos ? "arm64" : "aarch64", wasm);
+    String arch = Ftl::per_arch<const char*>("x86_64", Ftl::target_os_macos ? "arm64" : "aarch64", wasm, "riscv64");
     const char* os = Ftl::target_os_linux ? "-linux-gnu" : Ftl::target_os_macos ? "-apple-darwin" : "-wasi";
     return arch + (Ftl::target_os_windows ? "-w64-mingw32" : os);
 }
@@ -391,6 +391,8 @@ void list_plugins() {
 constexpr bool cross_compiler = !(Ftl::target_is_x64 && Ftl::target_runs_here);
 #elif defined(__aarch64__)
 constexpr bool cross_compiler = !(Ftl::arch_info.arch == Ftl::Arch::A64 && Ftl::target_runs_here);
+#elif defined(__riscv)
+constexpr bool cross_compiler = !(Ftl::target_is_rv64 && Ftl::target_runs_here);
 #else
 constexpr bool cross_compiler = true;
 #endif
@@ -538,7 +540,9 @@ String target_topic() {
                "-Wl,--max-memory=<bytes>\tthe most memory the module may grow to\n"
                "-Wl,--export=<name>\texport the function <name> from the module\n") +
             (Ftl::target_ptr_size == 8 ? "\tthe engine needs memory64, simd128 and (-O3) tail calls\n"
-                                       : "\tthe engine needs simd128 and (-O3) tail calls\n"));
+                                       : "\tthe engine needs simd128 and (-O3) tail calls\n"),
+        "-march=<cpu>\taccepted, and changes nothing: the code is for\n"
+        "\trv64gc_zba_zbb_zbs_zicond\n");
     t += "-fsanitize=undefined\tcheck for undefined behavior while the program\n"
          "\truns (gcc's checks and names)\n"
          "-ftrapv\tsigned overflow ends the program\n"
@@ -549,6 +553,7 @@ String target_topic() {
          "x86-64 Linux\tftlc (stable)\n"
          "arm64 Linux\tftlc-a64-linux (experimental)\n"
          "arm64 macOS\tftlc-a64-macos (experimental)\n"
+         "RISC-V Linux\tftlc-rv64-linux (experimental)\n"
          "x86-64 Windows\tftlc-x64-windows (experimental)\n"
          "WebAssembly\tftlc-wasm64-wasi, ftlc-wasm32-wasi (experimental)\n";
     return t;
@@ -650,6 +655,7 @@ String help_lines(StringView text, bool c) {
     const char* what = Ftl::target_is_x64 && Ftl::target_os_linux ? "a C and C++ compiler"
                        : Ftl::target_os_windows                   ? "a C and C++ compiler for Windows x64 (experimental)"
                        : Ftl::target_os_macos                     ? "a C and C++ compiler for arm64 macOS (experimental)"
+                       : Ftl::target_is_rv64                      ? "a C and C++ compiler for RISC-V Linux (experimental)"
                        : Ftl::target_os_unix                      ? "a C and C++ compiler for arm64 Linux (experimental)"
                                                                   : "a C and C++ compiler for WebAssembly (experimental)";
     const char* exe = Ftl::target_os_windows ? "a.exe" : "a.out";
@@ -1217,6 +1223,9 @@ Options parse_args(int argc, char** argv) {
             if (arch || a.contains("+nolse")) Ftl::a64_lse = Ftl::target_os_macos;
             Ftl::a64_lse |= lse && !a.contains("+nolse");
         }
+        else if (Ftl::target_is_rv64 && (a.starts_with("-march=") || a.starts_with("-mcpu=") || a.starts_with("-mtune=")
+                                         || a.starts_with("-mabi=") || a.starts_with("-mcmodel=") || a == "-mstrict-align"))
+            continue;
         else if (a.starts_with("-mprefer-vector-width="))
             o.zmm = a == "-mprefer-vector-width=512";
         else if (a.starts_with("-std=") && std_version(a.substr(5)) < 0)

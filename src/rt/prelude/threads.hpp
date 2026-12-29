@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 //@section atomic stdatomic.h thread mutex condition_variable stop_token shared_mutex future semaphore latch barrier
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
 #define __FTL_ORDER(...) , __VA_ARGS__
 #else
 #define __FTL_ORDER(...)
@@ -15,7 +15,7 @@ inline constexpr memory_order memory_order_release = memory_order::release;
 inline constexpr memory_order memory_order_acq_rel = memory_order::acq_rel;
 inline constexpr memory_order memory_order_seq_cst = memory_order::seq_cst;
 inline void atomic_thread_fence(memory_order o) {
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
   __atomic_thread_fence((int)o);
 #else
   if (o == memory_order_seq_cst) __builtin_ftl_asm(6);
@@ -377,7 +377,7 @@ namespace this_thread {
 template <class D> void sleep_for(const D& d) { __ftl_sleep_ns(__ftl_dur_ns(d)); }
 }
 //@section mutex condition_variable thread stop_token shared_mutex future semaphore latch barrier
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
 #define __FTL_ORDER(...) , __VA_ARGS__
 #else
 #define __FTL_ORDER(...)
@@ -1266,7 +1266,7 @@ template <class C, class Tr> basic_ostream<C, Tr>& operator<<(basic_ostream<C, T
   else return i.__v ? os << i.__v : os << i.__ftl_fmt_text().c_str();
 }
 //@section future
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
 #define __FTL_ORDER(...) , __VA_ARGS__
 #else
 #define __FTL_ORDER(...)

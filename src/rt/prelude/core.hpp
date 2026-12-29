@@ -82,7 +82,7 @@ template <class T> bool __ftl_aeq(const T& a, const T& b) {
     return (U)__ftl_tobits(a) == (U)__ftl_tobits(b);
   } else return memcmp(&a, &b, sizeof(T)) == 0;
 }
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
 #define __FTL_ORDER(...) , __VA_ARGS__
 #else
 #define __FTL_ORDER(...)
@@ -102,7 +102,7 @@ template <class T> T __ftl_aload(const T* p __FTL_ORDER(int m = 5)) {
 }
 template <class T> void __ftl_astore(T* p, T v, int o) {
   if constexpr (__ftl_lock_free<T>) {
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
     __builtin_ftl_asm(12 | sizeof(T) << 8, 0, p, __ftl_tobits(v), o);
 #else
     if (o == 5) __builtin_ftl_asm(13 | sizeof(T) << 8, 0, p, __ftl_tobits(v));
@@ -216,7 +216,7 @@ template <class T, class U> T __atomic_xor_fetch(T* p, U v, int m) { return (T)(
 template <class T> bool __atomic_test_and_set(T* p, int m) { return __ftl_axchg((bool*)p, true __FTL_ORDER(m)); }
 template <class T> void __atomic_clear(T* p, int o) { __ftl_astore((bool*)p, false, o); }
 inline void __atomic_thread_fence(int o) {
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
   if (o == 1 || o == 2) __builtin_ftl_asm(6 | 1 << 8);
   else if (o) __builtin_ftl_asm(6);
 #else
