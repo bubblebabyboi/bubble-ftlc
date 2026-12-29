@@ -3,6 +3,7 @@
 #include "backend/backend.h"
 
 #include "arch/rv64/rv64_asm.h"
+#include "arch/rv64/choices.h"
 #include "backend/loop_steps.h"
 #include "backend/memo.h"
 #include "ir/cfg.h"
@@ -43,7 +44,8 @@ struct FuncCode {
     Vec<CallFix> calls;
     FuncCodeCache::Code cached;
     bool handwritten = false, has_far_jumps = false;
-    Vec<Pair<u32, u32>> code_words;
+    Vec<Pair<u32, u32>> code_words; // of the jump tables: where, and to what place
+    Vec<Pair<u32, u32>> table_uses; // the auipc of jump_table(), and its table
     Vec<Pair<u32, u32>> as_written; // the words of inline assembly, each with 0 or with what its place is to be a multiple of
     void addr(u32 r, i32 index, i64 addend, bool is_string) {
         data.push_back({u32(a.pos()), index, addend, is_string, RelocKind::RvHi20});
@@ -98,6 +100,15 @@ Cc cc_of(Op op) { // Sgt, Sle, Ugt and Ule: with the operands swapped.
 }
 bool swapped(Op op) { return op == Op::Sgt || op == Op::Sle || op == Op::Ugt || op == Op::Ule; }
 
+// The three instructions of jump_table() that load from the table: the first and the last, `last` bytes on, hold the distance.
+void aim_at_table(char* use, i64 distance, usize last) {
+    u32 w[2];
+    std::memcpy(&w[0], use, 4), std::memcpy(&w[1], use + last, 4);
+    w[0] = (w[0] & 0xFFF) | (u32(distance + 0x800) & 0xFFFFF000);
+    w[1] = (w[1] & 0xFFFFF) | u32(distance) << 20;
+    std::memcpy(use, &w[0], 4), std::memcpy(use + last, &w[1], 4);
+}
+
 class FuncGen : public LoopSteps<FuncGen> {
     friend class FuncAlloc<FuncGen>;
     friend class LoopSteps<FuncGen>;
@@ -141,6 +152,11 @@ class FuncGen : public LoopSteps<FuncGen> {
         i32 block;
         enum Kind : u8 { Branch, Jump, Far, Word } kind;
     };
+    struct Table {
+        Vec<Block*> to;
+        Vec<usize> uses;
+        usize at = 0;
+    };
     const Module& mod_;
     FuncCode& out_;
     Asm& a_;
@@ -149,6 +165,7 @@ class FuncGen : public LoopSteps<FuncGen> {
     usize at_ = 0;
     Vec<bool> page_only_;
     Vec<Fix> fixes_;
+    Vec<Table> tables_;
     Vec<usize> block_pos_;
     Vec<i64> alloca_off_;
     i64 spill_off_ = 0;
@@ -534,41 +551,6 @@ class FuncGen : public LoopSteps<FuncGen> {
         }
         if (any) f_.cross_valid = false;
     }
-    // c ? x + y : x is x + (c ? y : 0), which needs one czero and not two. So for every operation that does nothing with a zero.
-    void choose_operands() {
-        uses_.build(f_);
-        bool any = false;
-        auto keeps = [](Op op) {
-            return op == Op::Add || op == Op::Sub || op == Op::Or || op == Op::Xor || op == Op::Shl || op == Op::Shr || op == Op::Sar || op == Op::Rotl;
-        };
-        for (Block* b : f_.blocks)
-            for (usize k = 0; k < b->insts.size(); ++k) {
-                Inst* s = b->insts[k];
-                if (s->op != Op::Select || is_fp(s->ty) || s->dead) continue;
-                for (usize side : {1, 2}) {
-                    Inst *v = s->ops[side], *x = s->ops[3 - side], *c = s->ops[0];
-                    if (!keeps(v->op) || uses_[v->id].size() != 1 || v->ty != s->ty) continue;
-                    const usize at = v->ops[0] == x ? 1 : is_commutative(v->op) && v->ops[1] == x ? 0 : 2;
-                    if (at == 2) continue;
-                    IRBuilder ib = IRBuilder(f_).at(b, k);
-                    Inst* y = v->ops[at];
-                    const bool flag = is_int_compare(c->op) && side == 1 && v->op == Op::Add;
-                    if (flag && y->op == Op::Const && (y->imm == 1 || y->imm == -1)) {
-                        Inst* one = wide(s->ty) ? ib.make(Op::ZExt, Ty::I64, {c}) : c;
-                        s->set_op(y->imm == 1 ? Op::Add : Op::Sub);
-                        set_operands(s, {x, one});
-                    } else {
-                        Inst* zero = ib.constant(y->ty, 0);
-                        Inst* z = side == 1 ? ib.select(c, y, zero) : ib.select(c, zero, y);
-                        s->set_op(v->op);
-                        set_operands(s, {x, z});
-                    }
-                    any = true;
-                    break;
-                }
-            }
-        if (any) eliminate_dead_code(f_), f_.cross_valid = false;
-    }
     // A branch on (x < y) == 0 is one on x >= y.
     void branch_on_compares() {
         bool any = false;
@@ -588,7 +570,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         for (Inst* i : insts_of(f_))
             if (i->op == Op::Syscall && !i->dead) strip_atomic(i);
         expand_ovf(f_);
-        if (optimized_) form_switches(f_);
+        if (optimized_ && form_switches(f_)) spread_dispatch(f_);
         remove_unreachable(f_);
         if (any_of(f_.blocks, [](const Block* b) { return !b->insts.empty() && b->insts[0]->op == Op::Phi; })) {
             remove_trivial_phis(f_);
@@ -608,7 +590,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         if (optimized_) {
             compute_block_freq(f_);
             freq_known_ = true;
-            choose_operands();
+            if (Choices(f_).run()) eliminate_dead_code(f_), f_.cross_valid = false;
             drop_extensions();
             narrow_loads();
             branch_on_compares();
@@ -809,7 +791,6 @@ class FuncGen : public LoopSteps<FuncGen> {
             case Op::Sgt: return second && fits12(v + 1) && (!branches(u) || v == -1);
             case Op::Ule:
             case Op::Ugt: return second && fits12(v + 1) && v != -1 && !branches(u);
-            case Op::Select: return u->ops[0] != c && offset_arm(u);
             default: return false;
         }
     }
@@ -819,10 +800,6 @@ class FuncGen : public LoopSteps<FuncGen> {
     }
     static bool low_ones(i64 v) { return v > 0 && std::has_single_bit(u64(v) + 1); }
     static bool zero_extends(i64 v) { return v == 0xFFFF || v == 0xFFFFFFFF; }
-    // Both arms are constants: the difference, or zero, and then the second arm added.
-    static bool offset_arm(const Inst* s) {
-        return s->ops[1]->op == Op::Const && s->ops[2]->op == Op::Const && fits12(imm_of(s->ops[2]));
-    }
     bool tls_global(const Inst* g) const { return g->op == Op::GlobalAddr && g->imm >= 0 && mod_.globals[g->imm].tls; }
     static bool cond_reader(const Inst* u, const Inst* i) {
         return u->op == Op::CondBr || (u->op == Op::Select && u->ops[0] == i && u->ops[1] != i && u->ops[2] != i);
@@ -1170,7 +1147,59 @@ class FuncGen : public LoopSteps<FuncGen> {
         plan_moves(p, s, moves);
         for (PMove& m : moves)
             if (from_p && is_slot(m.src) && skip_[m.val->id] == Fold::None && loc_[m.val->id] >= 0) m.src = loc_[m.val->id];
+        if (from_p && !early_.empty() && p->preds.size() == 1)
+            for (const PMove& e : early_[p->preds[0]->id]) erase_if(moves, [&](const PMove& m) { return m.dst == e.dst; });
         parallel(moves);
+    }
+    // The branch at the end of a loop often waits for the same load as the step to the next element. A branch has only the first ALU,
+    // and what comes right behind it gets the other one. So moves that wait for nothing go before the branch, if the way out
+    // does not read what they overwrite.
+    Vec<Vec<PMove>> early_; // by the block with the branch
+    void find_early_moves() {
+        early_.clear();
+        if (!opt_ || !block_segs_.empty()) return;
+        early_.resize(f_.blocks.size());
+        for (Block* b : order_) {
+            const Inst* t = b->terminator();
+            if (t->op != Op::CondBr || !b->loop_depth) continue;
+            Block *back = b->succs[0], *out = b->succs[1];
+            if (block_freq(back) < block_freq(out)) std::swap(back, out);
+            if (back->insts.size() != 1 || back->insts[0]->op != Op::Br || back->preds.size() != 1 || out->insts[0]->op == Op::Phi) continue;
+            Block* head = back->succs[0];
+            if (!dom(head, b)) continue;
+            Vec<PMove> moves, others;
+            plan_moves(back, head, moves);
+            split_moves(b, back, others);
+            if (!others.empty()) continue;
+            split_moves(b, out, others);
+            RegSet read;
+            for (const PMove& m : others) read.add(m.src);
+            for_each_live_in(out, [&](usize v) { read.add(loc_[v]), read.add(loc_at(i32(v), out)), read.add(loc_at(i32(v), b)); });
+            tested(t->ops[0], b, read);
+            const auto old = [&](const Inst* v) { return dom(v->block, head) && (v->block != head || v->op == Op::Phi); };
+            Vec<PMove>& early = early_[b->id];
+            for (const PMove& m : moves) {
+                const bool plain = m.dst >= 0 && m.dst < V && m.src >= 0 && m.src < V;
+                if (plain && old(m.val) && !read.has(m.dst)) early.push_back(m);
+                else read.add(m.src);
+            }
+            for (usize n = 0; n != early.size();) { // what stays may read what a move would overwrite
+                n = early.size();
+                erase_if(early, [&](const PMove& m) { return read.has(m.dst) && (read.add(m.src), true); });
+            }
+        }
+    }
+    struct RegSet {
+        u64 bits = 0;
+        void add(i32 r) {
+            if (r >= 0 && r < V) bits |= u64(1) << r;
+        }
+        [[nodiscard]] bool has(i32 r) const { return bits >> r & 1; }
+    };
+    void tested(const Inst* v, Block* b, RegSet& read) {
+        read.add(loc_[v->id]), read.add(loc_at(v->id, b));
+        if (skip_[v->id] != Fold::None && skip_[v->id] != Fold::Remat)
+            for (const Inst* o : v->ops) tested(o, b, read);
     }
     i32 loc_out(const Inst* v, Block* b) const {
         i32 l = any_split_ ? loc_at(v->id, b) : loc_[v->id];
@@ -1331,6 +1360,10 @@ class FuncGen : public LoopSteps<FuncGen> {
         Block* blk = i->block;
         Block *t = blk->succs[0], *f = blk->succs[1];
         Test c = test(i->ops[0]);
+        if (!early_.empty() && !early_[blk->id].empty()) {
+            Vec<PMove> moves = early_[blk->id];
+            parallel(moves);
+        }
         if (next_block(blk) == fwd_[t->id]) return branch_to(f, branch(invert(c.cc), c.a, c.b), Fix::Branch);
         if (next_block(blk) != fwd_[f->id] && opt_ && block_freq(t) < block_freq(f)) std::swap(t, f), c.cc = invert(c.cc); // one instruction the way that is taken more
         branch_to(t, branch(c.cc, c.a, c.b), Fix::Branch);
@@ -1347,15 +1380,22 @@ class FuncGen : public LoopSteps<FuncGen> {
             else a_.li(S1, min), a_.ins(alu(Alu::Sub, !wide(v->ty), S0, idx, S1));
             idx = S0;
         }
-        if (!f_.switches[t->imm].in_range && !(opt_ && never_reached(b->succs[0]))) {
+        // Where the dispatch of an interpreter has gone to all of its cases, they share a table with a place for every byte.
+        const auto same = [&](const Block* o) { return o->terminator()->op == Op::Switch && o->terminator()->imm == t->imm; };
+        if (opt_ && !min && jt.targets.size() < 256 && maybe_set(v) < 256 && std::ranges::count_if(f_.blocks, same) >= 4) {
+            jt.targets.resize(256, b->succs[0]);
+        } else if (!f_.switches[t->imm].in_range && !(opt_ && never_reached(b->succs[0]))) {
             a_.li(S1, i64(jt.targets.size()));
             branch_to(b->succs[0], branch(Cc::Geu, idx, S1), Fix::Branch);
         }
-        a_.ins(auipc(S1, 0));
+        for (Block*& x : jt.targets) x = fwd_[x->id];
+        auto table = std::ranges::find(tables_, jt.targets, &Table::to);
+        if (table == tables_.end()) tables_.push_back({std::move(jt.targets), {}}), table = tables_.end() - 1;
+        table->uses.push_back(a_.pos());
+        a_.ins(auipc(S1, 0)); // aim_at_table()
         a_.ins(alu(Alu::Sh2add, false, S1, idx, S1));
-        a_.ins(RV64::load(2, false, S1, S1, 16));
+        a_.ins(RV64::load(2, false, S1, S1, 0));
         a_.ins(jalr(ZERO, S1, 0));
-        for (Block* x : jt.targets) branch_to(x, 0, Fix::Word);
     }
 
     struct Addr {
@@ -1706,15 +1746,6 @@ class FuncGen : public LoopSteps<FuncGen> {
         Truth t = fused ? truth(c, S0) : Truth{R(c, S0), false, false};
         // The value where the condition says so, and zero otherwise.
         auto when = [&](bool on, u32 to, u32 r) { a_.ins(alu(on != t.inverted ? Alu::CzeroEqz : Alu::CzeroNez, false, to, r, t.r)); };
-        if (x->op == Op::Const && y->op == Op::Const && offset_arm(i)) {
-            i64 k = imm_of(y), more = i64(u64(imm_of(x)) - u64(k));
-            if (!wide(i->ty) && more != i32(more)) more = i32(more);
-            if (k == 0 && !more) return a_.ins(mv(d, ZERO)), done(i, d);
-            a_.li(S1, more);
-            when(true, k ? S1 : d, S1);
-            if (k) a_.ins(wide(i->ty) ? addi(d, S1, i32(k)) : addiw(d, S1, i32(k)));
-            return done(i, d);
-        }
         if (y->is_const(0) || x->is_const(0)) {
             bool on = y->is_const(0);
             when(on, d, R(on ? x : y, S1));
@@ -2071,6 +2102,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         find_forwarders();
         block_pos_.assign(f_.blocks.size(), 0);
         order_blocks();
+        find_early_moves();
         for (Block* b : order_) {
             block_pos_[b->id] = a_.pos();
             if (wrap_) {
@@ -2105,7 +2137,16 @@ class FuncGen : public LoopSteps<FuncGen> {
                 if (remat_[v]) skip_[v] = remat_[v] == RematValue ? Fold::Remat : Fold::None;
             });
         }
+        for (Table& t : tables_) {
+            t.at = a_.pos();
+            for (Block* x : t.to) branch_to(x, 0, Fix::Word);
+        }
         reach();
+        for (const Table& t : tables_)
+            for (usize use : t.uses) {
+                out_.table_uses.push_back({u32(use), u32(t.at)});
+                aim_at_table(reinterpret_cast<char*>(a_.code.data()) + use, i64(t.at) - i64(use), 8);
+            }
         for (const Fix& x : fixes_) {
             i64 off = i64(block_pos_[x.block]) - i64(x.at);
             if (x.kind == Fix::Word) out_.code_words.push_back({u32(x.at), u32(block_pos_[x.block])});
@@ -2150,6 +2191,10 @@ class FuncGen : public LoopSteps<FuncGen> {
                 else x.kind = Fix::Far, out_.has_far_jumps = true;
             }
             for (usize& p : block_pos_) p = moved(p);
+            for (Table& t : tables_) {
+                t.at = moved(t.at);
+                for (usize& use : t.uses) use = moved(use);
+            }
             for (DataFix& x : out_.data) x.at = u32(moved(x.at));
             for (CallFix& x : out_.calls) x.at = u32(moved(x.at));
         }
@@ -2400,10 +2445,10 @@ void shorten(FuncCode& fc) {
     for (usize k = 0; k < fc.code_words.size(); ++k) {
         const usize w = fc.code_words[k].first / 4;
         whole[w] = 1;
-        if (k && fc.code_words[k - 1].first / 4 + 1 == w) continue;
-        for (usize j = 1; j <= 4; ++j) whole[w - j] = 1; // jump_table() knows how far away its table is
-        aligned[w - 4] = 4;
+        if (!k || fc.code_words[k - 1].first / 4 + 1 != w) aligned[w] = 4;
     }
+    for (const auto& use : fc.table_uses)
+        for (usize j = 0; j < 3; ++j) whole[use.first / 4 + j] = 1;
     auto is_jump = [&](usize i) { return (code[i] & 0x7F) == 0x6F; };
     auto goes = [&](usize i) { return !whole[i] && ((code[i] & 0x7F) == 0x63 || is_jump(i)); };
     auto target = [&](usize i) { return usize(i64(i) + (is_jump(i) ? jump_offset(code[i]) : branch_offset(code[i])) / 4); };
@@ -2442,6 +2487,10 @@ void shorten(FuncCode& fc) {
     for (DataFix& d : fc.data) d.at = at[d.at / 4];
     for (CallFix& c : fc.calls) c.at = at[c.at / 4];
     for (auto& [from, to] : fc.code_words) from = at[from / 4], to = at[to / 4];
+    for (auto& [use, table] : fc.table_uses) {
+        use = at[use / 4], table = at[table / 4];
+        aim_at_table(reinterpret_cast<char*>(fc.a.code.data()) + use, i64(table) - i64(use), 8);
+    }
 }
 
 void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode& out) {
