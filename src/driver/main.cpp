@@ -1194,6 +1194,7 @@ Options parse_args(int argc, char** argv) {
             o.fix = a == "--fix" ? Ftl::FixMode::Apply : Ftl::FixMode::DryRun;
         else if (a == "-Wno-implicit-function-declaration" || a == "-Wno-error=implicit-function-declaration")
             Ftl::implicit_decl_off = true;
+        else if (a == "-Wno-implicit-int" || a == "-Wno-error=implicit-int") Ftl::implicit_int = true;
         else if (a == "-Werror") Ftl::diag_set_werror(true);
         else if (a == "-Wno-error") Ftl::diag_set_werror(false);
         else if (a.starts_with("-Werror=") || a.starts_with("-Wno-error=")) {

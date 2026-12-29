@@ -1314,6 +1314,8 @@ Expr* e = expression();
             base = is_unsigned ? uint_type : int_type;
         else if (saw_complex)
             base = double_type;
+        else if (!cxx() && (implicit_int || c_stdc_version < 199901) && depth() == 0 && is(Tok::Ident) && peek(1).kind == Tok::LParen)
+            base = int_type;
         else if (is(Tok::Ident) && (peek().sym == sym_imported_ || peek().sym == sym_import_))
             fatal(peek().loc(), "'__import' can only appear at namespace scope");
         else if (const UnsupportedFeature* np = is(Tok::Ident) && !diag_quiet() ? unsupported_name(interner().name(peek().sym)) : nullptr)
@@ -7540,9 +7542,11 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
     ty = complete_array(ty, init);
     if (cxx() && !ds.is_typedef) check_abstract(ty, name, loc);
     const Entry* prev = own ? nullptr : lookup(name);
-    if (prev && prev->rt && !in_runtime() && prev->kind == EntryKind::Var
-        && !same_type(Types::unqual(static_cast<Var*>(prev->p)->ty), Types::unqual(ty)))
-        prev = nullptr;
+    if (prev && prev->rt && !in_runtime() && prev->kind == EntryKind::Var) {
+        Type* theirs = static_cast<Var*>(prev->p)->ty;
+        const bool open = ds.is_extern && ty->kind == TypeKind::Array && ty->count < 0 && theirs->kind == TypeKind::Array;
+        if (!same_type(Types::unqual(open ? theirs->base : theirs), Types::unqual(open ? ty->base : ty))) prev = nullptr;
+    }
     Var* g;
     bool fresh = false;
     Optional<Settles> watch;
