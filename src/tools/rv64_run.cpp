@@ -508,6 +508,7 @@ static i64 linux_errno() { // the numbers are Linux's up to 34, but for one
 static int at_folder(u64 v) { return int(v) == -100 ? AT_FDCWD : int(v); }
 
 static char self[PATH_MAX]; // where the simulator is
+static bool is_rv64(const u8* head) { return !memcmp(head, "\177ELF\2\1", 6) && head[18] == 243; }
 struct Hole { u64 at, size; };
 static std::vector<Hole> holes; // what was unmapped, for the next map of the same size
 
@@ -540,12 +541,15 @@ static void linux_call() {
         case 101: wait_for(1, word(x[10]) * 1000000000 + word(x[10], 1) + 1); x[10] = 0; return;
         case 124: look_at = 0, x[10] = 0; return;
         case 220: x[10] = u64(i64(new_thread(x[10]))); return;
-        case 221: { // execve: the simulator again, with the other program
+        case 221: { // execve: the simulator again, with the other program. One that is not for RV64, like /bin/sh, runs by itself.
             std::vector<char*> args{self, const_cast<char*>("-e"), name(10)}, more;
             for (u64 p = x[11]; word(p) && word(p, 1); p += 8) args.push_back(reinterpret_cast<char*>(ram) + word(p, 1));
             for (u64 p = x[12]; p && word(p); p += 8) more.push_back(reinterpret_cast<char*>(ram) + word(p));
             args.push_back(nullptr), more.push_back(nullptr);
-            if (!access(name(10), X_OK)) execve(self, args.data(), more.data());
+            u8 head[20] = {};
+            if (int fd = open(name(10), O_RDONLY); fd >= 0) read(fd, head, sizeof head), close(fd);
+            const bool ours = is_rv64(head);
+            if (!access(name(10), X_OK)) execve(ours ? self : name(10), args.data() + (ours ? 0 : 2), more.data());
             return result(-1);
         }
         case 260: {
@@ -989,7 +993,7 @@ int main(int argc, char** argv) {
     struct stat st;
     if (fd < 0 || fstat(fd, &st) < 0) return perror(argv[k]), 2;
     u8* e = static_cast<u8*>(mmap(nullptr, size_t(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0));
-    if (e == MAP_FAILED || st.st_size < 64 || memcmp(e, "\177ELF\2\1", 6) || e[18] != 243) return fprintf(stderr, "%s: not an RV64 program\n", argv[k]), 2;
+    if (e == MAP_FAILED || st.st_size < 64 || !is_rv64(e)) return fprintf(stderr, "%s: not an RV64 program\n", argv[k]), 2;
     for (u32 c = 0; c < 65536; ++c)
         if ((c & 3) != 3) wide[c] = expand(c);
     aes_tables();
