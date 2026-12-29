@@ -42,14 +42,13 @@ void Parser::edited_body(Func* f, Vec<Var*>& params, const DeclSpec& ds) {
     const usize open = pos_, globals = prog_.globals.size();
     const int counter = static_counter_;
     const u32 strings = u32(lx_.strings.size());
+    body_declares_ = false;
     function_body(f, params);
     if (resumed || tu_count_ + 1 < hp.units || in_runtime()) return;
     // These leave something behind that another body cannot take back.
     if ((ds.is_inline && !ds.is_static) || (f->attrs & (FnAttr::Weak | FnAttr::Naked | FnAttr::GnuInline))
-        || toks_[ds.from - 1].line == toks_[ds.from].line)
+        || body_declares_ || toks_[ds.from - 1].line == toks_[ds.from].line)
         return;
-    for (usize k = open; k < pos_; ++k)
-        if (toks_[k].kind == Tok::KwExtern) return;
     bodies_.push_back({f, u32(ds.from), u32(pos_), u32(globals), counter, {strings, u32(lx_.strings.size())}});
     hp.functions.push_back({toks_[ds.from].line, toks_[open].loc(), toks_[pos_ - 1].loc()});
 }
@@ -102,7 +101,7 @@ void Parser::read_edited(usize end) {
         old_strings_ = b.strings;
         top_level();
         old_strings_ = {};
-        if (!f->body) give_up();
+        if (!f->body || body_declares_) give_up();
         for (Later& l : later) l.swap();
         s.now = take_statics(f);
         for (usize k = from; k < pos_; ++k)

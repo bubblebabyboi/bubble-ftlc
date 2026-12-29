@@ -124,6 +124,7 @@ static void finish_tokens(
     Token bad_tok{};
     u32 merged_str = ~u32{0};
     u8 pack = 0;
+    bool own_pragma = false;
     Vec<Pair<u8, String>> pack_stack;
     bool pack_unit_ended = false;
     static const u32 sym_tu_end = static_name("__ftl_tu_end");
@@ -305,6 +306,7 @@ static void finish_tokens(
                     }
                 }
                 StringView p = out.strings[toks[r + 2].str];
+                own_pragma |= check_bad;
                 if (check_bad && (p.starts_with("GCC diagnostic") || p.starts_with("clang diagnostic")))
                     diag_pragma(toks[r].loc(), p, read_rank(r));
                 if (p.starts_with("GCC ")) p.remove_prefix(4);
@@ -385,7 +387,7 @@ static void finish_tokens(
     }
     toks.resize(w);
     toks.insert(toks.end(), res.begin(), res.end());
-    pragma_open = pack || !pack_stack.empty() || !target_now.empty() || !target_stack.empty();
+    pragma_open = (own_pragma && pauses_at_end()) || pack || !pack_stack.empty() || !target_now.empty() || !target_stack.empty();
 }
 
 static Vec<const char*> chunk_starts(const char* b, const char* e, usize size, Vec<const char*>& lines) {

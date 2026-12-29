@@ -130,7 +130,7 @@ void give_up() {
         // The next one pauses in front of the code, or reads nothing ahead.
         if (helper->at_end) put_mark(mark_file(".front"), 1);
         else refuse(helper->reading);
-        if (helper->at_end || helper->reading) KeepHeaders::start_helper();
+        if (marked(helper->at_end ? ".front" : ".plain") && (helper->at_end || helper->reading)) KeepHeaders::start_helper();
     }
     _exit(cannot_serve);
 }
@@ -354,12 +354,11 @@ bool names_std_directive(StringView s) {
 }
 
 // A large C file with hardly anything in front of its code: the helper parses all of it, and the next version may differ in the
-// bodies of its functions. Not for an object file, which lists all that the source names, and not where a message or the
-// line numbers in the program depend on more than one function.
+// bodies of its functions. Not for an object file, which lists all that the source names.
 constexpr usize large_file = usize{100} << 10;
 bool can_pause_at_end(StringView s, usize headers) {
     return whole_program && s.size() - headers > large_file && headers * 20 < s.size() && s.ends_with('\n') && plain_pragmas(s, true)
-        && !Ftl::sanitize.checks && !Ftl::warn_on(Ftl::Warn::UnusedFunction) && !marked(".front");
+        && !Ftl::sanitize.checks && find_word(s, "__builtin_COLUMN", 0) == StringView::npos && !marked(".front");
 }
 
 // A text without its comments and empty lines, and the directives in it. Closed: no comment or literal goes on after its end.
@@ -368,14 +367,16 @@ struct Plain {
     bool closed = false, good = false, defines = false;
     String text, directives;
     Plain(StringView s) {
-        auto goes_on = [](StringView t, usize newline) {
-            const usize last = t.substr(0, newline).find_last_not_of(" \t\r");
+        constexpr StringView blank = " \t\r\f\v";
+        auto goes_on = [&](StringView t, usize newline) {
+            const usize last = t.substr(0, newline).find_last_not_of(blank);
             return last != StringView::npos && t[last] == '\\';
         };
         for (usize k = 0, e; k < s.size(); k = e) {
             const char c = s[k];
             e = k + 1;
             if (c == '"' || c == '\'') {
+                if (c == '\'' && k && std::isxdigit(u8(s[k - 1]))) return;  // 1'000
                 while (e < s.size() && s[e] != c && s[e] != '\n') e += s[e] == '\\' ? 2 : 1;
                 if (e >= s.size() || s[e++] != c) return;
             } else if (s.substr(k, 2) == "//") {
@@ -383,7 +384,7 @@ struct Plain {
                 while (e != StringView::npos && goes_on(s, e) && ++e);
                 if (e == StringView::npos) return;
                 continue;
-            } else if (const bool comment = s.substr(k, 2) == "/*"; comment || c == ' ' || c == '\t' || c == '\r') {
+            } else if (const bool comment = s.substr(k, 2) == "/*"; comment || blank.contains(c)) {
                 if (comment && (e = s.find("*/", k + 2)) == StringView::npos) return;
                 if (comment) e += 2;
                 if (!text.empty() && text.back() != ' ' && text.back() != '\n') text += ' ';
@@ -411,7 +412,7 @@ struct Plain {
             if (depth < 0) return;
             defines |= own, directives += word;
         }
-        good = !depth;
+        good = !depth && !text.contains("__has_include");
     }
 };
 
@@ -486,7 +487,7 @@ bool find_edits(Helper& h, StringView now) {
         const Plain x(then), y(body);
         if (!x.closed || !y.closed) return false;
         if (inside) {
-            if (!y.good || ((x.defines || y.defines) && x.directives != y.directives)) return false;
+            if (!y.good || !body.ends_with('}') || ((x.defines || y.defines) && x.directives != y.directives)) return false;
             add(body), ++k;
         } else if (x.text != y.text || (end && now[end - 1] != '\n')) return false;
         a = next, b = end, more += std::ranges::count(body, '\n') - std::ranges::count(then, '\n');
@@ -569,12 +570,14 @@ struct Shown {
         constexpr StringView last = "\n__ftl_rest_end\n#endif\n";
         const usize a = paused.find("#if 1-1\n__ftl_rest_begin\n"), b = paused.find(last, a);
         if (a == StringView::npos || b == StringView::npos) give_up();
-        before = a, after = b + last.size();
-        lines = usize(std::ranges::count(paused.substr(a, after - a), '\n'));
+        // At the end of a file, all of it is there again.
+        before = a - (helper->at_end ? helper->headers.size() : 0), after = b + last.size();
+        lines = usize(std::ranges::count(paused.substr(before, after - before), '\n'));
         text.reserve(paused.size());
-        text = paused.substr(0, a);
+        text = paused.substr(0, before);
     }
     void put(StringView paused, StringView rest) {
+        if (helper->at_end) rest = helper->text;
         const usize used = usize(std::ranges::count(rest, '\n'));
         if (used >= lines) give_up();
         text.resize(before);
@@ -609,13 +612,14 @@ struct Request {
     Hash128 whole;  // of the bytes of the changing file
     Hash128 file;   // of its name
 };
-constexpr u32 request_version = 6;
+constexpr u32 request_version = 7;
 // In its place, from the helper to a new process: no command waits for this one.
 constexpr u32 nobody_asked = 0;
 struct Answer {
     // done: 2 when the compile began before the command, and 3 when the command has to compile the file itself, but the
     // helper stays: the file has an error, or the messages would come in another order.
     u32 done = 0, status = 0;
+    u32 ordinary = 0;  // for the trace: the helper had an ordinary compile do it
     u64 said = 0;
 };
 // Instead of the outcome: the helper has not compiled this text yet, and the command has to send it.
@@ -1253,7 +1257,9 @@ void wait(HeaderPause&) {
         if (e.path != input) around += stat(e.path.c_str(), &st) == 0 ? usize(st.st_size) : 0;
         else if (e.again) give_up();
     }
-    if (h.at_end && around * 2 > h.headers.size()) give_up();
+    // Nor where a message depends on more than one function.
+    const bool messages = Ftl::warn_on(Ftl::Warn::UnusedFunction) || Ftl::warn_on(Ftl::Warn::UnusedField);
+    if (h.at_end && (messages || around * 2 > h.headers.size())) give_up();
     String made = socket_path + "." + std::to_string(getpid());
     sockaddr_un a = address(made);
     h.listener = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -1453,7 +1459,7 @@ void wait(HeaderPause&) {
                         return;
                     }
                     Worker& w = begun ? ahead : next;
-                    counts = w.ordinary;
+                    answer.ordinary = counts = w.ordinary;
                     if (!begun && !send(w, h.text, known ? saved_whole : hash128(bytes), true)) leave();
                     end = finish(w, c, {begun ? saved_same : same_choice(h.text), q.mask, begun});
                     if (end == 0 || !begun || end != not_now) {
@@ -1672,7 +1678,7 @@ int compiled() {
     // This looks through the whole file, so only when it matters.
     leave_one = !answer.done && source_in(text, source) && header_part(source);
     static constexpr const char* outcome[] = {"none", "used", "used, compiled when it was saved", "not used, there are messages"};
-    if (trace) std::fprintf(stderr, "ftlc: kept headers: %s\n", outcome[min(answer.done, 3u)]);
+    if (trace) std::fprintf(stderr, "ftlc: kept headers: %s%s\n", outcome[min(answer.done, 3u)], answer.ordinary ? ", in an ordinary compile" : "");
     if (!answer.done || answer.done > 2) return -1;
     std::fwrite(words.data(), 1, words.size(), stderr);
     return int(answer.status);

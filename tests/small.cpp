@@ -1013,8 +1013,10 @@ static Compared with_and_without(const std::string& ftlc, const fs::path& dir, c
     }
     Compared c;
     if (size_t at = said[1].find(note); at != std::string::npos) {
-        c.by_helper = said[1].compare(at + note.size(), 4, "used") == 0, c.told = said[1].compare(at + note.size(), 8, "not used") == 0;
-        said[1].erase(at, said[1].find('\n', at) + 1 - at);
+        const std::string how = said[1].substr(at + note.size(), said[1].find('\n', at) - at - note.size());
+        // Not when a helper only started an ordinary compile.
+        c.by_helper = how.starts_with("used") && !how.ends_with("in an ordinary compile"), c.told = how.starts_with("not used");
+        said[1].erase(at, note.size() + how.size() + 1);
     }
     c.good = r[0].status == r[1].status && said[0] == said[1] && printed[0] == printed[1];
     if (std::getenv("SHOW")) std::println("{}: {}", name, c.by_helper ? "by the helper" : c.told ? "not used, there are messages" : "none");
@@ -1172,6 +1174,22 @@ static int bodies(const std::string& ftlc) {
         {"a function of another file", "", "return a;", "return in_two(a);", "int other(int a) { return a; }"},
         {"a function of another file, declared later", "", "return a;", "return in_two(a);", "int in_two(int a);"},
         {"an enum completed later, in a struct", "enum Later; struct Has { enum Later* p; }; extern struct Has has;\n", "return a;", "return (int)sizeof *has.p;", "enum Later { BIG = 0x100000000 }; struct Has has;"},
+        {"a macro of the function after a form feed", "", "return a;", "\n\f#define OWN 5\nreturn a;", "#ifdef OWN\n#define f(x) 99\n#endif"},
+        {"a string after a digit separator", "int n = 1'000; const char s[] = \"it's /* [[x=>y]] */\";\n", "return s[8];", "return s[8];", ""},
+        {"a line comment after the function", "", "return a;", "return a; }\n// \\\nint gone(int a) { return a;", "int gone(int a);"},
+        {"a column after the function", "", "return a; } int column(void) { return __builtin_COLUMN();", "return a + 1; } int column(void) { return __builtin_COLUMN();", ""},
+        {"a warning", "", "return a;", "int x; return x;", ""},
+        {"a warning about a format", "", "return a;", "return printf(\"%d\\n\", 1L);", ""},
+        {"a warning about an index", "", "return a;", "int v[3] = {0}; for (int i = 0; i <= 3; i++) a += v[i]; return a;", ""},
+        {"a warning that an attribute had taken away", "", "int x __attribute__((unused)); return a;", "int x; return a;", ""},
+        {"a warning that a comment had taken away", "", "switch (a) { case 1: a++; /* fall through */ default: a++; } return a;", "switch (a) { case 1: a++; default: a++; } return a;", ""},
+        {"noreturn in the old body", "", "void other(int) __attribute__((noreturn)); if (a > 100) other(1); return a;", "return a;", "int calls(int a) { void other(int); other(a); return a + 1; }\nvoid other(int a) { printf(\"%d\\n\", a); }\n__attribute__((constructor)) static void use(void) { calls(1); }"},
+        {"weak in the old body", "", "int none(void) __attribute__((weak)); return none ? a : 1;", "return a;", "int has(void) { int none(void); return none ? 1 : 0; }"},
+        {"extern in the old body", "int later;\n", "extern int later __attribute__((aligned(64))); return a;", "return a;", "int aligned(void) { return __alignof__(later); }"},
+        {"extern in another body", "", "return a;", "return later;", "int other(void) { extern int later; return later; }\nint later = 4;"},
+        {"a header that packs, and another one that ends it", "#include \"pack.h\"\n", "return a;", "struct { char c; int n; } s; return sizeof s;", "#include \"unpack.h\""},
+        {"a macro that a header pushes, and another one pops", "#include \"push.h\"\n", "return a;", "return PUSHED;", "#include \"pop.h\""},
+        {"__has_include", "", "return a;", "\n#if __has_include(\"next.h\")\nreturn 1;\n#endif\nreturn 2;", ""},
         {"addresses of labels", "", "static void* t[] = {&&x, &&y}; goto *t[a & 1]; x: return 1; y: return 2;", "static void* t[] = {&&y, &&x}; goto *t[a & 1]; x: return 1; y: return 2;", ""},
         {"extern in the body", "", "extern int later; return later;", "extern int later; return later + 1;", "int later = 4;"},
         {"extern in the new body", "", "return a;", "extern int later; return later + 1;", "int later = 4;"},
@@ -1202,6 +1220,9 @@ static int bodies(const std::string& ftlc) {
             const fs::path dir = fs::absolute(work / "bodies" / std::to_string(k));
             fs::remove_all(dir), fs::create_directories(dir);
             std::ofstream(dir / "pack.h") << "#pragma pack(1)\n";
+            std::ofstream(dir / "unpack.h") << "#pragma pack()\n";
+            std::ofstream(dir / "push.h") << "#define PUSHED 1\n#pragma push_macro(\"PUSHED\")\n#undef PUSHED\n#define PUSHED 2\n";
+            std::ofstream(dir / "pop.h") << "#pragma pop_macro(\"PUSHED\")\n";
             std::ofstream(dir / "two.c") << "int in_two(int a) { return a + 6; }\n";
             std::ofstream(dir / "next.h") << "#define NEXT __COUNTER__\n";
             for (int n = 0; n <= 2; ++n) {

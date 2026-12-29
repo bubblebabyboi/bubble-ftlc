@@ -1877,7 +1877,7 @@ Stmt* Parser::local_decl() {
             declare(name, EntryKind::Type, typedef_type(ty), c_const ? Entry::c_const_typedef : 0, dloc);
         } else if (ty->kind == TypeKind::Func) {
             if (!cxx() && is(Tok::LBrace)) fatal_unsupported(dloc, Unsupported::nested_functions);
-            if (pauses_at_end()) [[unlikely]] note_declarator(name, ty, ds);
+            if (pauses_at_end()) [[unlikely]] body_declares_ = true, note_declarator(name, ty, ds);
             if (cxx() && is(Tok::LBrace) && !in_runtime()) [[unlikely]]
                 missing_brace(dloc);
             bool sv = force_global_;
@@ -1916,6 +1916,7 @@ Stmt* Parser::local_decl() {
             if (const Entry* e = lookup(name); (!cxx() || !in_runtime()) && (!e || e->depth != depth()))
                 declare(name, EntryKind::Func, df, 1, dloc);
         } else if (ds.is_extern) {
+            body_declares_ = true;
             need_decl(name);
             u32 gname = name;
             if (!lx_.asm_labels.empty() && !in_runtime())

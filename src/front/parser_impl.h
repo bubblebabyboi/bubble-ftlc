@@ -698,6 +698,7 @@ class Parser : TokenCursor, ParseState, SoftState {
         Pair<u32, u32> strings;  // that its parse made
     };
     Vec<Body> bodies_;
+    bool body_declares_ = false;  // a function or variable of the whole program
     Pair<u32, u32> old_strings_{};  // of a body that is read again
     Vec<u32> declared_at_;                // by name: the last declaration
     Vec<Pair<Type*, u32>> completed_;     // the structs, and where
