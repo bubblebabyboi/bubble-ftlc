@@ -3,6 +3,7 @@
 #include "backend/backend.h"
 
 #include "arch/rv64/rv64_asm.h"
+#include "arch/rv64/walk_indices.h"
 #include "backend/loop_steps.h"
 #include "backend/memo.h"
 #include "ir/cfg.h"
@@ -507,6 +508,30 @@ class FuncGen : public LoopSteps<FuncGen> {
         }
         if (any) eliminate_dead_code(f_), f_.cross_valid = false;
     }
+    // The address of a local array that is indexed gets a register. That is not in the entry block when only later blocks
+    // index: a way out before them then needs no frame.
+    void sink_frame_addresses() {
+        Block* entry = f_.blocks[0];
+        bool any = false;
+        uses_.build(f_);
+        for (usize k = 0; k < entry->insts.size(); ++k) {
+            Inst* a = entry->insts[k];
+            if (a->op != Op::Alloca || a->dead) continue;
+            auto indexes = [&](const Inst* u) { return u->op == Op::Add && u->ops[0] == a && u->ops[1] != a && !u->ops[1]->is_const(); };
+            Block* top = nullptr;
+            for (const Inst* u : uses_[a->id])
+                if (indexes(u))
+                    for (top = top ? top : u->block; !dom(top, u->block);) top = top->idom;
+            while (top && top->loop_depth > 0 && top->idom) top = top->idom;
+            if (!top || top == entry) continue;
+            IRBuilder b = IRBuilder(f_).after_phis(top);
+            Inst* zero = b.constant(Ty::I64, 0);
+            Inst* at = b.make(Op::Add, Ty::I64, {a, zero});
+            for (Inst* u : uses_[a->id])
+                if (indexes(u)) set_operand(u, 0, at), any = true;
+        }
+        if (any) f_.cross_valid = false;
+    }
     // A branch on (x < y) == 0 is one on x >= y.
     void branch_on_compares() {
         bool any = false;
@@ -549,10 +574,12 @@ class FuncGen : public LoopSteps<FuncGen> {
             drop_extensions();
             narrow_loads();
             branch_on_compares();
+            if (IndexWalker(f_).run()) eliminate_dead_code(f_), f_.cross_valid = false;
             sink_to_exits();
             walk_pointers();
             simplify_steps();
             rebase_steps();
+            sink_frame_addresses();
             place_constants();
         }
     }
