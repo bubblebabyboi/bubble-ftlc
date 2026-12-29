@@ -8,7 +8,7 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
 - **It caches your headers, and that is on by default.** After a compile, a helper stays in memory with the headers already
   read. When you change the file, only your own code is compiled.
 - **It starts when you save.** The helper compiles a file as soon as it is saved, so the result is often ready before
-  you ask for it.
+  you ask for it. That includes a new file next to the last one, and the messages when there is a mistake.
 - **It keeps an idle Mac awake for a moment.** A Mac with nothing to do slows down so much that even a tiny program takes
   several times as long. For 60 seconds after a save or a compile the helper prevents that, so the next compile of json takes
   about 3 ms, not 11. It uses about 0.4 W, and `FTLC_STAY_AWAKE=0` turns it off.

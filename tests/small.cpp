@@ -1192,9 +1192,11 @@ static int awake(const std::string& ftlc) {
     int bad = 0;
     for (int seconds : {2, 0}) {
         setenv("FTLC_STAY_AWAKE", std::to_string(seconds).c_str(), 1);
-        const std::string name = "awake" + std::to_string(seconds) + "-" + std::to_string(getpid()), file = (dir / (name + ".cpp")).string();
+        // Each in a directory of its own: a helper also compiles new files next to its own, with its own settings.
+        const std::string name = "awake" + std::to_string(seconds) + "-" + std::to_string(getpid()), file = (dir / name / (name + ".cpp")).string();
+        fs::create_directories(dir / name);
         fs::copy_file(programs / "json/app.cpp", file);
-        if (!run({ftlc, "-w", "--keep-headers", "-Itests/programs/json", file, "-o", (dir / name).string()}).ok()) return std::println("FAIL no program"), 1;
+        if (!run({ftlc, "-w", "--keep-headers", "-Itests/programs/json", file, "-o", (dir / name / name).string()}).ok()) return std::println("FAIL no program"), 1;
         // The helper first reads the headers. Then it is awake, unless the Mac has work anyway.
         auto wait = [](double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); };
         double at[4];
@@ -1212,15 +1214,17 @@ static int awake(const std::string& ftlc) {
 static int ahead(const std::string& ftlc) {
     int bad = 0;
     auto wait = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
-    for (const std::string how : {"moved", "umask 077", "turned off", "ftlc run"}) {
-        const fs::path dir = fs::absolute(work / "ahead" / how), app = dir / "app", ran = dir / "ran", file = dir / "a.c";
+    for (const std::string how : {"moved", "umask 077", "turned off", "ftlc run", "a new file", "a mistake", "undone"}) {
+        const fs::path dir = fs::absolute(work / "ahead" / how), first = dir / "a.c", ran = dir / "ran";
+        const bool fresh = how == "a new file", mistake = how == "a mistake", undone = how == "undone";
+        const fs::path file = fresh ? dir / "b.c" : first, app = dir / (fresh ? "b" : "a");
         // The name of a socket is in there, which has to be short.
         const fs::path cache = fs::temp_directory_path() / ("ahead" + std::to_string(getpid()));
         fs::remove_all(dir), fs::create_directories(dir), fs::remove_all(cache);
         setenv("FTLC_CACHE_DIR", cache.c_str(), 1), setenv("FTLC_CHECK_AHEAD", how == "turned off" ? "0" : "1", 1);
         auto save = [&](int version) {
-            std::ofstream(file) << "#include <stdio.h>\n__attribute__((constructor)) static void begin(void) { fclose(fopen(\"" << ran.string()
-                                << "\", \"w\")); }\nint main(void) { printf(\"version " << version << "\\n\"); }\n";
+            std::ofstream(version == 1 ? first : file) << "#include <stdio.h>\n__attribute__((constructor)) static void begin(void) { fclose(fopen(\"" << ran.string()
+                                << "\", \"w\")); }\nint main(void) { printf(\"version " << version << "\\n\"); }\n" << (mistake && version == 2 ? "int bad = missing;\n" : "");
         };
         auto waiting = [&]() -> ino_t {
             struct stat st;
@@ -1229,23 +1233,31 @@ static int ahead(const std::string& ftlc) {
                 if (e.path().extension() == ".made" && stat(e.path().c_str(), &st) == 0) return st.st_ino;
             return 0;
         };
-        const bool runs = how == "ftlc run", made = how == "moved" || how == "umask 077";
+        const bool runs = how == "ftlc run", made = how == "moved" || how == "umask 077" || fresh || undone;
         const mode_t old = umask(how == "umask 077" ? 077 : 022);
-        const Args command = runs ? Args{"/usr/bin/env", "FTLC_NOCACHE=0", ftlc, "run", "--keep-headers", file.string()} : Args{ftlc, "--keep-headers", file.string(), "-o", app.string()};
+        auto command = [&](const fs::path& source) {
+            return runs ? Args{"/usr/bin/env", "FTLC_NOCACHE=0", ftlc, "run", "--keep-headers", source.string()}
+                        : Args{"/usr/bin/env", "FTLC_KEEP_HEADERS=trace", undone ? "FTLC_NOCACHE=0" : "FTLC_NOCACHE=1", "FTLC_CACHE=1", ftlc, "--keep-headers", source.string(), "-o", (dir / source.stem()).string()};
+        };
         std::string wrong;
+        // Both versions are in the build cache then.
+        if (undone && (save(2), !run(command(first)).ok())) wrong = "no program at first";
         save(1);
-        if (!run(command).ok()) wrong = "no program";
+        if (!run(command(first)).ok()) wrong = "no program";
         wait(1000), fs::remove(ran), save(2);
         for (int k = 0; k < 50 && !waiting() && made; ++k) wait(100);
         wait(1000);
         const ino_t file_made = waiting();
         if (fs::exists(ran)) wrong = "it ran before anybody started it";
         if (made != (file_made != 0)) wrong = made ? "no program was made ahead" : "a program was made ahead";
-        const Result r = run(command);
+        const std::string said = (dir / "said").string();
+        const Result r = run(command(file), "", "", said);
         struct stat st{};
-        if (!r.ok()) wrong = "no program after the change";
+        if (r.ok() == mistake) wrong = mistake ? "no error" : "no program after the change";
+        if (mistake && (!contents(said).contains("used, compiled when it was saved") || !contents(said).contains("undeclared identifier 'missing'")))
+            wrong = "the helper did not have the messages ready: " + contents(said);
         double ms = 0;
-        if (!runs) {
+        if (!runs && !mistake) {
             const std::string printed = (dir / "printed").string();
             ms = run({app.string()}, "", printed).ms;
             if (contents(printed) != "version 2\n") wrong = "it printed " + contents(printed);
@@ -1256,7 +1268,7 @@ static int ahead(const std::string& ftlc) {
         if (waiting()) wrong = "a file was left";
         umask(old), bad += !wrong.empty();
         fs::remove_all(cache);
-        std::println("{}{}{}{}", wrong.empty() ? "" : "FAIL ", how, wrong.empty() ? "" : ": " + wrong, runs ? "" : std::format(": the first start took {:.0f} ms", ms));
+        std::println("{}{}{}{}", wrong.empty() ? "" : "FAIL ", how, wrong.empty() ? "" : ": " + wrong, runs || mistake ? "" : std::format(": the first start took {:.0f} ms", ms));
     }
     std::println("ahead: {} wrong", bad);
     return bad != 0;

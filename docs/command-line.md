@@ -110,6 +110,11 @@ The helper also starts to compile when you save the file, so part of the work is
 comes. It writes nothing until then. After 8 versions in a row that no command asked for, it stops doing this until the next
 command. It also reads your headers again when you change one. `FTLC_COMPILE_ON_SAVE=0` turns both off.
 
+**It compiles new files too.** When a new source file appears next to the one you compiled last, a helper compiles it with
+the same options, and with its name in the place of the old one: after `ftlc a.cpp -o a` it expects `ftlc b.cpp -o b`. When your
+command is another one, the file is compiled in the ordinary way. Several files that appear within
+half a second, as from a checkout, are left alone. A helper for a new file ends after 2 minutes if no command comes.
+
 **macOS examines the program before you start it.** The first start of a new program takes 100 to 250 ms, because macOS asks
 Apple's servers about it and scans it for malware. So when you save the file, the helper also starts the finished program,
 but frozen: it ends without having run a single instruction, and macOS examines it as always. Your command then moves it to
@@ -126,8 +131,9 @@ A helper ends after 10 minutes without a command, and there are at most 4. One t
 depending on the headers. A disk with the project cannot be ejected while a helper is there. A change to a header, to the
 options or to the compiler is noticed, and the file is then compiled in the ordinary way.
 
-When a helper finds an error, the ordinary compile runs as well and has the last word, so a build with an error takes as
-long as without a helper.
+When a helper finds an error, the ordinary compile runs as well and has the last word. After a save the helper starts that one
+itself and keeps its messages, so they are often there when your command comes. Right after a save, a build with an error
+takes as long as without a helper.
 
 **The bytes can differ.** A program compiled from the header cache has the same optimizations and does the same, but its
 functions and data can be in another order, and so can the numbers in the names of unnamed types. In a `.o` file, only the
