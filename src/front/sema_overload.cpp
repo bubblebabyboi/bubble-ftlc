@@ -3344,10 +3344,6 @@ Expr* Parser::call_func_args(Func* f, Vec<Expr*>& args, usize sret, SrcLoc loc) 
 }
 
 MethodIndex* Parser::index_methods(StructDef* sd) {
-    if (!cxx() && sd->methods.empty()) {
-        static MethodIndex* const none = arena().make<MethodIndex>();
-        return none;
-    }
     MethodIndex*& ix = sd->method_index;
     if (!ix) ix = arena().make<MethodIndex>();
     const auto& ms = sd->methods.vec;

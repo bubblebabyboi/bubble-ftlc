@@ -3082,8 +3082,6 @@ void Parser::type_key_to(Type* t, String& k) {
                 k += interner().name(t->sd->name);
                 k += '@';
                 k += std::to_string(t->sd->local_id);
-            } else if (!cxx()) {
-                k += interner().name(t->sd->name);
             } else {
                 StructDef* sd = t->sd;
                 if (sd->key_text.empty() || sd->key_name != sd->name || sd->key_ns != sd->ns) {

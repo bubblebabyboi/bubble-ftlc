@@ -6,29 +6,21 @@
 
 namespace Ftl {
 
-// The syntax tree of all threads.
-static Vec<Pair<void*, usize>> ast_blocks;
-static Mutex ast_mutex;
-
-void* ast_new_block(usize size, usize align) {
-    usize bytes = size + align > arena_chunk_size ? size + align : arena_chunk_size;
-    void* m = new_arena_chunk(bytes);
-    {
-        Guard lock(ast_mutex);
-        ast_blocks.push_back({m, bytes});
-    }
-    ThreadState& t = this_thread();
-    usize p = (reinterpret_cast<usize>(m) + align - 1) & ~(align - 1);
-    t.ast_at = p + size;
-    t.ast_end = reinterpret_cast<usize>(m) + bytes;
+void* AstArena::refill(usize size, usize align) {
+    usize chunk = size + align > arena_chunk_size ? size + align : arena_chunk_size;
+    void* m = new_arena_chunk(chunk);
+    chunks.push_back({m, chunk});
+    cur = reinterpret_cast<usize>(m);
+    end = cur + chunk;
+    usize p = (cur + align - 1) & ~(align - 1);
+    cur = p + size;
     return reinterpret_cast<void*>(p);
 }
 void release_ast(bool optimize) {
     // Without optimization the rest of the compile needs about half as much memory.
-    const usize count = ast_blocks.size(), first = optimize ? 0 : count / 2;
-    for (usize k = 0; k < count; ++k) release_arena_chunk(ast_blocks[k].first, ast_blocks[k].second, k >= first);
-    ast_blocks.clear();
-    this_thread().ast_at = this_thread().ast_end = 0;
+    const usize count = ast_arena.chunks.size(), first = optimize ? 0 : count / 2;
+    for (usize k = 0; k < count; ++k) release_arena_chunk(ast_arena.chunks[k].first, ast_arena.chunks[k].second, k >= first);
+    ast_arena = AstArena{};
 }
 Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(v); }
 Vec<Expr*>& Expr::args_slow() {
@@ -250,17 +242,12 @@ void init() {
     float32x_type->alt = 3;
 }
 
-// Threads that parse bodies make types at the same time. What is made already is read without the lock.
-static Mutex type_mutex;
-
 Type* ptr(Type* base) {
-    if (Type* known = __atomic_load_n(&base->ptr_cache, __ATOMIC_ACQUIRE)) return known;
+    if (base->ptr_cache) return base->ptr_cache;
     Type* t = basic(TypeKind::Ptr, target_ptr_size);
     t->base = unqual(base);
     t->pcv = base->cv;
-    Guard lock(type_mutex);
-    if (base->ptr_cache) return base->ptr_cache;
-    __atomic_store_n(&base->ptr_cache, t, __ATOMIC_RELEASE);
+    base->ptr_cache = t;
     return t;
 }
 
@@ -285,9 +272,8 @@ static Vec<Type*>& open_arrays() {
     return open;
 }
 static void note_if_open(Type* a) {
-    if (a->base->size || a->count <= 0 || !(a->base->is_struct() || a->base->kind == TypeKind::Array)) return;
-    Guard lock(type_mutex);
-    open_arrays().push_back(a);
+    if (!a->base->size && a->count > 0 && (a->base->is_struct() || a->base->kind == TypeKind::Array))
+        open_arrays().push_back(a);
 }
 Type* qual(Type* t, u8 cv) {
     if (!cv || (t->cv & cv) == cv || t->kind == TypeKind::Ref || t->kind == TypeKind::Func) return t;
@@ -304,20 +290,15 @@ Type* qual(Type* t, u8 cv) {
     }
     Type* u = unqual(t);
     cv |= t->cv;
-    auto known = [&](Type* q) {
-        while (q && q->cv != cv) q = q->quals;
-        return q;
-    };
-    if (Type* q = known(__atomic_load_n(&u->quals, __ATOMIC_ACQUIRE))) return q;
-    Guard lock(type_mutex);
-    if (Type* q = known(u->quals)) return q;
+    for (Type* q = u->quals; q; q = q->quals)
+        if (q->cv == cv) return q;
     Type* q = arena().make<Type>();
     *q = *u;
     q->ptr_cache = nullptr;
     q->cv = cv;
     q->unq = u;
     q->quals = u->quals;
-    __atomic_store_n(&u->quals, q, __ATOMIC_RELEASE);
+    u->quals = q;
     return q;
 }
 
@@ -344,7 +325,6 @@ Type* array(Type* base, i64 count) {
     return t;
 }
 Type* complete_arrays() {
-    Guard lock(type_mutex);
     Type* big = nullptr;
     erase_if(open_arrays(), [&](Type* a) {
         if (!a->base->size) return false;

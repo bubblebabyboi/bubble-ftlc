@@ -530,12 +530,16 @@ struct Stmt;
 inline const Vec<Expr*> no_exprs;
 inline const Vec<Stmt*> no_stmts;
 
-void* ast_new_block(usize size, usize align);
+struct AstArena {
+    usize cur = 0, end = 0;
+    Vec<Pair<void*, usize>> chunks;
+    void* refill(usize size, usize align);
+};
+inline AstArena ast_arena;
 inline void* ast_alloc(usize size, usize align) {
-    ThreadState& t = this_thread();
-    usize p = (t.ast_at + align - 1) & ~(align - 1);
-    if (p + size > t.ast_end) return ast_new_block(size, align);
-    t.ast_at = p + size;
+    usize p = (ast_arena.cur + align - 1) & ~(align - 1);
+    if (p + size > ast_arena.end) return ast_arena.refill(size, align);
+    ast_arena.cur = p + size;
     return reinterpret_cast<void*>(p);
 }
 void release_ast(bool optimize);
@@ -667,14 +671,15 @@ struct Func {
     u8 hidden = 0;
     u8 access : 4 = 0, ref_qual : 2 = 0, constexpr_kind : 2 = 0;
     u8 ret_cv = 0;
-    u8 c_linkage : 2 = 0, default_cmp_fn : 2 = 0, default_cmp_ok : 2 = 0;
+    u8 c_linkage = 0;
     u8 fp_id = 0;
     u8 written_auto = 0;
+    u8 default_cmp_fn = 0;
+    u8 default_cmp_ok = 0;
     u8 lib_nodiscard = 0;
     bool may_throw = false, exc_checks = false;
-    bool referenced = false;  // no bit: threads that parse bodies set it
     bool runtime : 1 = false, user_def : 1 = false, c_runtime : 1 = false, hides_rt : 1 = false;
-    bool extern_c : 1 = false, body_errors : 1 = false, own_entry : 1 = false;
+    bool referenced : 1 = false, extern_c : 1 = false, body_errors : 1 = false, own_entry : 1 = false;
     bool view_kept : 1 = false, view_exact : 1 = false, exact_older : 1 = false, probe_from : 1 = false;
     bool gated : 1 = false, is_static : 1 = false, is_virtual : 1 = false, is_pure : 1 = false;
     bool is_ctor : 1 = false, is_explicit : 1 = false, is_override : 1 = false, is_final : 1 = false;
