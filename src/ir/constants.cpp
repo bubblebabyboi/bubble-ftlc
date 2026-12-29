@@ -1688,8 +1688,17 @@ struct CallSite {
 };
 struct KnownParam {
     u8 s = 0;
-    i64 v = 0;
+    i64 v = 0; // the value, or how far behind the start of `global`
+    i64 global = -1;
+    bool operator==(const KnownParam&) const = default;
 };
+KnownParam known_value(const Inst* o, Ty ty) {
+    if (!o || o->ty != ty || (ty != Ty::I32 && ty != Ty::I64)) return {2};
+    if (o->is_const()) return {1, o->imm};
+    i64 off = 0;
+    const Inst* g = target_is_rv64 ? address_root(o, off, Op::GlobalAddr) : nullptr;
+    return g && g->imm >= 0 ? KnownParam{1, off, g->imm} : KnownParam{2};
+}
 struct CopyLoads {
     usize param;
     Vec<Pair<Inst*, i64>> loads;
@@ -1840,12 +1849,12 @@ void propagate_constant_arguments(Module& m) {
             for (const CallSite& c : to) {
                 const Inst* o = a < c.call->ops.size() ? c.call->ops[a] : nullptr;
                 if (o && o->op == Op::Arg && o->imm == i64(a) && c.caller == k) continue;
-                if (!o || !o->is_const() || (o->ty != Ty::I32 && o->ty != Ty::I64) || o->ty != g.params[a]
-                    || (ps[a].s == 1 && ps[a].v != o->imm)) {
+                const KnownParam v = known_value(o, g.params[a]);
+                if (v.s == 2 || (ps[a].s == 1 && ps[a] != v)) {
                     ps[a].s = 2;
                     break;
                 }
-                ps[a] = {1, o->imm};
+                ps[a] = v;
             }
         if (any_of(ps, [](const KnownParam& p) { return p.s == 1; })) seen[k] = std::move(ps);
         copies[k] = loads_of_copies(g, to);
@@ -1861,7 +1870,13 @@ void propagate_constant_arguments(Module& m) {
         Vec<Inst*> made(ps.size(), nullptr);
         IRBuilder ib(g);
         for (usize a = 0; a < ps.size(); ++a)
-            if (ps[a].s == 1) made[a] = ib.entry_const(g.params[a], ps[a].v);
+            if (ps[a].s == 1 && ps[a].global < 0) made[a] = ib.entry_const(g.params[a], ps[a].v);
+            else if (ps[a].s == 1) {
+                const auto behind_args = std::ranges::find_if(g.blocks[0]->insts, [](const Inst* i) { return i->op != Op::Arg && i->op != Op::Const; });
+                IRBuilder start = ib.before(*behind_args);
+                set_imm(made[a] = start.make(Op::GlobalAddr, ptr_ty), ps[a].global);
+                made[a] = start.offset(made[a], ps[a].v);
+            }
         for (Inst* i : insts_of(g))
             map_operands(i, [&](Inst* o) {
                 if (o->op == Op::Arg && o->imm >= 0 && usize(o->imm) < ps.size()

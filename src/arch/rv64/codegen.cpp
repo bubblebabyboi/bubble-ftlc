@@ -738,6 +738,9 @@ class FuncGen : public LoopSteps<FuncGen> {
             case Op::SExt: return in(0) >> 31 ? all : in(0);
             case Op::Or:
             case Op::Xor: return in(0) | in(1);
+            case Op::Sar:
+                if (const u64 m = in(0); m >> (wide(v->ty) ? 63 : 31)) return all;
+                [[fallthrough]];
             case Op::Shr: return k < 64 ? in(0) >> k : all;
             case Op::ZExt: return in(0);
             case Op::ZExt8: return in(0) & 0xFF;
@@ -1455,6 +1458,8 @@ class FuncGen : public LoopSteps<FuncGen> {
         const Inst* v = t->ops[0];
         JumpTargets jt = jump_targets(f_, t);
         i64 min = wide(v->ty) ? i64(jt.min) : i64(i32(jt.min));
+        const u64 most = maybe_set(v);
+        if (opt_ && min > 0 && min < 16 && most < 256) jt.targets.insert(jt.targets.begin(), usize(min), b->succs[0]), min = 0;
         u32 idx = R(v, S0);
         if (min) {
             if (fits12(-min)) a_.ins(wide(v->ty) ? addi(S0, idx, i32(-min)) : addiw(S0, idx, i32(-min)));
@@ -1463,8 +1468,10 @@ class FuncGen : public LoopSteps<FuncGen> {
         }
         // Where the dispatch of an interpreter has gone to all of its cases, they share a table with a place for every byte.
         const auto same = [&](const Block* o) { return o->terminator()->op == Op::Switch && o->terminator()->imm == t->imm; };
-        if (opt_ && !min && jt.targets.size() < 256 && maybe_set(v) < 256 && std::ranges::count_if(f_.blocks, same) >= 4) {
+        if (opt_ && !min && jt.targets.size() < 256 && most < 256 && std::ranges::count_if(f_.blocks, same) >= 4) {
             jt.targets.resize(256, b->succs[0]);
+        } else if (opt_ && !min && most < 4 * jt.targets.size()) { // a place for every value it can have, so nothing to check
+            jt.targets.resize(max(usize(most) + 1, jt.targets.size()), b->succs[0]);
         } else if (!f_.switches[t->imm].in_range && !(opt_ && never_reached(b->succs[0]))) {
             a_.li(S1, i64(jt.targets.size()));
             branch_to(b->succs[0], branch(Cc::Geu, idx, S1), Fix::Branch);
