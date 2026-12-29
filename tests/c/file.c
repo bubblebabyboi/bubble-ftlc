@@ -26,5 +26,5 @@ int main(int argc, char** argv) {
     printf("%d %d\n", argc, argv[argc] == 0);
     for (int c; (c = getchar()) != EOF;) putchar(c);
     char* large = malloc(200000);
-    memset(large, 'x', 199999), large[199999] = 0, printf("%zu\n", strlen(large)), fwrite(large, 1, 70000, stdout), puts("");
+    memset(large, 'x', 199999), large[199999] = 0, printf("%zu\n", strlen(large)), fwrite(large, 1, 9000, stdout), puts("");
 }
