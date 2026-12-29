@@ -853,7 +853,12 @@ bool takes_value(StringView a) {
         || a == "-isystem" || a == "-iquote" || a == "-idirafter" || a == "-D" || a == "-U" || a == "-include"
         || a == "--color" || a == "--colour" || a == "-Xlinker" || a == "-Xassembler" || a == "--param"
         || a == "--pgo-train" || a == "--embed-directory"
-        || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot"));
+        || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot")) || (Ftl::target_os_bare && a == "-T");
+}
+// Makefiles for machines without an operating system bring their own start-up code and link script. FTLC has both inside, and only
+// the parts of its library that a program calls are linked.
+bool in_every_bare_program(StringView a) {
+    return a == "crt0.S" || a.ends_with("/crt0.S") || a == "-nostdlib" || a == "-nostartfiles" || a == "-nodefaultlibs";
 }
 
 int asm_extension(StringView path) {
@@ -913,6 +918,7 @@ Options parse_args(int argc, char** argv) {
     if (!raw_diagnostics) Ftl::Plugin::install_explainers();
     for (int i = 1; i < argc; ++i) {
         if (std::strncmp(argv[i], "--std=", 6) == 0) ++argv[i];
+        if (Ftl::target_os_bare && in_every_bare_program(argv[i])) continue;
         if (argv[i][0] != '-') {
             o.inputs.push_back(argv[i]), o.input_langs.push_back(o.lang);
             continue;
@@ -1072,6 +1078,8 @@ Options parse_args(int argc, char** argv) {
             usize n = a[10] == 'g' ? 18 : 13;
             if (a.size() > n && a[n] != '=') option_error("unrecognized command-line option '%s'", a.c_str());
             o.profile = a.size() > n ? a.substr(n + 1) : String();
+        } else if (Ftl::target_os_bare && a == "-ffreestanding") {
+            o.predefs += "#undef __STDC_HOSTED__\n#define __STDC_HOSTED__ 0\n";
         } else if (a.starts_with("-f")) {
             if (a == "-fno-omit-frame-pointer" || a == "-fomit-frame-pointer") o.link.frame_pointer = a[2] == 'n';
             const AcceptedOption* e = accepted_f_option(a);
@@ -1237,6 +1245,7 @@ Options parse_args(int argc, char** argv) {
             (cxx ? cxx_year : o.c_stdc_version) = std_version(a.substr(5));
             o.c_before_c23 = o.c_stdc_version < 202311;
         } else if (a == "-s") continue;
+        else if (Ftl::target_os_bare && a == "-T") ++i;
         else if (a == "-pthread") o.predefs.insert(0, "#define _REENTRANT 1\n");
         else if (Ftl::target_is_x64 && a == "-mfpmath=sse") continue;
         else if (takes_value(a) && i + 1 == argc)
