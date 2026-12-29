@@ -484,6 +484,44 @@ class FuncGen : public LoopSteps<FuncGen> {
         }
         if (any) eliminate_dead_code(f_), f_.cross_valid = false;
     }
+    // A load of which only the low byte or half is read loads no more than that.
+    void narrow_loads() {
+        uses_.build(f_);
+        auto part = [](const Inst* u, const Inst* l) -> Pair<Ty, bool> {
+            if (u->ty != l->ty) return {Ty::None, false};
+            if (u->op == Op::ZExt8 || (u->op == Op::And && u->ops[1]->is_const(0xFF))) return {Ty::I8, false};
+            if (u->op == Op::ZExt16 || (u->op == Op::And && u->ops[1]->is_const(0xFFFF))) return {Ty::I16, false};
+            return {u->op == Op::SExt8 ? Ty::I8 : u->op == Op::SExt16 ? Ty::I16 : Ty::None, true};
+        };
+        bool any = false;
+        for (Inst* l : insts_of(f_)) {
+            if (l->op != Op::Load || l->dead || !is_int_ty(l->mem) || uses_[l->id].empty()) continue;
+            const auto first = part(uses_[l->id][0], l);
+            if (first.first == Ty::None || ty_size(first.first) >= ty_size(l->mem)) continue;
+            if (!std::ranges::all_of(uses_[l->id], [&](const Inst* u) { return part(u, l) == first; })) continue;
+            l->mem = first.first, l->mem_signed = first.second;
+            for (Inst* u : uses_[l->id])
+                for (Inst* r : uses_[u->id])
+                    for (usize k = 0; k < r->ops.size(); ++k)
+                        if (r->ops[k] == u) set_operand(r, k, l), any = true;
+        }
+        if (any) eliminate_dead_code(f_), f_.cross_valid = false;
+    }
+    // A branch on (x < y) == 0 is one on x >= y.
+    void branch_on_compares() {
+        bool any = false;
+        for (Block* b : f_.blocks) {
+            Inst* t = b->terminator();
+            while (t && t->op == Op::CondBr) {
+                const Inst* c = t->ops[0];
+                if ((c->op != Op::Eq && c->op != Op::Ne) || !c->ops[1]->is_const(0) || !is_int_compare(c->ops[0]->op)) break;
+                Inst* x = c->ops[0];
+                if (c->op == Op::Eq) x = IRBuilder(f_).before_terminator(b).cmp(inverted_compare(x->op), x->ops[0], x->ops[1]);
+                set_operand(t, 0, x), any = true;
+            }
+        }
+        if (any) eliminate_dead_code(f_), f_.cross_valid = false;
+    }
     void prepare() {
         for (Inst* i : insts_of(f_))
             if (i->op == Op::Syscall && !i->dead) strip_atomic(i);
@@ -509,6 +547,8 @@ class FuncGen : public LoopSteps<FuncGen> {
             compute_block_freq(f_);
             freq_known_ = true;
             drop_extensions();
+            narrow_loads();
+            branch_on_compares();
             sink_to_exits();
             walk_pointers();
             simplify_steps();
@@ -1208,6 +1248,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         Block *t = blk->succs[0], *f = blk->succs[1];
         Test c = test(i->ops[0]);
         if (next_block(blk) == fwd_[t->id]) return branch_to(f, branch(invert(c.cc), c.a, c.b), Fix::Branch);
+        if (next_block(blk) != fwd_[f->id] && opt_ && block_freq(t) < block_freq(f)) std::swap(t, f), c.cc = invert(c.cc); // one instruction the way that is taken more
         branch_to(t, branch(c.cc, c.a, c.b), Fix::Branch);
         jump(blk, f);
     }
