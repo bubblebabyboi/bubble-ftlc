@@ -839,6 +839,7 @@ class FuncAlloc {
                 return g.edge_freq(pb, sb) * (jump ? 2.0f : 1.0f);
             };
             cfg.edge_ctx = this;
+            if constexpr (requires { t().short_registers(cfg); }) t().short_registers(cfg);
         }
         loc_.assign(intervals_.size(), no_loc);
         remat_.clear();

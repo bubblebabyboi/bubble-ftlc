@@ -792,6 +792,61 @@ class FuncGen : public LoopSteps<FuncGen> {
             default: return false;
         }
     }
+    // Most 16-bit instructions reach only s0, s1 and a0 to a5. How often a value is in one that would be short with them.
+    Vec<f32> short_gain_, hint_cost_;
+    void short_registers(RegAllocConfig& cfg) {
+        const usize n = usize(f_.next_id);
+        short_gain_.assign(n, 0), hint_cost_.assign(n, 0);
+        for (const Block* b : f_.blocks) {
+            const f32 w = weight_of(b);
+            const auto gain = [&](std::initializer_list<const Inst*> vs) {
+                for (const Inst* v : vs) short_gain_[v->id] += w / f32(vs.size());
+            };
+            for (const Inst* i : b->insts) {
+                if (i->dead || skip_[i->id] == Fold::Remat) continue;
+                const Inst* x = i->ops.empty() ? nullptr : i->ops[0];
+                const Inst* y = i->ops.size() > 1 ? i->ops[1] : nullptr;
+                const i64 k = y && y->op == Op::Const ? imm_of(y) : -1;
+                const f32 move = 3 * w; // what a move costs beside the two bytes that a short instruction saves
+                switch (i->op) {
+                    case Op::Load:
+                    case Op::Store: {
+                        const i64 off = skip_[x->id] == Fold::Address ? imm_of(x->ops[1]) : 0;
+                        const Inst* base = skip_[x->id] == Fold::Address ? x->ops[0] : x;
+                        const i64 size = i64(ty_size(i->mem)), end = size == 1 ? 4 : size == 2 ? 4 : 32 * size;
+                        if (base->op == Op::Alloca || base->op == Op::GlobalAddr || off < 0 || off >= end || off % size) break;
+                        const Inst* value = i->op == Op::Load ? i : y;
+                        if (is_fp(value->ty)) gain({base});
+                        else if (value->op != Op::Const) gain({base, value});
+                        break;
+                    }
+                    case Op::And: case Op::Or: case Op::Xor: case Op::Sub: case Op::Mul:
+                        if (y->op != Op::Const) gain({i, x, y});
+                        else if (i->op == Op::And && (k == 255 || (k >= -32 && k < 32))) gain({i, x});
+                        break;
+                    case Op::Add:
+                        if (i->ty == Ty::I32 && y->op != Op::Const) gain({i, x, y});
+                        break;
+                    case Op::Shr: case Op::Sar:
+                        if (wide(i->ty) && y->op == Op::Const) gain({i, x});
+                        break;
+                    case Op::SExt8: case Op::SExt16: case Op::ZExt8: case Op::ZExt16: gain({i, x}); break;
+                    case Op::CondBr:
+                        if (skip_[x->id] != Fold::Fused) gain({x});
+                        else if ((x->op == Op::Eq || x->op == Op::Ne) && x->ops[1]->is_const(0)) gain({x->ops[0]});
+                        break;
+                    case Op::Call: hint_cost_[i->id] += move; [[fallthrough]];
+                    case Op::Ret:
+                        for (const Inst* o : i->ops) hint_cost_[o->id] += move;
+                        break;
+                    case Op::Arg: hint_cost_[i->id] += move; break;
+                    default: break;
+                }
+            }
+        }
+        cfg.short_regs = RegMask{0xFF} << 8;
+        cfg.short_gain = &short_gain_, cfg.hint_cost = &hint_cost_;
+    }
     static bool stores_zero(const Inst* u, const Inst* c) { return u->op == Op::Store && u->ops[1] == c; }
     bool branches(const Inst* c) const {
         return std::ranges::all_of(uses_[c->id], [](const Inst* u) { return u->op == Op::CondBr; });
@@ -2432,10 +2487,25 @@ void shorten(FuncCode& fc) {
     for (usize i = 0; i < n; ++i)
         if (goes(i)) half[i] = is_jump(i) ? !(code[i] >> 7 & 31) : has_short_branch(code[i]);
         else if (!whole[i]) half[i] = u16(short_form(code[i]));
+    // The processor reads eight bytes at a time, from a multiple of eight. A short loop starts at one if it then needs one read less.
+    Vec<u32> loop_end(n, 0);
+    for (usize i = 0, inner = 0; i < n; ++i)
+        if (goes(i) && target(i) <= i) {
+            const usize t = target(i);
+            if (t >= inner && i - t < 10) loop_end[t] = u32(i);
+            inner = max(inner, t + 1);
+        }
+    auto start = [&](usize i, u32 p) {
+        if (aligned[i]) p = (p + 3) & ~3u;
+        if (!loop_end[i]) return p;
+        u32 bytes = 0;
+        for (usize k = i; k <= loop_end[i]; ++k) bytes += half[k] ? 2 : 4;
+        return (p % 8 + bytes + 7) / 8 > (bytes + 7) / 8 ? (p + 7) & ~7u : p;
+    };
     for (bool again = true; again;) {
         u32 p = 0;
         for (usize i = 0; i < n; ++i) {
-            if (aligned[i]) p = (p + 3) & ~3u;
+            p = start(i, p);
             at[i] = p;
             p += half[i] ? 2 : 4;
         }
