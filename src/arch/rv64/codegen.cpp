@@ -1144,7 +1144,59 @@ class FuncGen : public LoopSteps<FuncGen> {
         plan_moves(p, s, moves);
         for (PMove& m : moves)
             if (from_p && is_slot(m.src) && skip_[m.val->id] == Fold::None && loc_[m.val->id] >= 0) m.src = loc_[m.val->id];
+        if (from_p && !early_.empty() && p->preds.size() == 1)
+            for (const PMove& e : early_[p->preds[0]->id]) erase_if(moves, [&](const PMove& m) { return m.dst == e.dst; });
         parallel(moves);
+    }
+    // The branch at the end of a loop often waits for the same load as the step to the next element. A branch has only the first ALU,
+    // and what comes right behind it gets the other one. So moves that wait for nothing go before the branch, if the way out
+    // does not read what they overwrite.
+    Vec<Vec<PMove>> early_; // by the block with the branch
+    void find_early_moves() {
+        early_.clear();
+        if (!opt_ || !block_segs_.empty()) return;
+        early_.resize(f_.blocks.size());
+        for (Block* b : order_) {
+            const Inst* t = b->terminator();
+            if (t->op != Op::CondBr || !b->loop_depth) continue;
+            Block *back = b->succs[0], *out = b->succs[1];
+            if (block_freq(back) < block_freq(out)) std::swap(back, out);
+            if (back->insts.size() != 1 || back->insts[0]->op != Op::Br || back->preds.size() != 1 || out->insts[0]->op == Op::Phi) continue;
+            Block* head = back->succs[0];
+            if (!dom(head, b)) continue;
+            Vec<PMove> moves, others;
+            plan_moves(back, head, moves);
+            split_moves(b, back, others);
+            if (!others.empty()) continue;
+            split_moves(b, out, others);
+            RegSet read;
+            for (const PMove& m : others) read.add(m.src);
+            for_each_live_in(out, [&](usize v) { read.add(loc_[v]), read.add(loc_at(i32(v), out)), read.add(loc_at(i32(v), b)); });
+            tested(t->ops[0], b, read);
+            const auto old = [&](const Inst* v) { return dom(v->block, head) && (v->block != head || v->op == Op::Phi); };
+            Vec<PMove>& early = early_[b->id];
+            for (const PMove& m : moves) {
+                const bool plain = m.dst >= 0 && m.dst < V && m.src >= 0 && m.src < V;
+                if (plain && old(m.val) && !read.has(m.dst)) early.push_back(m);
+                else read.add(m.src);
+            }
+            for (usize n = 0; n != early.size();) { // what stays may read what a move would overwrite
+                n = early.size();
+                erase_if(early, [&](const PMove& m) { return read.has(m.dst) && (read.add(m.src), true); });
+            }
+        }
+    }
+    struct RegSet {
+        u64 bits = 0;
+        void add(i32 r) {
+            if (r >= 0 && r < V) bits |= u64(1) << r;
+        }
+        [[nodiscard]] bool has(i32 r) const { return bits >> r & 1; }
+    };
+    void tested(const Inst* v, Block* b, RegSet& read) {
+        read.add(loc_[v->id]), read.add(loc_at(v->id, b));
+        if (skip_[v->id] != Fold::None && skip_[v->id] != Fold::Remat)
+            for (const Inst* o : v->ops) tested(o, b, read);
     }
     i32 loc_out(const Inst* v, Block* b) const {
         i32 l = any_split_ ? loc_at(v->id, b) : loc_[v->id];
@@ -1305,6 +1357,10 @@ class FuncGen : public LoopSteps<FuncGen> {
         Block* blk = i->block;
         Block *t = blk->succs[0], *f = blk->succs[1];
         Test c = test(i->ops[0]);
+        if (!early_.empty() && !early_[blk->id].empty()) {
+            Vec<PMove> moves = early_[blk->id];
+            parallel(moves);
+        }
         if (next_block(blk) == fwd_[t->id]) return branch_to(f, branch(invert(c.cc), c.a, c.b), Fix::Branch);
         if (next_block(blk) != fwd_[f->id] && opt_ && block_freq(t) < block_freq(f)) std::swap(t, f), c.cc = invert(c.cc); // one instruction the way that is taken more
         branch_to(t, branch(c.cc, c.a, c.b), Fix::Branch);
@@ -2003,6 +2059,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         find_forwarders();
         block_pos_.assign(f_.blocks.size(), 0);
         order_blocks();
+        find_early_moves();
         for (Block* b : order_) {
             block_pos_[b->id] = a_.pos();
             if (wrap_) {

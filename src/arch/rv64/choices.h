@@ -4,6 +4,7 @@
 #pragma once
 #include "ir/builder.h"
 #include "ir/cfg.h"
+#include "ir/passes.h"
 #include "ir/util.h"
 
 namespace Ftl::Backend {
@@ -94,7 +95,7 @@ private:
         if (single && small(value(a)) && difference(b, a) == 1) c = at.cmp(inverted_compare(c->op), c->ops[0], c->ops[1]), std::swap(a, b);
         const i64 d = difference(a, b);
         const bool order = is_int_compare(c->op) && c->op != Op::Eq && c->op != Op::Ne;
-        if (small(value(b)) && (d == 1 || (d > 0 && std::has_single_bit(u64(d)) && order))) {
+        if (small(value(b)) && ((d == 1 && is_boolean(c)) || (d > 0 && std::has_single_bit(u64(d)) && order))) {
             Inst* v = flag(at, c, s->ty);
             if (d > 1) v = at.make(Op::Shl, s->ty, {v, at.constant(s->ty, std::countr_zero(u64(d)))});
             return s->set_op(Op::Add), set_operands(s, {v, at.constant(s->ty, value(b))}), true;
