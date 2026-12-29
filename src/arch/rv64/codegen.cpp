@@ -45,6 +45,7 @@ struct FuncCode {
     FuncCodeCache::Code cached;
     bool handwritten = false, has_far_jumps = false;
     Vec<Pair<u32, u32>> code_words;
+    Vec<Pair<u32, u32>> as_written; // the words of inline assembly, each with 0 or with what its place is to be a multiple of
     void addr(u32 r, i32 index, i64 addend, bool is_string) {
         data.push_back({u32(a.pos()), index, addend, is_string, RelocKind::RvHi20});
         a.ins(lui(r, 0));
@@ -1545,7 +1546,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         AsmOp k = asm_kind(i);
         i64 arg = asm_arg(i);
         Vec<PMove> moves;
-        for (usize j = 0; j < i->ops.size() && j < 7; ++j) {
+        for (usize j = 0; j < i->ops.size() && j < 8; ++j) {
             i32 r = i32(k != AsmOp::Syscall ? A0 + j : j ? A0 + j - 1 : A7);
             moves.push_back({r, loc_of(i->ops[j]), i->ops[j]});
         }
@@ -1555,6 +1556,22 @@ class FuncGen : public LoopSteps<FuncGen> {
         switch (k) {
             case AsmOp::Syscall: a_.ins(ecall()); break;
             case AsmOp::Trap: a_.ins(ebreak()); break;
+            case AsmOp::Blob: {
+                const String& s = mod_.strings[arg];
+                u32 align = 0;
+                for (usize j = 0; j < s.size(); j += 4) {
+                    u32 w;
+                    std::memcpy(&w, s.data() + j, 4);
+                    if ((w & 3) != 3) {
+                        align = w >> 8;
+                        continue;
+                    }
+                    while (!optimized_ && align && a_.pos() % align) a_.ins(nop()); // else shorten() does it
+                    out_.as_written.push_back({u32(a_.pos()), exchange(align, 0u)});
+                    a_.ins(w);
+                }
+                break;
+            }
             case AsmOp::ClearCache: a_.ins(fence_i()); break;
             case AsmOp::FrameAddr: add_off(A0, SP, i64(lower_ + upper_)); break;
             case AsmOp::ReturnAddr: mem_access({true, true, false, 3, A0}, SP, i64(lower_)); break;
@@ -2304,7 +2321,8 @@ void shorten(FuncCode& fc) {
     const usize n = code.size();
     Vec<u32> at(n + 1, 0);
     Vec<u16> half(n, 0);
-    Vec<u8> whole(n, 0), aligned(n, 0);
+    Vec<u8> whole(n, 0), aligned(n, 0), stays(n, 0);
+    for (auto [p, align] : fc.as_written) stays[p / 4] = 1, aligned[p / 4] = u8(align);
     for (const DataFix& d : fc.data) whole[d.at / 4] = 1;
     for (const CallFix& c : fc.calls) whole[c.at / 4] = 1;
     for (usize k = 0; k < fc.code_words.size(); ++k) {
@@ -2312,18 +2330,19 @@ void shorten(FuncCode& fc) {
         whole[w] = 1;
         if (k && fc.code_words[k - 1].first / 4 + 1 == w) continue;
         for (usize j = 1; j <= 4; ++j) whole[w - j] = 1; // jump_table() knows how far away its table is
-        aligned[w - 4] = 1;
+        aligned[w - 4] = 4;
     }
     auto is_jump = [&](usize i) { return (code[i] & 0x7F) == 0x6F; };
     auto goes = [&](usize i) { return !whole[i] && ((code[i] & 0x7F) == 0x63 || is_jump(i)); };
     auto target = [&](usize i) { return usize(i64(i) + (is_jump(i) ? jump_offset(code[i]) : branch_offset(code[i])) / 4); };
     for (usize i = 0; i < n; ++i)
-        if (goes(i)) half[i] = is_jump(i) ? !(code[i] >> 7 & 31) : has_short_branch(code[i]);
+        if (stays[i]) continue;
+        else if (goes(i)) half[i] = is_jump(i) ? !(code[i] >> 7 & 31) : has_short_branch(code[i]);
         else if (!whole[i]) half[i] = u16(short_form(code[i]));
     for (bool again = true; again;) {
         u32 p = 0;
         for (usize i = 0; i < n; ++i) {
-            if (aligned[i]) p = (p + 3) & ~3u;
+            if (aligned[i]) p = (p + aligned[i] - 1) & ~(aligned[i] - 1u);
             at[i] = p;
             p += half[i] ? 2 : 4;
         }

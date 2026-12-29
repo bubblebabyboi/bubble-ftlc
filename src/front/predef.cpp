@@ -410,7 +410,8 @@ __BIGGEST_ALIGNMENT__ 16
 __riscv_xlen 64
 __riscv_flen 64
 __riscv_float_abi_double 1
-__riscv_cmodel_medlow 1
+__riscv_c 2000000
+__riscv_compressed 1
 __riscv_misaligned_avoid 1
 __riscv_arch_test 1
 __riscv_mul 1
@@ -434,7 +435,21 @@ __riscv_zicond 1000000
 __riscv_zba 1000000
 __riscv_zbb 1000000
 __riscv_zbs 1000000
-)";
+__riscv_zbc 1000000
+__riscv_zbkb 1000000
+__riscv_zbkx 1000000
+__riscv_zca 1000000
+__riscv_zcb 1000000
+__riscv_zcd 1000000
+__riscv_zknd 1000000
+__riscv_zkne 1000000
+__riscv_zknh 1000000
+)"
+#if defined(FTL_OS_BARE)
+    "__riscv_cmodel_medany 1\n";
+#else
+    "__riscv_cmodel_medlow 1\n";
+#endif
 static const char arch_int_macro[] = "__riscv";
 #elif defined(FTL_ARCH_WASM)
 static const char arch_macros[] = R"(__WCHAR_MAX__ 0x7fffffff

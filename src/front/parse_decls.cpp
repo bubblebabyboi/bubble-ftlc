@@ -5441,6 +5441,7 @@ void Parser::file_scope_asm() {
         usize sp = line.find_first_of(" \t");
         StringView dir = line.substr(0, sp), arg = sp == StringView::npos ? StringView() : trim(line.substr(sp));
         dir_name = dir;
+        if (target_is_rv64 && dir == ".option") continue; // how to write instructions, and FTLC decides that
         if (dir == ".text") {
             set_section(Text);
             continue;

@@ -3,6 +3,9 @@
 
 #include "front/parser_impl.h"
 
+#if defined(FTL_ARCH_RV64)
+#include "arch/rv64/rv64_asm.h"
+#endif
 namespace Ftl {
 
 Stmt* Parser::mk_stmt(StmtKind k, SrcLoc loc) {
@@ -235,6 +238,7 @@ Stmt* Parser::not_constant(Stmt* s, SrcLoc loc) {
 #include "arch/a64/parse_system.h"
 #elif defined(FTL_ARCH_RV64)
 #include "arch/rv64/parse_system.h"
+#include "arch/rv64/parse_block.h"
 #endif
 
 Stmt* Parser::asm_impossible_stmt(SrcLoc loc) {
@@ -347,6 +351,8 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
                 t = x64, known = true;
                 break;
             }
+    if constexpr (target_is_rv64)
+        if (!known) return rv64_block_asm(tmpl, outs, ins, clobbers, loc);
     if (!known) fatal(loc, "inline assembly for target {} is not supported by FTLC yet",
                       target_name());
     auto reg_of = [&](const Operand& op) -> String {
