@@ -3,6 +3,7 @@
 
 #pragma once
 #include "ir/builder.h"
+#include "ir/cfg.h"
 #include "ir/passes.h"
 #include "ir/util.h"
 
@@ -29,6 +30,7 @@ public:
             }
             join_stores(b);
         }
+        if (changed_) drop_dead(f_); // the allocator would count a dead store as a reader
         return changed_;
     }
 
