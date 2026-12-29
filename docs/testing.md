@@ -104,6 +104,13 @@ have tables, constants and calls that only show up while a function is optimized
 ftlc run -O2 tests/small.cpp reuse $after
 ```
 
+`threads` compiles the small programs with 1, 2, 4 and 8 threads and compares the bytes. One more program has headers that
+include each other by two paths, which decides whether its files can be read at the same time.
+
+```sh
+ftlc run -O2 tests/small.cpp threads $after
+```
+
 The small programs cannot show everything. Large functions, and groups of thousands of functions that call each other,
 only turn up in programs like SQLite. Before a pull request that changes how work is split over threads, also compare
 the output on the programs in [Benchmarks](benchmarks.md).
