@@ -22,6 +22,7 @@ static void* poke(void* p) { return usleep(20000), pthread_kill(*(pthread_t*)p, 
 static void on(int s) { got = s; }
 
 int main(int argc, char** argv) {
+    if (argc > 1) return printf("%s\n", argv[1]), 7;
     pthread_t t, me = pthread_self();
     char c, name[500], link[500], line[90];
     if (pipe(to) || pipe(back)) return 1;
@@ -49,6 +50,12 @@ int main(int argc, char** argv) {
     FILE* f = popen("echo from the shell; exit 3", "r");
     if (f) printf("%s", fgets(line, sizeof line, f)), status = pclose(f), printf("%d\n", WEXITSTATUS(status)), fflush(stdout);
     if ((f = popen("cat", "w"))) fprintf(f, "to the shell\n"), printf("%d\n", pclose(f));
+
+    int id = fork();
+    if (!id) for (;;) pause();
+    printf("%d ", kill(id, SIGTERM)), printf("%d ", waitpid(id, &status, 0) == id), printf("%d\n", WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM), fflush(stdout);
+    if (!(id = fork())) execl(argv[0], argv[0], "itself again", (char*)0), _exit(1);
+    printf("%d ", waitpid(id, &status, 0) == id), printf("%d\n", WEXITSTATUS(status));
 
     snprintf(name, sizeof name, "%s.data", argv[0]), snprintf(link, sizeof link, "%s.link", argv[0]); // next to the program
     struct stat a, b;

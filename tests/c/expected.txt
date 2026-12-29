@@ -638,6 +638,9 @@ from the shell
 3
 to the shell
 0
+0 1 1
+itself again
+1 7
 0 2000
 0 1 1 2000
 status 0

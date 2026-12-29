@@ -482,11 +482,14 @@ static void next_thread() {
     reserved = ~u64{0}, look_at = thread_count > 1 ? done + 1000 : ~u64{0};
     signals();
 }
+static std::vector<int> children; // the processes that this one has made
 static int new_thread(u64 flags) {
     fflush(stdout);
     if (!(flags & 0x10000)) { // a process of its own. It has a copy of the memory even where Linux would share it.
         const int id = fork();
+        if (id > 0) children.push_back(id);
         if (id) return id < 0 ? -11 : id;
+        children.clear();
         threads[0] = threads[now], threads[0].id = getpid(), now = 0, thread_count = 1;
         if (x[11]) x[2] = x[11];
         return 0;
@@ -571,12 +574,16 @@ static void linux_call() {
         case 260: {
             int s = 0;
             const int id = waitpid(int(x[10]), &s, int(x[12]) & 3);
+            if (id > 0 && !WIFSTOPPED(s)) std::erase(children, id); // the number may soon be another program's
             if (id > 0 && x[11]) put(x[11], u64(s), 4);
             return result(id);
         }
         case 129: case 131: { // kill, tgkill
             const bool one = x[17] == 131;
             const u64 s = x[one ? 12 : 11];
+            // Signals with the same number on both systems. A child that the simulator runs ends even when it has a handler.
+            const bool same = s < 16 && s != 7 && s != 10 && s != 12;
+            if (!one && same && std::find(children.begin(), children.end(), int(x[10])) != children.end()) return result(kill(int(x[10]), int(s)));
             u32 k = 0;
             while (k < thread_count && !(one ? threads[k].id == int(x[11]) : int(x[10]) == getpid() && !(threads[k].masked >> (s - 1) & 1))) ++k;
             if (k == thread_count && !one && int(x[10]) == getpid()) k = 0;
