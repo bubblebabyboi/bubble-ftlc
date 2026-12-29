@@ -15,7 +15,7 @@ inline bool one_shift_add(i64 k) { return k == 3 || k == 5 || k == 9; } // sh1ad
 // Products of 32 bits stay, slliw and addw for them brought nothing, but for those a loop waits for: h = h * 33 + c.
 class Products {
 public:
-    explicit Products(Function& f) : f_(f) {}
+    Products(Function& f, const UseLists& uses) : f_(f), uses_(uses) {}
 
     // Needs loop depths.
     bool run() {
@@ -32,7 +32,8 @@ public:
                 if (i->op != Op::Mul || i->dead || !i->ops[1]->is_const() || (i->ty != Ty::I64 && !contains(circular_, i))) continue;
                 const usize before = b->insts.size();
                 IRBuilder ib = IRBuilder(f_).before(i);
-                changed |= split(i, i->ty == Ty::I32 ? i64(i32(i->ops[1]->imm)) : i->ops[1]->imm, ib);
+                const i64 k = i->ty == Ty::I32 ? i64(i32(i->ops[1]->imm)) : i->ops[1]->imm;
+                changed |= split(i, k, ib) || split_scaled(i, k, ib);
                 at += b->insts.size() - before;
             }
         return changed;
@@ -40,6 +41,7 @@ public:
 
 private:
     Function& f_;
+    const UseLists& uses_;
     Vec<const Inst*> circular_, seen_; // products that the next turn of a loop waits for
 
     // Whether `v` is made from `p`, which stands for what the turn before made. Products on the way are noted.
@@ -53,6 +55,17 @@ private:
         return leads;
     }
 
+    // x * 200 that is only added to something: x * 25 takes two instructions, and times 8 is part of the addition.
+    bool split_scaled(Inst* i, i64 k, IRBuilder& ib) {
+        const u32 zeros = k > 0 ? u32(std::countr_zero(u64(k))) : 0;
+        const auto users = uses_.of(i);
+        const auto adds = [](const Inst* u) { return u->op == Op::Add && u->ty == Ty::I64 && u->ops[0] != u->ops[1] && !u->ops[1]->is_const(); };
+        if (i->ty != Ty::I64 || zeros - 1 > 2 || !std::ranges::all_of(users, adds) || !split(i, k >> zeros, ib)) return false;
+        IRBuilder behind = IRBuilder(f_).at_index(i->block, i->block->index_of(i) + 1);
+        Inst* scaled = behind.make(Op::Shl, Ty::I64, {i, behind.constant(Ty::I64, zeros)});
+        for (Inst* u : users) set_operand(u, u->ops[1] == i, scaled);
+        return true;
+    }
     // The low half of a product goes before the high one: the carry waits for it.
     static bool low_first(Block* b, usize at) {
         const Inst* high = b->insts[at];

@@ -409,13 +409,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         std::memcpy(img.code + at, &w, 4);
     };
     auto patch_i32 = [&](u32 at, i64 v, const char* what) {
-        if (v != i32(v)) fatal("{} too large for 32-bit addressing", what);
+        if (v != i32(v) && !(target_os_bare && v == u32(v))) fatal("{} too large for 32-bit addressing", what); // RISC-V reads them with lwu
         patch32(at, u32(v));
-    };
-    auto patch_place = [&](u32 at, i64 in_text) { // the address of a place in the code
-        const u64 v = image_base + text_off + u64(in_text);
-        if constexpr (target_is_rv64) patch32(at, u32(v)); // read as an unsigned number
-        else patch_i32(at, i64(v), "text");
     };
     u64 rv_high[32] = {}; // what the last auipc has put into each register
     for (const Reloc& r : img.relocs) {
@@ -548,14 +543,15 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             case RelocKind::TableAbs32: {
                 i64 pos = r.kind == RelocKind::FuncAbs32 ? r.func->text_pos : r.func->table_pos;
                 if (pos < 0) fatal("internal: table entry of unemitted function '{}'", r.func->name);
-                patch_place(r.at, pos);
+                patch_i32(r.at, i64(image_base + text_off + u64(pos)), "text");
                 break;
             }
             case RelocKind::Abs32Code:
                 if (img.pie)
                     fatal("an asm block uses the absolute address of a label, which -pie does not allow: make it rip-relative or "
                           "link with -no-pie");
-                patch_place(r.at, r.addend);
+                if constexpr (target_is_rv64) patch32(r.at, u32(image_base + text_off + u64(r.addend))); // read as an unsigned number
+                else patch_i32(r.at, i64(image_base + text_off + u64(r.addend)), "text");
                 break;
             case RelocKind::TpOff32:
             case RelocKind::Rel32:
