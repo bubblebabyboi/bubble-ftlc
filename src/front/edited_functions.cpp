@@ -22,7 +22,9 @@ void Parser::note_name(u32 name, usize at) {
 void Parser::note_declarator(u32 name, Type* ty, const DeclSpec& ds) {
     LexResult::AttrRec attrs = attrs_in(ds.from, pos_);
     attrs.at = 0, attrs.fn &= u16(~FnAttr::NoInline);
-    if (const Entry* e = !ds.is_inline && !ds.is_typedef && attrs == LexResult::AttrRec{} ? lookup(name) : nullptr) {
+    const bool plain = !ds.is_inline && !ds.is_typedef && !ds.align && attrs == LexResult::AttrRec{}
+        && (is(Tok::Semi) || is(Tok::Assign) || is(Tok::LBrace));
+    if (const Entry* e = plain ? lookup(name) : nullptr) {
         if (e->kind == EntryKind::Var && !c_decl_const_ && same_type(static_cast<Var*>(e->p)->ty, ty)) return;
         Type* before = e->kind == EntryKind::Func ? static_cast<Func*>(e->p)->ty : nullptr;
         if (before && !before->noproto && same_type(before, ty)) return;

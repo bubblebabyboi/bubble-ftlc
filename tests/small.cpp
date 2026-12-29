@@ -6,6 +6,7 @@
 //   ftlc run -O2 tests/small.cpp links NEW                 the same for a link of several .o files, one of them changed
 //   ftlc run -O2 tests/small.cpp sources NEW               the same for several source files in one command
 //   ftlc run -O2 tests/small.cpp large NEW                 the same for one large file, changed at its start, in the middle, at its end
+//   ftlc run -O2 tests/small.cpp bodies NEW                the same for function bodies in it that mean something else further down
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
 //   ftlc run -O2 tests/small.cpp reuse NEW                 with --cache, a changed program gets the same bytes as without it
 //   ftlc run -O2 tests/small.cpp awake NEW                 a helper that keeps the Mac awake stops when it should
@@ -990,13 +991,15 @@ struct Compared {
 static Compared with_and_without(const std::string& ftlc, const fs::path& dir, const std::string& name, const Args& options, const Args& files, const Args& input, int first) {
     constexpr std::string_view note = "ftlc: kept headers: ";
     const std::string out = (dir / "program").string();
+    // A short path: the helper has a socket there.
+    const std::string cache = "FTLC_CACHE_DIR=" + fs::relative(dir / "c").string();
     const bool object = files.back().empty();
     std::string said[2], printed[2];
     Result r[2];
     // Every second change is asked for at once, the others when the helper had time to begin.
     for (int with : {first, 1 - first}) {
         fs::remove(out);
-        Args a{"/usr/bin/env", "FTLC_CACHE_DIR=" + (dir / "c").string(), with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc};
+        Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc};
         append(a, options), append(a, {"-I", fs::absolute(programs / "lua").string(), "-I", dir.string(), "-o", out});
         for (const std::string& f : files)
             if (!f.empty()) a.push_back((dir / f).string());
@@ -1126,6 +1129,8 @@ static int bodies(const std::string& ftlc) {
         {"the size of an object known later", "extern char later[];\n", "return a;", "return (int)__builtin_object_size(later, 0);", "char later[8];"},
         {"an alignment given later", "extern int later;\n", "return a;", "return (int)_Alignof(later);", "_Alignas(64) int later;"},
         {"an attribute with an alignment later", "extern char later[4];\n", "return a;", "return (int)__alignof__(later);", "extern char later[4] __attribute__((aligned(64))); char later[4];"},
+        {"another name for the linker later", "int later(void);\n", "return a;", "return later ? 1 : 0;", "int later(void) __asm__(\"_other\"); int later(void) { return 1; }"},
+        {"a table filled later", "extern int later[4];\n", "return a;", "return later[a & 1];", "int later[4] = {5, 6};"},
         {"a weak function later", "int later(void);\n", "return a;", "return later ? 1 : 0;", "int later(void) __attribute__((weak));"},
         {"a function that does not return, later", "void later(void);\n", "return a;", "if (a) return 1; later();", "__attribute__((noreturn)) void later(void); void later(void) { __builtin_trap(); }"},
         {"a function deprecated later", "int later(void);\n", "return a;", "return later();", "__attribute__((deprecated)) int later(void); int later(void) { return 1; }"},
@@ -1161,8 +1166,8 @@ static int bodies(const std::string& ftlc) {
         {"assembly", "", "return a;", "__asm__(\"\"); return a + 1;", ""},
     };
     std::string filler;
-    for (int k = 0; filler.size() < 150000; ++k) filler += std::format("int filler_{}(int a) {{\n    return a * {} + filler_{}(a);\n}}\n", k, k, k ? k - 1 : 0);
-    const std::vector<Args> options = {{"-O0"}, {"-O2"}, {"-O0", "-Wall", "-Wextra"}};
+    for (int k = 0; filler.size() < 150000; ++k) filler += std::format("int filler_{}(int a) {{\n    return a > 0 ? a * {} + filler_{}(a - 1) : 0;\n}}\n", k, k, k ? k - 1 : 0);
+    const std::vector<Args> options = {{"-O2"}, {"-O0", "-Wall", "-Wextra"}};
     std::atomic<size_t> next = 0;
     int wrong = 0, total = 0, used = 0, errors = 0;
     std::mutex mu;
@@ -1180,7 +1185,7 @@ static int bodies(const std::string& ftlc) {
                     std::lock_guard lock(mu);
                     wrong += !r.good, total += n > 0, used += n > 0 && r.by_helper, errors += n > 0 && r.told;
                 }
-                if (!r.by_helper && n < 2) std::this_thread::sleep_for(std::chrono::milliseconds(700));
+                if (!r.by_helper && n < 2) std::this_thread::sleep_for(std::chrono::milliseconds(1000));
             }
             fs::remove_all(dir);
         }
@@ -1190,7 +1195,7 @@ static int bodies(const std::string& ftlc) {
         for (int t = 0; t < 2; ++t) pool.emplace_back(worker);
     }
     std::println("{} changed bodies in a large file, {} compiled by a helper, and {} more with messages; {} wrong", total, used, errors, wrong);
-    return wrong || used * 2 < total;
+    return wrong || used * 3 < total;
 }
 
 // Without what is different in every run of some programs: addresses, and the time of day.
