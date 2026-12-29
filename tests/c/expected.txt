@@ -160,6 +160,11 @@ status 0
 integers 4b055890bc7aba21
 floats f9fbc5c579197cf4
 status 0
+== copy
+structs a0520cad4a92126a
+packed 581bbb2efd3d9e37
+memory 5e9534c1c6a91145
+status 0
 == div i8
 two numbers 30ae3d0536586653
 constants 057972d0b98e595a
@@ -197,6 +202,9 @@ extend 162be037396bb2a3
 status 0
 == far
 far 257a071e58806c80
+status 0
+== far_call
+far_call dfedf5bf1ff46cd6
 status 0
 == fields
 fields a445528481a04726
@@ -414,6 +422,13 @@ status 0
 two numbers 09717d4d2bc92ce4
 constants 5451ed89c38b86c0
 status 0
+== nan_bits
+known 98bb6455b2f6bb4e
+not known b6fb2f1674a2f116
+status 0
+== odd_shapes
+odd_shapes 342ce792bba680c4
+status 0
 == overflow i8
 overflow a22eeff59543b2a3
 status 0
@@ -437,9 +452,6 @@ overflow 991d8ac44fb97f6a
 status 0
 == overflow u64
 overflow b771d33429456157
-status 0
-== odd_shapes
-odd_shapes 342ce792bba680c4
 status 0
 == packed u16
 packed 880e40c7672e39be
@@ -611,6 +623,23 @@ volatile 5412a9c8a4a01934
 status 0
 == volatile double
 volatile 5412a9c8a4a01934
+status 0
+== waits
+0 0 1
+1 1 a
+1 1 b
+1 1 c
+0 1
+0 0
+1 1
+lmnop
+-1 1 1
+from the shell
+3
+to the shell
+0
+0 2000
+0 1 1 2000
 status 0
 == wide __int128
 128 bits f0d87b23663bc129
