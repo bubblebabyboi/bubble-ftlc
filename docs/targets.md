@@ -42,6 +42,7 @@ stack and the trap vector, clears `.bss` and calls `main`.
 - Inline assembly can have several instructions, labels, integer and float operands and any number of results. It knows the base
   instructions, `M`, `Zba`, `Zbb`, the scalar crypto instructions, most float instructions and all CSRs. A block may change `t0` to `t6`,
   `a0` to `a7` and the float registers that a call may change.
+- The SDK's options `-T`, `-nostdlib`, `-nostartfiles`, `-nodefaultlibs` and `-ffreestanding` are accepted.
 - The clock counts cycles at 100 MHz, as the SDK assumes. The stack has the last 8 MB of the 128 MB, and nothing notices when it overflows.
 
 What does not work:
