@@ -864,7 +864,7 @@ int sigaction(int sig, const struct sigaction* act, struct sigaction* old) {
       __ftl_sig_infos[sig] = (void*)act->sa_sigaction, __ftl_sig_actions[sig] = __ftl_sig_info;
       h = (__sighandler_t)1L;
     }
-    long r = __ftl_sig_set(sig, h, act->sa_flags, act->sa_mask.__bits[0], &kernel[0], 0, &kernel[3]);
+    long r = __ftl_sig_set(sig, h, act->sa_flags, act->sa_mask.__bits[0], &kernel[0], 0, &kernel[__FTL_SIG_MASK_WORD]);
     if (r < 0) {
       errno = (int)-r;
       return -1;
@@ -876,14 +876,13 @@ int sigaction(int sig, const struct sigaction* act, struct sigaction* old) {
       errno = (int)-r;
       return -1;
     }
-    kernel[3] = kernel[__FTL_SIG_MASK_WORD];
   }
   if (old) {
     memset(old, 0, sizeof *old);
     if (kernel[0] > 1 && (prev_flags & 4)) old->sa_sigaction = prev_a;
     else old->sa_handler = __ftl_sig_seen(sig, kernel[0], prev_h);
     old->sa_flags = kernel[0] > 1 || act ? prev_flags : (int)(kernel[1] & ~0x04000004UL) | (prev_flags & 4);
-    old->sa_mask.__bits[0] = kernel[3];
+    old->sa_mask.__bits[0] = kernel[__FTL_SIG_MASK_WORD];
   }
   return 0;
 }
