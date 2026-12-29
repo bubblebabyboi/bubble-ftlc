@@ -38,6 +38,8 @@ struct CallFix {
     u32 at;
     Function* target;
 };
+// A call has one instruction and reaches 1 MB, or two (auipc, jalr) and reaches everything.
+bool reaches_all(const u8* call) { return (*call & 0x7F) == 0x17; }
 struct FuncCode {
     Asm a;
     Vec<DataFix> data;
@@ -2044,9 +2046,17 @@ class FuncGen : public LoopSteps<FuncGen> {
         }
     }
     // A branch reaches 4 KB: one with farther to go becomes the opposite branch over a jump. A jump reaches 1 MB: beyond that it is two
-    // instructions that go through a register.
+    // instructions that go through a register. So is a call that lies 1 MB or more before the end of the function: behind that the linker
+    // puts its long jumps (lay_out), one to each function that is far away.
     void reach() {
         Vec<u32> far; // those to change, in order
+        usize behind = 8 * out_.calls.size();
+        if (a_.pos() + behind >= 1 << 20) {
+            Vec<const Function*> callees;
+            for (const CallFix& c : out_.calls) callees.push_back(c.target);
+            sort(callees);
+            behind = 8 * usize(std::unique(callees.begin(), callees.end()) - callees.begin());
+        }
         auto too_far = [&](const Fix& x) {
             const i64 off = i64(block_pos_[x.block]) - i64(x.at);
             return x.kind == Fix::Branch ? !branch_reaches(off) : x.kind == Fix::Jump && !jump_reaches(off);
@@ -2055,6 +2065,8 @@ class FuncGen : public LoopSteps<FuncGen> {
             far.clear();
             for (Fix& x : fixes_)
                 if (too_far(x)) far.push_back(u32(x.at));
+            for (const CallFix& c : out_.calls)
+                if (a_.pos() + behind - c.at >= 1 << 20 && !reaches_all(reinterpret_cast<const u8*>(&a_.code[c.at / 4]))) far.push_back(c.at);
             if (far.empty()) return;
             sort(far);
             auto moved = [&](usize at) { return at + 4 * usize(std::ranges::lower_bound(far, at) - far.begin()); };
@@ -2066,8 +2078,9 @@ class FuncGen : public LoopSteps<FuncGen> {
                 const bool jump = (code.back() & 0x7F) == 0x6F;
                 if (jump && k)
                     if (u32& over = code[code.size() - 2]; (over & 0x7F) == 0x63 && branch_offset(over) == 8) over = (over & 0x01FFF07F) | b_off(12);
-                code.back() = jump ? auipc(S0, 0) : (code.back() ^ 1u << 12) | b_off(8);
-                code.push_back(jump ? jalr(ZERO, S0, 0) : jal(ZERO));
+                const u32 back = code.back() >> 7 & 31, by = back ? back : S0;
+                code.back() = jump ? auipc(by, 0) : (code.back() ^ 1u << 12) | b_off(8);
+                code.push_back(jump ? jalr(back, by, 0) : jal(ZERO));
                 ++next;
             }
             a_.code = std::move(code);
@@ -2324,7 +2337,7 @@ void shorten(FuncCode& fc) {
     Vec<u16> half(n, 0);
     Vec<u8> whole(n, 0), aligned(n, 0);
     for (const DataFix& d : fc.data) whole[d.at / 4] = 1;
-    for (const CallFix& c : fc.calls) whole[c.at / 4] = 1;
+    for (const CallFix& c : fc.calls) whole[c.at / 4] = whole[c.at / 4 + reaches_all(reinterpret_cast<const u8*>(&code[c.at / 4]))] = 1;
     for (usize k = 0; k < fc.code_words.size(); ++k) {
         const usize w = fc.code_words[k].first / 4;
         whole[w] = 1;
@@ -2497,6 +2510,11 @@ struct Layout {
     Vec<Vec<IR::Function*>> far;
     usize size = 0;
 };
+template <class F>
+static void for_each_short_call(const FuncCode& fc, F&& fn) {
+    for (const CallFix& c : fc.calls)
+        if (!reaches_all(reinterpret_cast<const u8*>(fc.a.code.data()) + c.at)) fn(c);
+}
 static Layout lay_out(const IR::Module& m, usize entry, i64 reach) {
     Layout l;
     usize n = m.funcs.size();
@@ -2514,9 +2532,10 @@ static Layout lay_out(const IR::Module& m, usize entry, i64 reach) {
     place();
     if (i64(4 * l.size) < reach) return l;
     for (usize k = 0; k < n; ++k)
-        for (const CallFix& c : static_cast<const FuncCode*>(m.funcs[k]->code)->calls)
+        for_each_short_call(*static_cast<const FuncCode*>(m.funcs[k]->code), [&](const CallFix& c) {
             if (std::abs(c.target->text_pos - m.funcs[k]->text_pos - c.at) >= reach && !contains(l.far[k], c.target))
                 l.far[k].push_back(c.target);
+        });
     place();
     return l;
 }
@@ -2544,8 +2563,9 @@ void Executable::write(const char* path) {
         l = lay_out(m, text.size(), reach);
         fits = true;
         for (usize k = 0; k < m.funcs.size() && fits; ++k)
-            for (const CallFix& c : static_cast<const FuncCode*>(m.funcs[k]->code)->calls)
+            for_each_short_call(*static_cast<const FuncCode*>(m.funcs[k]->code), [&](const CallFix& c) {
                 if (!jump_reaches(c.target->text_pos - m.funcs[k]->text_pos - c.at) && !contains(l.far[k], c.target)) fits = false;
+            });
     }
     text.reserve(l.size);
     for (usize k = 0; k < m.funcs.size(); ++k) {
@@ -2561,13 +2581,16 @@ void Executable::write(const char* path) {
         text.insert(text.end(), fc.a.code.begin(), fc.a.code.end());
         add(base, fc.data, f);
         for (const CallFix& c : fc.calls) {
+            u8* at = reinterpret_cast<u8*>(text.data()) + base + c.at;
             auto far = std::ranges::find(l.far[k], c.target);
-            if (far == l.far[k].end()) call(base + c.at, c.target, RelocKind::RvJal);
+            if (reaches_all(at)) call(base + c.at, c.target, RelocKind::RvCall);
+            else if (far == l.far[k].end()) call(base + c.at, c.target, RelocKind::RvJal);
             else {
-                u8* at = reinterpret_cast<u8*>(text.data()) + base + c.at;
+                const i64 off = i64(jumps + 8 * usize(far - l.far[k].begin())) - i64(base + c.at);
+                if (!jump_reaches(off)) fatal("internal: a RISC-V call does not reach");
                 u32 w;
                 std::memcpy(&w, at, 4);
-                w |= j_off(i64(jumps + 8 * usize(far - l.far[k].begin())) - i64(base + c.at));
+                w |= j_off(off);
                 std::memcpy(at, &w, 4);
             }
         }
