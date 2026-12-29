@@ -6,21 +6,29 @@
 
 namespace Ftl {
 
-void* AstArena::refill(usize size, usize align) {
-    usize chunk = size + align > arena_chunk_size ? size + align : arena_chunk_size;
-    void* m = new_arena_chunk(chunk);
-    chunks.push_back({m, chunk});
-    cur = reinterpret_cast<usize>(m);
-    end = cur + chunk;
-    usize p = (cur + align - 1) & ~(align - 1);
-    cur = p + size;
+// The syntax tree of all threads.
+static Vec<Pair<void*, usize>> ast_blocks;
+static Mutex ast_mutex;
+
+void* ast_new_block(usize size, usize align) {
+    usize bytes = size + align > arena_chunk_size ? size + align : arena_chunk_size;
+    void* m = new_arena_chunk(bytes);
+    {
+        Guard lock(ast_mutex);
+        ast_blocks.push_back({m, bytes});
+    }
+    ThreadState& t = this_thread();
+    usize p = (reinterpret_cast<usize>(m) + align - 1) & ~(align - 1);
+    t.ast_at = p + size;
+    t.ast_end = reinterpret_cast<usize>(m) + bytes;
     return reinterpret_cast<void*>(p);
 }
 void release_ast(bool optimize) {
     // Without optimization the rest of the compile needs about half as much memory.
-    const usize count = ast_arena.chunks.size(), first = optimize ? 0 : count / 2;
-    for (usize k = 0; k < count; ++k) release_arena_chunk(ast_arena.chunks[k].first, ast_arena.chunks[k].second, k >= first);
-    ast_arena = AstArena{};
+    const usize count = ast_blocks.size(), first = optimize ? 0 : count / 2;
+    for (usize k = 0; k < count; ++k) release_arena_chunk(ast_blocks[k].first, ast_blocks[k].second, k >= first);
+    ast_blocks.clear();
+    this_thread().ast_at = this_thread().ast_end = 0;
 }
 Vec<Expr*>* Expr::copy_list(const Vec<Expr*>& v) { return new (ast_alloc(sizeof(Vec<Expr*>), alignof(Vec<Expr*>))) Vec<Expr*>(v); }
 Vec<Expr*>& Expr::args_slow() {

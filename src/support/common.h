@@ -180,6 +180,7 @@ struct ThreadState {
     TrialNames* trial_names;
     UndoLog undo_log;
     Arena arena;
+    usize ast_at, ast_end;  // the rest of this thread's block for the syntax tree: ast_alloc()
     ThreadHeap heap;
 };
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)

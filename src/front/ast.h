@@ -530,16 +530,12 @@ struct Stmt;
 inline const Vec<Expr*> no_exprs;
 inline const Vec<Stmt*> no_stmts;
 
-struct AstArena {
-    usize cur = 0, end = 0;
-    Vec<Pair<void*, usize>> chunks;
-    void* refill(usize size, usize align);
-};
-inline AstArena ast_arena;
+void* ast_new_block(usize size, usize align);
 inline void* ast_alloc(usize size, usize align) {
-    usize p = (ast_arena.cur + align - 1) & ~(align - 1);
-    if (p + size > ast_arena.end) return ast_arena.refill(size, align);
-    ast_arena.cur = p + size;
+    ThreadState& t = this_thread();
+    usize p = (t.ast_at + align - 1) & ~(align - 1);
+    if (p + size > t.ast_end) return ast_new_block(size, align);
+    t.ast_at = p + size;
     return reinterpret_cast<void*>(p);
 }
 void release_ast(bool optimize);
