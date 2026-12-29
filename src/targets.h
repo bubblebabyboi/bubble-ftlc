@@ -140,6 +140,7 @@ inline constexpr bool target_threads_long_paths = per_arch(false, false, false, 
 // A wrong guess at a branch costs much more than a load from the cache: a load may move in front of the branch that decides on it.
 inline constexpr bool target_reads_ahead = per_arch(false, false, false, true);
 inline constexpr bool target_has_int_min_max = per_arch(false, false, false, true); // in one cycle, so never a branch
+inline constexpr bool target_moves_offsets_out = per_arch(false, false, false, true); // outer_offsets.cpp
 inline constexpr bool target_joins_returns = per_arch(false, false, false, true); // ifconvert.cpp: two returns are a choice, too
 inline constexpr bool target_walks_indices = per_arch(false, false, false, true); // walk_indices.cpp, before loops are unrolled
 inline constexpr bool target_follows_indexed_globals = per_arch(false, false, false, true); // constants.cpp: a[i] does not take the address of a

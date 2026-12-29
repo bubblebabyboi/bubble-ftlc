@@ -228,6 +228,7 @@ bool split_copy_words(Function& f);
 bool forward_stores_through_joins(Function& f);
 bool join_loads(const Module& m, Function& f);
 bool walk_indices(Function& f);
+bool outer_offsets(Function& f);
 bool spread_dispatch(Function& f);
 bool phi_join_reloads(Function& f, bool loops);
 bool load_through_alloca_phis(Function& f);

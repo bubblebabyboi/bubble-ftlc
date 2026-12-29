@@ -610,10 +610,48 @@ class FuncGen : public LoopSteps<FuncGen> {
             if (end_pointers(nullptr).run()) eliminate_dead_code(f_), f_.cross_valid = uses_fresh_ = false;
             simplify_steps();
             rebase_steps();
-            if (Products(f_).run()) f_.cross_valid = false;
+            refresh_uses();
+            if (Products(f_, uses_).run()) f_.cross_valid = uses_fresh_ = false;
+            split_far_offsets();
             sink_frame_addresses();
             place_constants();
         }
+    }
+    // An offset beyond the 12 bits of a load: its upper part is added first, once for all the fields around it.
+    void split_far_offsets() {
+        refresh_uses();
+        struct Base {
+            Inst *x;
+            i64 high;
+            usize readers = 0;
+            Vec<Inst*> made = {};
+        };
+        Vec<Base> bases;
+        auto far = [&](const Inst* i) {
+            if (i->dead || i->op != Op::Add || i->ty != Ty::I64 || i->ops[1]->op != Op::Const || usize(i->id) + 1 >= uses_.start.size()) return false;
+            const i64 off = i->ops[1]->imm;
+            return !fits12(off) && off == i32(off) && i->ops[0]->op != Op::Alloca && !tls_global(i->ops[0])
+                && any_of(uses_[i->id], [&](const Inst* u) { return mem_user(u, i); });
+        };
+        auto base_of = [&](const Inst* i) -> Base& {
+            const i64 high = (i->ops[1]->imm + 0x800) & ~i64{0xFFF};
+            auto b = std::ranges::find_if(bases, [&](const Base& y) { return y.x == i->ops[0] && y.high == high; });
+            return b != bases.end() ? *b : bases.emplace_back(Base{i->ops[0], high});
+        };
+        for (const Inst* i : insts_of(f_))
+            if (far(i)) ++base_of(i).readers;
+        for (Block* b : f_.blocks)
+            for (usize k = 0; k < b->insts.size(); ++k) {
+                Inst* i = b->insts[k];
+                if (!far(i)) continue;
+                Base& base = base_of(i);
+                if (base.x->op == Op::GlobalAddr && base.readers < 2) continue; // `lui` and the load reach it
+                auto known = std::ranges::find_if(base.made, [&](const Inst* y) { return dom(y->block, b); });
+                IRBuilder at = IRBuilder(f_).at(b, k);
+                Inst* sum = known != base.made.end() ? *known : base.made.emplace_back(at.offset(base.x, base.high));
+                set_operands(i, {sum, at.constant(Ty::I64, i->ops[1]->imm - base.high)});
+            }
+        if (!bases.empty()) f_.cross_valid = uses_fresh_ = false;
     }
     void place_constants() {
         if (f_.blocks.size() < 2) return;
@@ -786,7 +824,7 @@ class FuncGen : public LoopSteps<FuncGen> {
             case Op::Phi:
             case Op::Call:
             case Op::Ret: return true;
-            case Op::Add: return fits12(v);
+            case Op::Add: return fits12(v) || sums_global(u);
             case Op::Sub: return second && v != -2048 && fits12(v);
             case Op::And: return fits12(v) || std::has_single_bit(~u64(v)) || zero_extends(v) || (low_ones(v) && !u->block->loop_depth);
             case Op::Or:
@@ -870,6 +908,12 @@ class FuncGen : public LoopSteps<FuncGen> {
     }
     static bool low_ones(i64 v) { return v > 0 && std::has_single_bit(u64(v) + 1); }
     static bool zero_extends(i64 v) { return v == 0xFFFF || v == 0xFFFFFFFF; }
+    // A global and an offset that no load has a place for are one address, made in two instructions.
+    bool sums_global(const Inst* u) const {
+        const Inst *g = u->ops[0], *k = u->ops[1];
+        return optimized_ && u->op == Op::Add && u->ty == Ty::I64 && g->op == Op::GlobalAddr && g->imm >= 0 && !tls_global(g) && k->op == Op::Const
+            && !fits12(k->imm) && k->imm == i32(k->imm);
+    }
     bool tls_global(const Inst* g) const { return g->op == Op::GlobalAddr && g->imm >= 0 && mod_.globals[g->imm].tls; }
     static bool cond_reader(const Inst* u, const Inst* i) {
         return u->op == Op::CondBr || (u->op == Op::Select && u->ops[0] == i && u->ops[1] != i && u->ops[2] != i);
@@ -952,7 +996,10 @@ class FuncGen : public LoopSteps<FuncGen> {
         Inst* x = i->ops.empty() ? nullptr : i->ops[0];
         switch (i->op) {
             case Op::Add: {
-                if (skip_[x->id] == Fold::Page) return fold_reader(i, Fold::Address);
+                if (skip_[x->id] == Fold::Page) {
+                    if (uses_[x->id].size() == 1 && offsets_global(i, x)) fold_reader(i, Fold::Address);
+                    return; // else the sum has a register of its own
+                }
                 if (i->ty != Ty::I64 || x == i->ops[1] || i->ops[1]->op != Op::Const || !fits12(i->ops[1]->imm)) return;
                 if (skip_[x->id] != Fold::None && x->op != Op::Alloca) return;
                 if (std::ranges::all_of(users, [&](Inst* u) { return near(u) && mem_user(u, i); })) fold_reader(i, Fold::Address);
@@ -963,6 +1010,7 @@ class FuncGen : public LoopSteps<FuncGen> {
                 if (tls_global(i) ? std::ranges::all_of(users, [&](Inst* u) { return near(u) && mem_user(u, i); })
                                   : users.size() == 1 && users[0]->block == i->block && (mem_user(users[0], i) || offsets_global(users[0], i)))
                     skip_[i->id] = Fold::Page;
+                else if (!tls_global(i) && std::ranges::all_of(users, [&](Inst* u) { return sums_global(u); })) skip_[i->id] = Fold::Page;
                 else if (!tls_global(i) && !target_os_bare) page_only_[i->id] = std::ranges::all_of(users, [&](Inst* u) { return mem_user(u, i); });
                 return;
             }
@@ -1880,6 +1928,10 @@ class FuncGen : public LoopSteps<FuncGen> {
             a_.ins(n->op == Op::Const ? bexti(d, a, u32(n->imm) & (w ? 31 : 63)) : alu(Alu::Bext, false, d, a, R(n, S1)));
             return done(i, d);
         }
+        if (sums_global(i)) {
+            const u32 d = D(i, S0);
+            return out_.addr(d, i32(x->imm), y->imm, false), done(i, d);
+        }
         if (is_commutative(op) && ((x->op == Op::Const && y->op != Op::Const) || skip_[x->id] == Fold::Operand)) std::swap(x, y);
         u32 d = D(i, S0);
         if (skip_[y->id] == Fold::Operand) {
@@ -2628,6 +2680,8 @@ void shorten(FuncCode& fc) {
     Vec<u16> out(at[n] / 2, u16(short_form(nop())));
     if (out.size() % 2) out.push_back(u16(short_form(nop())));
     for (usize i = 0; i < n; ++i) {
+        if (i) // the space before a loop is run through: as few instructions as possible
+            for (u32 p = at[i - 1] + (half[i - 1] ? 2 : 4); p + 4 <= at[i]; p += 4) out[p / 2] = u16(nop()), out[p / 2 + 1] = u16(nop() >> 16);
         u32 w = half[i] ? half[i] : code[i];
         if (goes(i)) {
             const i32 off = i32(at[target(i)] - at[i]);

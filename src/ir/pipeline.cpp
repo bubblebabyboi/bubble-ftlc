@@ -540,6 +540,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (target_reads_ahead && if_convert(f, false, false, false, true)) simplify_cfg(f), simplify(f), eliminate_dead_code(f);
         if (duplicate_small_joins(f)) fold_constant_branches(f);
         merge_select_diamonds(f);
+        if (target_moves_offsets_out && outer_offsets(f)) local_value_numbering(m, f), eliminate_dead_code(f);
         if (target_joins_loads && join_loads(m, f)) local_value_numbering(m, f), simplify(f), eliminate_dead_code(f);
         if (!target_reads_ahead) branch_loaded_steps(f);
         branch_recurrent_selects(f);
