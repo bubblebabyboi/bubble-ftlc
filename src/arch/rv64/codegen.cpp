@@ -869,7 +869,7 @@ class FuncGen : public LoopSteps<FuncGen> {
                 if (tls_global(i) ? std::ranges::all_of(users, [&](Inst* u) { return near(u) && mem_user(u, i); })
                                   : users.size() == 1 && users[0]->block == i->block && (mem_user(users[0], i) || offsets_global(users[0], i)))
                     skip_[i->id] = Fold::Page;
-                else if (!tls_global(i)) page_only_[i->id] = std::ranges::all_of(users, [&](Inst* u) { return mem_user(u, i); });
+                else if (!tls_global(i) && !target_os_bare) page_only_[i->id] = std::ranges::all_of(users, [&](Inst* u) { return mem_user(u, i); });
                 return;
             }
             case Op::Trunc:
@@ -2210,7 +2210,7 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
     Hand h{a};
     const String& n = f->name;
     if (n == "setjmp" || n == "sigsetjmp") {
-        const bool masks = n == "sigsetjmp";
+        const bool masks = n == "sigsetjmp" && !target_os_bare;
         a.ins(store(3, masks ? 11 : ZERO, A0, 26 * 8));
         if (masks) {
             usize no = h.ahead(Cc::Eq, 11, ZERO);
@@ -2236,7 +2236,7 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
         a.ins(ret());
         return true;
     }
-    if (n == "__ftl_sig_tramp") { // The address of the handler (0) or of the code that ends it (1).
+    if (n == "__ftl_sig_tramp" && !target_os_bare) { // The address of the handler (0) or of the code that ends it (1).
         a.ins(mv(S0, A0));
         a.ins(auipc(A0, 0));
         a.ins(branch(Cc::Eq, S0, ZERO) | b_off(8));
@@ -2440,6 +2440,65 @@ struct ExecutableState {
 Executable::Executable(const CodegenOptions& opts) : opts_(opts), s_(new ExecutableState) {}
 Executable::~Executable() { delete s_; }
 
+// Without an operating system: the code at the start of RAM, where the boot ROM jumps to, and behind it the code for traps.
+static void bare_start(FuncCode& out, IR::Module& m, i32 tcb) {
+    constexpr u32 mstatus = 0x300, mie = 0x304, mtvec = 0x305, mepc = 0x341, fcsr = 3, mret = 0x30200073;
+    Asm& a = out.a;
+    IR::Function* init = find_function(m, target_start_hook.data());
+    auto call = [&](IR::Function* f) {
+        out.calls.push_back({u32(a.pos()), f});
+        a.ins(auipc(RA, 0));
+        a.ins(jalr(RA, RA, 0));
+    };
+    a.li(SP, i64(bare_ram + bare_ram_size));
+    a.ins(csrrw(ZERO, mie, ZERO));
+    a.ins(lui(S0, 2)); // mstatus.FS: the float registers can be used
+    a.ins(csrrs(ZERO, mstatus, S0));
+    a.ins(csrrw(ZERO, fcsr, ZERO));
+    const usize vector = a.pos();
+    a.ins(auipc(S0, 0));
+    a.ins(addi(S0, S0, 0));
+    a.ins(csrrw(ZERO, mtvec, S0));
+    out.addr(TP, tcb, 0, false);
+    a.ins(mv(A0, ZERO));
+    call(init);
+    a.ins(mv(A0 + 1, A0));
+    a.ins(addi(A0, ZERO, 1));
+    a.ins(addi(A0 + 2, A0 + 1, 16));
+    if (m.main) call(m.main);
+    call(find_function(m, "__ftl_exit"));
+    a.ins(ebreak());
+
+    // The frame that Slopcore's SDK has: x1 to x31 at 8 * k, the float registers that a call may change from 256 on, fcsr at 416.
+    constexpr i32 frame = 432;
+    a.set(vector + 4, addi(S0, S0, i32(a.pos() - vector)));
+    a.ins(addi(SP, SP, -frame));
+    auto registers = [&](bool save) {
+        for (u32 r = 1; r < 32; ++r)
+            if (r != SP) a.ins(save ? store(3, r, SP, i32(8 * r)) : load(3, true, r, SP, i32(8 * r)));
+    };
+    auto floats = [&](bool save) {
+        i32 at = 256;
+        for (u32 r = 0; r < 32; ++r)
+            if (r < 8 || (r >= 10 && r < 18) || r >= 28) a.ins(save ? fstore(3, r, SP, at) : fload(3, r, SP, at)), at += 8;
+    };
+    registers(true);
+    a.ins(addi(S0, SP, frame));
+    a.ins(store(3, S0, SP, 8 * SP));
+    floats(true);
+    a.ins(csrrs(S0, fcsr, ZERO));
+    a.ins(store(3, S0, SP, 416));
+    a.ins(mv(A0, SP));
+    call(init);
+    a.ins(csrrw(ZERO, mepc, A0));
+    floats(false);
+    a.ins(load(3, true, S0, SP, 416));
+    a.ins(csrrw(ZERO, fcsr, S0));
+    registers(false);
+    a.ins(addi(SP, SP, frame));
+    a.ins(mret);
+}
+
 void Executable::begin(IR::Module& m) {
     m_ = &m;
     FuncCode& entry = s_->entry;
@@ -2450,6 +2509,7 @@ void Executable::begin(IR::Module& m) {
     tls_bound = 64;
     for (const IR::Global& g : m.globals)
         if (g.tls) tls_bound += u64{g.size} + g.align;
+    if constexpr (target_os_bare) return bare_start(entry, m, s_->tcb);
     entry.addr(TP, s_->tcb, 0, false);
     a.ins(load(3, true, A0, SP, 0));
     a.ins(addi(11, SP, 8));

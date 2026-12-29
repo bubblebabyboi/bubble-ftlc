@@ -301,6 +301,9 @@ void __ftl_owner_exit(void) {
   __ftl_me = 0;
 }
 char* __ftl_mmap_aligned(long len, long al, long flags) {
+#if defined(__ftl_bare__)
+  return __ftl_mmap_raw(len); // no huge pages and no other threads, for which the alignment is
+#endif
 #if defined(__ftl_windows__)
   for (int tries = 0; tries < 8; tries++) {
     long p = __builtin_syscall(__FTL_NR_mmap, 0, len + al, 0, 34, -1, 0);
@@ -317,6 +320,13 @@ char* __ftl_mmap_aligned(long len, long al, long flags) {
   __builtin_syscall(__FTL_NR_munmap, (long)(a + len), r + len + al - (long)(a + len));
   return a;
 }
+#if defined(__ftl_bare__)
+static unsigned char __ftl_bare_classes[1 << 17]; // one for each KB of RAM
+char* __ftl_new_chunk(long* size) { // not cleared: __ftl_dirty_end says so
+  long r = __builtin_syscall(__FTL_NR_mmap, 0, *size = 524288, 3, 0x4000022, -1, 0);
+  return r < 0 && r > -4096 ? 0 : (char*)r;
+}
+#else
 char* __ftl_new_chunk(long* size) {
   if (__ftl_spare_chunks) {
     char* s = __ftl_spare_take_chunk(size);
@@ -338,6 +348,7 @@ char* __ftl_new_chunk(long* size) {
   if (__builtin_ftl_threads_used() && a) __ftl_own(a, *size);
   return a;
 }
+#endif
 char* __ftl_chunk(long n) {
   if (n > 262144) return __ftl_mmap_raw((n + 4095) & ~4095L);
   if (n > __ftl_heap_left) {
@@ -347,6 +358,9 @@ char* __ftl_chunk(long n) {
     __ftl_leave_chunk();
     __ftl_heap = c;
     __ftl_heap_left = size;
+#if defined(__ftl_bare__)
+    __ftl_dirty_end = c + size;
+#endif
   }
   char* p = __ftl_heap;
   __ftl_zero_dirty(p, n);
@@ -383,6 +397,9 @@ __attribute__((noinline)) char* __ftl_run_carve(long c, long sz) {
     __ftl_leave_chunk();
     __ftl_heap = ch;
     __ftl_heap_left = size;
+#if defined(__ftl_bare__)
+    __ftl_dirty_end = ch + size;
+#endif
     p = (char*)(((unsigned long)ch + 1023) & ~1023UL);
     if (p + len > ch + size) return 0;
   }
@@ -397,7 +414,11 @@ __attribute__((noinline)) char* __ftl_run_carve(long c, long sz) {
   for (char* u = p; u < p + len;) {
     unsigned char** top = &__ftl_cls_map[((unsigned long)u >> 34) & 8191];
     if (!*top) {
+#if defined(__ftl_bare__)
+      char* m = (char*)__ftl_bare_classes - (0x80000000UL >> 10);
+#else
       char* m = __ftl_mmap_raw(16777216);
+#endif
       if (!m) return 0;
       if (__FTL_CASP(top, 0, (long)m) != 0) __builtin_syscall(__FTL_NR_munmap, (long)m, 16777216);
     }

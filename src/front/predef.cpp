@@ -460,7 +460,12 @@ static const char arch_int_macro[] = "__wasm32__";
 static_assert(arch_info.char_signed == ((arch_info.arch != Arch::A64 && !target_is_rv64) || target_os_macos)
                   && arch_info.wchar_signed == (arch_info.char_signed || target_is_rv64),
               "arch_macros: __CHAR_UNSIGNED__ / __WCHAR_TYPE__ follow ArchInfo");
-#if defined(FTL_OS_LINUX)
+#if defined(FTL_OS_BARE)
+static const char os_macros[] = R"(__ELF__ 1
+__ftl_host_os__ 1
+)";
+static const char os_int_macro[] = "__ftl_bare__";
+#elif defined(FTL_OS_LINUX)
 static const char os_macros[] = R"(__linux 1
 __gnu_linux__ 1
 __unix__ 1
