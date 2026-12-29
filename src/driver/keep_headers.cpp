@@ -801,7 +801,16 @@ void hold_errors() {
     before_output({}, false);
     done(1);
 }
+// What the command says before it asks a helper, such as a note about an option, it says itself. So this process does not.
+int said_to = -1;
+void be_quiet() {
+    const int nowhere = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    said_to = fcntl(2, F_DUPFD_CLOEXEC, 3);
+    if (nowhere >= 0) dup2(nowhere, 2), close(nowhere);
+}
 void become_ordinary() {
+    std::fflush(stderr);
+    if (said_to >= 0) dup2(said_to, 2), close(said_to);
     own_inputs = Track::recorder = &(new Helper)->own;
     at_failed_end = hold_errors;
 }
