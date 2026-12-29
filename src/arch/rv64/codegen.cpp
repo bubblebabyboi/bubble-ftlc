@@ -180,7 +180,8 @@ class FuncGen : public LoopSteps<FuncGen> {
         if (i->op != Op::Syscall) return false;
         AsmOp k = asm_kind(i);
         if (k == AsmOp::Pause || k == AsmOp::Isb || k == AsmOp::Nop || k == AsmOp::Mfence || k == AsmOp::Barrier
-            || k == AsmOp::AtomicLoad || k == AsmOp::AtomicStore || k == AsmOp::A64Word)
+            || k == AsmOp::AtomicLoad || k == AsmOp::AtomicStore || k == AsmOp::A64Word
+            || (k == AsmOp::Blob && (asm_arg(i) & asm_blob_in_place)))
             return true;
         // Bytes and halves need more registers: they go through a loop on the word around them.
         return k >= AsmOp::AtomicXchg && k <= AsmOp::AtomicXor && (asm_arg(i) & 15) >= 4;
@@ -192,6 +193,7 @@ class FuncGen : public LoopSteps<FuncGen> {
     void def_hints(Inst* i, LiveInterval& iv, Block*, usize) {
         if ((i->op == Op::Copy || i->op == Op::Trunc || i->op == Op::ZExt || i->op == Op::SExt) && !folded(i->ops[0]->id))
             iv.add_hint(i->ops[0]->id);
+        if (is_asm(i, AsmOp::Blob) && !calls(i) && !i->ops.empty() && !folded(i->ops[0]->id)) iv.add_hint(i->ops[0]->id);
         if (calls(i)) iv.fixed_hint = i8(result_reg(i, nullptr));
         if (i->op == Op::CallHi) iv.fixed_hint = i8(result_reg(i->ops[0], i));
     }
@@ -1436,7 +1438,7 @@ class FuncGen : public LoopSteps<FuncGen> {
     // Which accesses before the fence come before which after it: 1 writes, 2 reads.
     void fence_of(u32 before, u32 after) { a_.ins(0xF | before << 24 | after << 20); }
     // One instruction of parse_system.h, written there for inputs in a0 and a1: it gets the registers of the operands.
-    void asm_word(Inst* i, u32 word) {
+    void asm_word(Inst* i, u32 word, u32 align) {
         auto input = [&](u32 at, u32 scratch) {
             u32 n = word >> at & 31;
             if (n >= A0 && n - A0 < i->ops.size()) word ^= (n ^ R(i->ops[n - A0], scratch)) << at;
@@ -1445,6 +1447,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         if ((word & 0x77) == 0x33) input(20, S2);
         u32 d = live(i) ? D(i, S0) : S0;
         if (word >> 7 & 31) word ^= (A0 ^ d) << 7;
+        if (align) as_written(align);
         a_.ins(word);
         if (live(i)) done(i, d);
     }
@@ -1457,7 +1460,15 @@ class FuncGen : public LoopSteps<FuncGen> {
             case AsmOp::Nop: return a_.ins(nop());
             case AsmOp::Mfence: return fence_of(arg ? 2 : 3, 3);
             case AsmOp::Barrier: return;
-            case AsmOp::A64Word: return asm_word(i, u32(arg));
+            case AsmOp::Blob: {
+                const u32 d = live(i) ? D(i, S0) : S0;
+                if (!i->ops.empty())
+                    if (const u32 v = R(i->ops[0], S0); v != d) a_.ins(mv(d, v));
+                asm_block(arg, d);
+                if (live(i)) done(i, d);
+                return;
+            }
+            case AsmOp::A64Word: return asm_word(i, u32(arg), u32(arg >> 32));
             default: break;
         }
         u32 size = u32(std::countr_zero(u64(arg & 15)));
@@ -1542,6 +1553,36 @@ class FuncGen : public LoopSteps<FuncGen> {
         a_.ins(size ? zext_h(A0, A0) : zext_b(A0, A0));
     }
 
+    // The words of a block, with the register r in the place of a0.
+    void asm_block(i64 arg, u32 r) {
+        const String& s = mod_.strings[arg & ~asm_blob_in_place];
+        u32 align = 0;
+        for (usize j = 0; j < s.size(); j += 4) {
+            u32 w;
+            std::memcpy(&w, s.data() + j, 4);
+            if ((w & 3) != 3) {
+                align = w >> 8;
+                continue;
+            }
+            const u32 op = w & 0x7F;
+            auto rename = [&](u32 at) {
+                if ((w >> at & 31) == A0) w ^= (A0 ^ r) << at;
+            };
+            const bool stores = op == 0x23 || op == 0x63, far = op == 0x37 || op == 0x17 || op == 0x6F, number = op == 0x73 && (w & 0x4000);
+            if (r != A0 && op != 0x0F) {
+                if (!stores) rename(7);
+                if (!far && !number) rename(15);
+                if (stores || op == 0x33 || op == 0x3B) rename(20);
+            }
+            as_written(exchange(align, 0u));
+            a_.ins(w);
+        }
+    }
+    // The next instruction comes from inline assembly: it is not made shorter, and its place is a multiple of `align`.
+    void as_written(u32 align) {
+        while (!optimized_ && align && a_.pos() % align) a_.ins(nop()); // else shorten() does it
+        out_.as_written.push_back({u32(a_.pos()), align});
+    }
     void asm_op(Inst* i) {
         AsmOp k = asm_kind(i);
         i64 arg = asm_arg(i);
@@ -1556,22 +1597,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         switch (k) {
             case AsmOp::Syscall: a_.ins(ecall()); break;
             case AsmOp::Trap: a_.ins(ebreak()); break;
-            case AsmOp::Blob: {
-                const String& s = mod_.strings[arg];
-                u32 align = 0;
-                for (usize j = 0; j < s.size(); j += 4) {
-                    u32 w;
-                    std::memcpy(&w, s.data() + j, 4);
-                    if ((w & 3) != 3) {
-                        align = w >> 8;
-                        continue;
-                    }
-                    while (!optimized_ && align && a_.pos() % align) a_.ins(nop()); // else shorten() does it
-                    out_.as_written.push_back({u32(a_.pos()), exchange(align, 0u)});
-                    a_.ins(w);
-                }
-                break;
-            }
+            case AsmOp::Blob: asm_block(arg, A0); break;
             case AsmOp::ClearCache: a_.ins(fence_i()); break;
             case AsmOp::FrameAddr: add_off(A0, SP, i64(lower_ + upper_)); break;
             case AsmOp::ReturnAddr: mem_access({true, true, false, 3, A0}, SP, i64(lower_)); break;

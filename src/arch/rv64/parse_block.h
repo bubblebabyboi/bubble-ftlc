@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 // Inline assembly on RISC-V with several instructions. The block is compiled like a call: its operands lie in registers that a
-// call may change, so it can use t0 to t6, a0 to a7, ft0 to ft11 and fa0 to fa7 as it likes, and no others.
+// call may change, so it can use t0 to t6, a0 to a7, ft0 to ft11 and fa0 to fa7 as it likes, and no others. A block with one
+// operand that names no register gets that operand wherever it lies: nothing is moved for it, so its instructions can be timed.
 // Args as in rv64_insns, and i: 12 bits with a sign, h: a shift, m: a number and a register to load from, s: to store to,
 // t: where a branch goes, j: where a jump goes, D A B C: float registers.
 static constexpr Rv64Insn rv64_block_insns[] = {
@@ -214,6 +215,7 @@ Stmt* Parser::rv64_block_asm(const String& tmpl, Vec<AsmOperand>& outs, Vec<AsmO
     };
     name_registers(tmpl);
     for (const String& c : clobbers) name_registers(c);
+    const bool names_none = !named;
 
     struct Slot { AsmOperand* o; int reg = -1; bool in, out, fp, address; String text; };
     Vec<Slot> slots;
@@ -313,7 +315,8 @@ Stmt* Parser::rv64_block_asm(const String& tmpl, Vec<AsmOperand>& outs, Vec<AsmO
     }
     if (!buffer && results && block.words.back() == RV64::mv(RV64::A0, RV64::A0)) block.words.pop_back();
     lx_.strings.push_back(String(reinterpret_cast<const char*>(block.words.data()), block.words.size() * 4));
-    const i64 words = asm_imm(AsmOp::Blob, i64(lx_.strings.size() - 1));
+    const bool in_place = names_none && slots.size() <= 1 && !buffer && (slots.empty() || (!slots[0].fp && !slots[0].address));
+    const i64 words = asm_imm(AsmOp::Blob, i64(lx_.strings.size() - 1) | (in_place ? asm_blob_in_place : 0));
 
     Expr* seq = nullptr;
     for (Slot& s : slots)
