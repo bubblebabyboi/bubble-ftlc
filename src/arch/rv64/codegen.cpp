@@ -43,7 +43,8 @@ struct FuncCode {
     Vec<CallFix> calls;
     FuncCodeCache::Code cached;
     bool handwritten = false, has_far_jumps = false;
-    Vec<Pair<u32, u32>> code_words;
+    Vec<Pair<u32, u32>> code_words; // of the jump tables: where, and to what place
+    Vec<Pair<u32, u32>> table_uses; // the auipc of jump_table(), and its table
     void addr(u32 r, i32 index, i64 addend, bool is_string) {
         data.push_back({u32(a.pos()), index, addend, is_string, RelocKind::RvHi20});
         a.ins(lui(r, 0));
@@ -97,6 +98,15 @@ Cc cc_of(Op op) { // Sgt, Sle, Ugt and Ule: with the operands swapped.
 }
 bool swapped(Op op) { return op == Op::Sgt || op == Op::Sle || op == Op::Ugt || op == Op::Ule; }
 
+// The three instructions of jump_table() that load from the table: the first and the last, `last` bytes on, hold the distance.
+void aim_at_table(char* use, i64 distance, usize last) {
+    u32 w[2];
+    std::memcpy(&w[0], use, 4), std::memcpy(&w[1], use + last, 4);
+    w[0] = (w[0] & 0xFFF) | (u32(distance + 0x800) & 0xFFFFF000);
+    w[1] = (w[1] & 0xFFFFF) | u32(distance) << 20;
+    std::memcpy(use, &w[0], 4), std::memcpy(use + last, &w[1], 4);
+}
+
 class FuncGen : public LoopSteps<FuncGen> {
     friend class FuncAlloc<FuncGen>;
     friend class LoopSteps<FuncGen>;
@@ -140,6 +150,11 @@ class FuncGen : public LoopSteps<FuncGen> {
         i32 block;
         enum Kind : u8 { Branch, Jump, Far, Word } kind;
     };
+    struct Table {
+        Vec<Block*> to;
+        Vec<usize> uses;
+        usize at = 0;
+    };
     const Module& mod_;
     FuncCode& out_;
     Asm& a_;
@@ -148,6 +163,7 @@ class FuncGen : public LoopSteps<FuncGen> {
     usize at_ = 0;
     Vec<bool> page_only_;
     Vec<Fix> fixes_;
+    Vec<Table> tables_;
     Vec<usize> block_pos_;
     Vec<i64> alloca_off_;
     i64 spill_off_ = 0;
@@ -585,7 +601,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         for (Inst* i : insts_of(f_))
             if (i->op == Op::Syscall && !i->dead) strip_atomic(i);
         expand_ovf(f_);
-        if (optimized_) form_switches(f_);
+        if (optimized_ && form_switches(f_)) spread_dispatch(f_);
         remove_unreachable(f_);
         if (any_of(f_.blocks, [](const Block* b) { return !b->insts.empty() && b->insts[0]->op == Op::Phi; })) {
             remove_trivial_phis(f_);
@@ -1344,15 +1360,22 @@ class FuncGen : public LoopSteps<FuncGen> {
             else a_.li(S1, min), a_.ins(alu(Alu::Sub, !wide(v->ty), S0, idx, S1));
             idx = S0;
         }
-        if (!f_.switches[t->imm].in_range && !(opt_ && never_reached(b->succs[0]))) {
+        // Where the dispatch of an interpreter has gone to all of its cases, they share a table with a place for every byte.
+        const auto same = [&](const Block* o) { return o->terminator()->op == Op::Switch && o->terminator()->imm == t->imm; };
+        if (opt_ && !min && jt.targets.size() < 256 && maybe_set(v) < 256 && std::ranges::count_if(f_.blocks, same) >= 4) {
+            jt.targets.resize(256, b->succs[0]);
+        } else if (!f_.switches[t->imm].in_range && !(opt_ && never_reached(b->succs[0]))) {
             a_.li(S1, i64(jt.targets.size()));
             branch_to(b->succs[0], branch(Cc::Geu, idx, S1), Fix::Branch);
         }
-        a_.ins(auipc(S1, 0));
+        for (Block*& x : jt.targets) x = fwd_[x->id];
+        auto table = std::ranges::find(tables_, jt.targets, &Table::to);
+        if (table == tables_.end()) tables_.push_back({std::move(jt.targets), {}}), table = tables_.end() - 1;
+        table->uses.push_back(a_.pos());
+        a_.ins(auipc(S1, 0)); // aim_at_table()
         a_.ins(alu(Alu::Sh2add, false, S1, idx, S1));
-        a_.ins(RV64::load(2, false, S1, S1, 16));
+        a_.ins(RV64::load(2, false, S1, S1, 0));
         a_.ins(jalr(ZERO, S1, 0));
-        for (Block* x : jt.targets) branch_to(x, 0, Fix::Word);
     }
 
     struct Addr {
@@ -2062,7 +2085,16 @@ class FuncGen : public LoopSteps<FuncGen> {
                 if (remat_[v]) skip_[v] = remat_[v] == RematValue ? Fold::Remat : Fold::None;
             });
         }
+        for (Table& t : tables_) {
+            t.at = a_.pos();
+            for (Block* x : t.to) branch_to(x, 0, Fix::Word);
+        }
         reach();
+        for (const Table& t : tables_)
+            for (usize use : t.uses) {
+                out_.table_uses.push_back({u32(use), u32(t.at)});
+                aim_at_table(reinterpret_cast<char*>(a_.code.data()) + use, i64(t.at) - i64(use), 8);
+            }
         for (const Fix& x : fixes_) {
             i64 off = i64(block_pos_[x.block]) - i64(x.at);
             if (x.kind == Fix::Word) out_.code_words.push_back({u32(x.at), u32(block_pos_[x.block])});
@@ -2107,6 +2139,10 @@ class FuncGen : public LoopSteps<FuncGen> {
                 else x.kind = Fix::Far, out_.has_far_jumps = true;
             }
             for (usize& p : block_pos_) p = moved(p);
+            for (Table& t : tables_) {
+                t.at = moved(t.at);
+                for (usize& use : t.uses) use = moved(use);
+            }
             for (DataFix& x : out_.data) x.at = u32(moved(x.at));
             for (CallFix& x : out_.calls) x.at = u32(moved(x.at));
         }
@@ -2356,10 +2392,10 @@ void shorten(FuncCode& fc) {
     for (usize k = 0; k < fc.code_words.size(); ++k) {
         const usize w = fc.code_words[k].first / 4;
         whole[w] = 1;
-        if (k && fc.code_words[k - 1].first / 4 + 1 == w) continue;
-        for (usize j = 1; j <= 4; ++j) whole[w - j] = 1; // jump_table() knows how far away its table is
-        aligned[w - 4] = 1;
+        if (!k || fc.code_words[k - 1].first / 4 + 1 != w) aligned[w] = 1;
     }
+    for (const auto& use : fc.table_uses)
+        for (usize j = 0; j < 3; ++j) whole[use.first / 4 + j] = 1;
     auto is_jump = [&](usize i) { return (code[i] & 0x7F) == 0x6F; };
     auto goes = [&](usize i) { return !whole[i] && ((code[i] & 0x7F) == 0x63 || is_jump(i)); };
     auto target = [&](usize i) { return usize(i64(i) + (is_jump(i) ? jump_offset(code[i]) : branch_offset(code[i])) / 4); };
@@ -2397,6 +2433,10 @@ void shorten(FuncCode& fc) {
     for (DataFix& d : fc.data) d.at = at[d.at / 4];
     for (CallFix& c : fc.calls) c.at = at[c.at / 4];
     for (auto& [from, to] : fc.code_words) from = at[from / 4], to = at[to / 4];
+    for (auto& [use, table] : fc.table_uses) {
+        use = at[use / 4], table = at[table / 4];
+        aim_at_table(reinterpret_cast<char*>(fc.a.code.data()) + use, i64(table) - i64(use), 8);
+    }
 }
 
 void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode& out) {

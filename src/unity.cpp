@@ -66,6 +66,7 @@
 #include "ir/alignment.cpp"
 #include "ir/join_loads.cpp"
 #include "ir/walk_indices.cpp"
+#include "ir/spread_dispatch.cpp"
 #include "ir/builtins.cpp"
 #include "ir/branches.cpp"
 #include "ir/ranges.cpp"
