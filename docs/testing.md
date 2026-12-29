@@ -89,7 +89,7 @@ ftlc run -O2 tests/small.cpp awake build/clang/plain/ftlc
 ```
 
 `ahead` tests that a program which macOS [examines before you start it](command-line.md#the-header-cache) has not run by
-then, and that the command puts that very file in its place. It also adds a new file, and an edit with a mistake. It needs the
+then, and that the command puts that very file in its place. It also adds a new file, an edit with a mistake, and one that is undone. It needs the
 same build.
 
 ```sh

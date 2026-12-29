@@ -1214,9 +1214,9 @@ static int awake(const std::string& ftlc) {
 static int ahead(const std::string& ftlc) {
     int bad = 0;
     auto wait = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
-    for (const std::string how : {"moved", "umask 077", "turned off", "ftlc run", "a new file", "a mistake"}) {
+    for (const std::string how : {"moved", "umask 077", "turned off", "ftlc run", "a new file", "a mistake", "undone"}) {
         const fs::path dir = fs::absolute(work / "ahead" / how), first = dir / "a.c", ran = dir / "ran";
-        const bool fresh = how == "a new file", mistake = how == "a mistake";
+        const bool fresh = how == "a new file", mistake = how == "a mistake", undone = how == "undone";
         const fs::path file = fresh ? dir / "b.c" : first, app = dir / (fresh ? "b" : "a");
         // The name of a socket is in there, which has to be short.
         const fs::path cache = fs::temp_directory_path() / ("ahead" + std::to_string(getpid()));
@@ -1233,13 +1233,15 @@ static int ahead(const std::string& ftlc) {
                 if (e.path().extension() == ".made" && stat(e.path().c_str(), &st) == 0) return st.st_ino;
             return 0;
         };
-        const bool runs = how == "ftlc run", made = how == "moved" || how == "umask 077" || fresh;
+        const bool runs = how == "ftlc run", made = how == "moved" || how == "umask 077" || fresh || undone;
         const mode_t old = umask(how == "umask 077" ? 077 : 022);
         auto command = [&](const fs::path& source) {
             return runs ? Args{"/usr/bin/env", "FTLC_NOCACHE=0", ftlc, "run", "--keep-headers", source.string()}
-                        : Args{"/usr/bin/env", "FTLC_KEEP_HEADERS=trace", ftlc, "--keep-headers", source.string(), "-o", (dir / source.stem()).string()};
+                        : Args{"/usr/bin/env", "FTLC_KEEP_HEADERS=trace", undone ? "FTLC_NOCACHE=0" : "FTLC_NOCACHE=1", "FTLC_CACHE=1", ftlc, "--keep-headers", source.string(), "-o", (dir / source.stem()).string()};
         };
         std::string wrong;
+        // Both versions are in the build cache then.
+        if (undone && (save(2), !run(command(first)).ok())) wrong = "no program at first";
         save(1);
         if (!run(command(first)).ok()) wrong = "no program";
         wait(1000), fs::remove(ran), save(2);

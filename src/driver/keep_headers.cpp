@@ -1436,6 +1436,20 @@ void become_helper() {
 
 void leave_helper();
 
+// Whether a helper has a program that macOS has examined. A copy from the build cache would be examined again.
+bool program_waits() {
+    const usize slash = socket_path.rfind('/');
+    const String start = socket_path.substr(slash + 1) + ".";
+    DIR* d = check_ahead ? opendir(socket_path.substr(0, slash).c_str()) : nullptr;
+    bool found = false;
+    while (dirent* e = d ? readdir(d) : nullptr) {
+        const StringView name = e->d_name;
+        found |= name.starts_with(start) && name.ends_with(".made");
+    }
+    if (d) closedir(d);
+    return found;
+}
+
 // Have a waiting helper compile the file: the status of the compile, or -1 if there is none that can.
 int compiled() {
     String text, source;

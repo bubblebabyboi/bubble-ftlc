@@ -48,6 +48,7 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
   nlohmann/json. `FTLC_STAY_AWAKE=0` turns it off.
 - macOS examines a new program when the file is saved, not when you start the program: 2.3 ms for its first start, not 227.
   `FTLC_CHECK_AHEAD=0` turns it off.
+- With the build cache on, a program that you go back to, as when you undo an edit, starts as fast as a new one that was examined ahead.
 - A new file next to the one that was compiled last is compiled when it appears, before the first command for it.
 - A build with an error is answered from the header cache too: the messages of the ordinary compile are ready when the command comes.
 - The header cache also works with `-g` and with `-lm` and other libraries that are built in.

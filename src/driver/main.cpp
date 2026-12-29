@@ -3804,6 +3804,8 @@ int main_on_large_stack(int argc, char** argv) {
         BuildCache::Result hit;
         if (!helper && BuildCache::lookup(cache_cfg, session.key, hit)) {
             BuildCache::count_outcome(cache_cfg, 0);
+            if (keep && KeepHeaders::program_waits())
+                if (int status = KeepHeaders::compiled(); status >= 0) return status;
             return replay(hit);
         }
         if (keep && !helper)
