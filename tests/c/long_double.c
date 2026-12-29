@@ -1,7 +1,7 @@
 #include <math.h>
 #include <stdio.h>
 
-// long double has 64 bits here and 128 there: only results that are exact in both.
+// long double holds a double in both places, in 8 bytes here and 16 on RISC-V.
 #define APART __attribute__((noinline))
 typedef long double L;
 APART L plus(L a, L b) { return a + b; }
