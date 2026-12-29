@@ -511,6 +511,7 @@ static int at_folder(u64 v) { return int(v) == -100 ? AT_FDCWD : int(v); }
 static char self[PATH_MAX]; // where the simulator is
 static bool is_rv64(const u8* head) { return !memcmp(head, "\177ELF\2\1", 6) && head[18] == 243; }
 struct Hole { u64 at, size; };
+static DIR* folders[256]; // that getdents64 reads, by file number
 static std::vector<Hole> holes; // what was unmapped, for the next map of the same size
 
 static void linux_call() {
@@ -637,7 +638,6 @@ static void linux_call() {
             return memcpy(ram + x[10], p, 8), void(x[10] = 0);
         }
         case 61: { // getdents64: the names, one at a time
-            static DIR* folders[256];
             const u32 fd = u32(x[10]) & 255;
             if (!folders[fd] && !(folders[fd] = fdopendir(dup(int(x[10]))))) return result(-1);
             const dirent* d = readdir(folders[fd]);
@@ -684,7 +684,9 @@ static void linux_call() {
         case 82: case 83: return result(fsync(int(x[10])));
         case 174: case 175: x[10] = getuid(); return;
         case 176: case 177: x[10] = getgid(); return;
-        case 57: return result(close(int(x[10])));
+        case 57:
+            if (DIR*& d = folders[x[10] & 255]) closedir(d), d = nullptr;
+            return result(close(int(x[10])));
         case 62: return result(lseek(int(x[10]), i64(x[11]), int(x[12])));
         case 214: if (x[10] > brk_at) brk_at = x[10]; x[10] = brk_at; return;
         case 222: {
