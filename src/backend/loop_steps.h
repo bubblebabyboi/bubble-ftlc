@@ -65,26 +65,36 @@ class LoopSteps : public FuncAlloc<Gen> {
         if (any) f_.cross_valid = false;
     }
     bool walk_loop_pointers(Block* h, const Vec<Block*>& body, const Vec<u8>& in) {
-        if (h->preds.size() != 2 || h->insts[0]->op != Op::Phi) return false;
-        usize back = in[h->preds[1]->id] ? 1 : 0;
-        Block* pre = h->preds[1 - back];
-        Block* latch = h->preds[back];
-        if (in[pre->id] || pre->succs.size() != 1 || !in[latch->id]) return false;
+        if (h->preds.size() < 2 || h->preds.size() - 1 > Gen::most_latches || h->insts[0]->op != Op::Phi) return false;
+        const usize entry = usize(std::ranges::find_if(h->preds, [&](const Block* b) { return !in[b->id]; }) - h->preds.begin());
+        if (entry == h->preds.size() || std::ranges::count_if(h->preds, [&](const Block* b) { return !in[b->id]; }) != 1) return false;
+        Block* pre = h->preds[entry];
+        if (pre->succs.size() != 1) return false;
+        f32 turns = 0;
+        for (const Block* b : h->preds)
+            if (b != pre) turns += block_freq(b);
         for (Block* b : body)
             if (any_of(b->insts, [](const Inst* i) { return i->op == Op::Call || i->op == Op::Syscall; })) return false;
         auto inside = [&](const Inst* v) { return v->block && in[v->block->id]; };
         UnorderedMap<Inst*, Linear> known;
         struct Step {
             Inst* phi;
-            Inst* next;
+            Inst* next; // on the first way back
             i64 by;
             Inst* by_value;
         };
+        auto each_next = [&](const Inst* phi, auto&& ok) { // on every way back, each once
+            for (usize k = 0; k < phi->ops.size(); ++k)
+                if (k != entry && usize(std::ranges::find(phi->ops, phi->ops[k]) - phi->ops.begin()) == k && !ok(phi->ops[k])) return false;
+            return true;
+        };
         Vec<Step> ivs;
         for (Inst* phi : h->phis()) {
-            Inst* n = phi->ops[back];
+            Inst* n = phi->ops[entry ? 0 : 1];
             if (phi->ty != Ty::I64 || (n->op != Op::Add && n->op != Op::Sub) || n->ops[0] != phi || !inside(n)) continue;
             Inst* s = n->ops[1];
+            if (!each_next(phi, [&](const Inst* m) { return m == n || (m->op == n->op && m->ops[0] == phi && s->op == Op::Const && m->ops[1]->is_const(s->imm)); }))
+                continue;
             if (s->op == Op::Const) ivs.push_back({phi, n, n->op == Op::Add ? s->imm : i64(0 - u64(s->imm)), nullptr});
             else if (n->op == Op::Add && !inside(s)) ivs.push_back({phi, n, 1, s});
         }
@@ -177,12 +187,24 @@ class LoopSteps : public FuncAlloc<Gen> {
                         || (v->op == Op::Shl && std::ranges::all_of(users, [&](const Inst* u) { return folds(u); })));
                 if (v->op == Op::Mul || (!merges && !folds(v))) now += block_freq(v->block);
             }
-            for (const Step& s : ivs)
-                if (auto it = left.find(s.phi); it != left.end() && it->second == 1 && uses_[s.next->id].size() == 1)
-                    now += block_freq(s.next->block);
-            f32 gain = now - f32(lines.size()) * block_freq(latch), setup = 0;
+            f32 setup = 0;
+            for (const Step& s : ivs) {
+                auto it = left.find(s.phi);
+                if (it == left.end()) continue;
+                i32 nexts = 0;
+                if (each_next(s.phi, [&](const Inst* n) { return ++nexts, std::ranges::all_of(uses_[n->id], [&](const Inst* u) { return u == s.phi; }); })
+                    && it->second == nexts)
+                    now += turns;
+                else if (Gen::steps_to_end && !s.by_value && static_cast<Gen*>(this)->only_ends(h, s.phi, gone)
+                         && std::ranges::any_of(lines, [&](const Line& l) {
+                                return l.at.iv == s.phi && !l.at.times && l.at.scale > 0 && std::has_single_bit(u64(l.at.scale))
+                                    && std::ranges::any_of(l.uses, [&](const Use& u) { return std::ranges::all_of(h->preds, [&](const Block* b) { return b == pre || dom(u.user->block, b); }); });
+                            }))
+                    now += turns, setup += 2;
+            }
+            f32 gain = now - f32(lines.size()) * turns;
             for (const Line& l : lines) setup += f32(1 + l.at.terms.size() + (l.at.times ? 2 : 0));
-            return gain >= 0.9f * block_freq(latch) && gain >= 0.25f * setup * block_freq(pre);
+            return gain >= 0.9f * turns && gain >= 0.25f * setup * block_freq(pre);
         };
         if (!pays()) {
             erase_if(lines, [&](const Line& l) {
@@ -213,8 +235,6 @@ class LoopSteps : public FuncAlloc<Gen> {
             if (y->is_const(0)) return x;
             return before(pre, Op::Add, x, y);
         };
-        Block* bump = latch;
-        while (bump->insts.size() == 1 && bump->preds.size() == 1 && bump != h) bump = bump->preds[0];
         for (Line& l : lines) {
             const Step& s = *find_if(ivs, [&](const Step& x) { return x.phi == l.at.iv; });
             i64 low = l.uses.back().off;
@@ -225,7 +245,7 @@ class LoopSteps : public FuncAlloc<Gen> {
             for (auto [v, k] : l.at.terms)
                 if (k == 1 && !start) start = v;
                 else bias = sum(bias, times(v, k));
-            Inst* first = times(s.phi->ops[1 - back], l.at.scale);
+            Inst* first = times(s.phi->ops[entry], l.at.scale);
             if (l.at.times && !first->is_const(0)) first = before(pre, Op::Mul, first, l.at.times);
             if (!bias || !first->is_const(0)) bias = sum(bias, first);
             start = sum(start, bias);
@@ -234,8 +254,11 @@ class LoopSteps : public FuncAlloc<Gen> {
             Inst* step = s.by_value ? times(s.by_value, by) : l.at.times ? times(l.at.times, by) : constant(by);
             if (s.by_value && l.at.times) step = before(pre, Op::Mul, step, l.at.times);
             Inst* p = f_.new_inst(Op::Phi, Ty::I64);
-            Inst* n = before(bump, Op::Add, p, step);
-            for (usize k = 0; k < 2; ++k) p->ops.push_back(k == back ? n : start);
+            for (Block* bump : h->preds) {
+                if (bump != pre)
+                    while (bump->insts.size() == 1 && bump->preds.size() == 1 && bump != h) bump = bump->preds[0];
+                p->ops.push_back(bump == pre ? start : before(bump, Op::Add, p, step));
+            }
             h->insert_at(0, p);
             for (const Use& u : l.uses) {
                 Inst* a = p;
@@ -250,12 +273,17 @@ class LoopSteps : public FuncAlloc<Gen> {
         }
         eliminate_dead_code(f_);
         uses_.build(f_);
-        for (const Step& s : ivs)
-            if (uses_[s.phi->id].size() == 1 && uses_[s.phi->id][0] == s.next && uses_[s.next->id].size() == 1) {
-                Block* nb = s.next->block;
-                nb->edit_insts([&](Vec<Inst*>& v) { erase_if(v, [&](const Inst* i) { return i == s.next; }); });
-                h->edit_insts([&](Vec<Inst*>& v) { erase_if(v, [&](const Inst* i) { return i == s.phi; }); });
-            }
+        for (const Step& s : ivs) {
+            usize nexts = 0;
+            if (!each_next(s.phi, [&](const Inst* n) { return ++nexts, std::ranges::all_of(uses_[n->id], [&](const Inst* u) { return u == s.phi; }); })
+                || uses_[s.phi->id].size() != nexts)
+                continue;
+            each_next(s.phi, [&](const Inst* n) {
+                n->block->edit_insts([&](Vec<Inst*>& v) { erase_if(v, [&](const Inst* i) { return i == n; }); });
+                return true;
+            });
+            h->edit_insts([&](Vec<Inst*>& v) { erase_if(v, [&](const Inst* i) { return i == s.phi; }); });
+        }
         return true;
     }
     void sink_to_exits() {
