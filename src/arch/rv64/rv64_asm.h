@@ -38,6 +38,7 @@ constexpr u32 alu(Alu op, bool w, u32 d, u32 a, u32 b) {
         {0x10, 2}, {0x10, 4}, {0x10, 6}, {0x24, 1}, {0x24, 5}, {0x34, 1}, {0x14, 1}, {7, 5}, {7, 7}};
     return r_type(w ? 0x3B : 0x33, t[u8(op)].f3, t[u8(op)].f7, d, a, b);
 }
+constexpr u32 clmul(bool high, u32 d, u32 a, u32 b) { return r_type(0x33, high ? 3 : 1, 5, d, a, b); }
 constexpr u32 add_uw(u32 d, u32 a, u32 b) { return r_type(0x3B, 0, 4, d, a, b); }
 
 constexpr u32 addi(u32 d, u32 a, i32 k) { return i_type(0x13, 0, d, a, k); }
@@ -120,6 +121,132 @@ constexpr u32 fmv_from_int(u32 dbl, u32 d, u32 a) { return r_type(0x53, 0, 0x78 
 constexpr u32 fma(u32 dbl, u32 d, u32 a, u32 b, u32 c, bool minus_product, bool minus_c) {
     u32 op = minus_product ? (minus_c ? 0x4F : 0x4B) : (minus_c ? 0x47 : 0x43);
     return op | d << 7 | 7 << 12 | a << 15 | b << 20 | dbl << 25 | c << 27;
+}
+
+// Where a branch or jump goes, from its own address.
+constexpr i32 branch_offset(u32 w) {
+    return i32(w & 0x80000000) >> 19 | i32((w >> 7 & 1) << 11 | (w >> 25 & 63) << 5 | (w >> 8 & 15) << 1);
+}
+constexpr i32 jump_offset(u32 w) {
+    return i32(w & 0x80000000) >> 11 | i32((w >> 12 & 0xFF) << 12 | (w >> 20 & 1) << 11 | (w >> 21 & 0x3FF) << 1);
+}
+
+// The 16-bit instructions (C and Zcb). Most of them reach only the registers 8 to 15.
+constexpr bool near(u32 r) { return r >= 8 && r < 16; }
+constexpr u32 field(i32 v, u32 from, u32 n, u32 to) { return (u32(v) >> from & ((1u << n) - 1)) << to; }
+constexpr u32 imm6(i32 v) { return field(v, 5, 1, 12) | field(v, 0, 5, 2); }
+constexpr bool in(i32 v, i32 step, i32 end) { return v >= 0 && v < end && v % step == 0; }
+
+constexpr u32 short_load(u32 w, bool fp) {
+    const u32 d = w >> 7 & 31, a = w >> 15 & 31, size = w >> 12 & 7;
+    const i32 off = i32(w) >> 20;
+    const u32 regs = (a - 8) << 7 | (d - 8) << 2, base = fp ? 0x2000 : 0x6000;
+    if (size == 3) {
+        if (a == SP && (d || fp) && in(off, 8, 512)) return base | 2 | d << 7 | field(off, 5, 1, 12) | field(off, 3, 2, 5) | field(off, 6, 3, 2);
+        return near(a) && near(d) && in(off, 8, 256) ? base | regs | field(off, 3, 3, 10) | field(off, 6, 2, 5) : 0;
+    }
+    if (fp) return 0;
+    if (size == 2 && a == SP && d && in(off, 4, 256)) return 0x4002 | d << 7 | field(off, 5, 1, 12) | field(off, 2, 3, 4) | field(off, 6, 2, 2);
+    if (!near(a) || !near(d)) return 0;
+    if (size == 2 && in(off, 4, 128)) return 0x4000 | regs | field(off, 3, 3, 10) | field(off, 2, 1, 6) | field(off, 6, 1, 5);
+    if (size == 4 && in(off, 1, 4)) return 0x8000 | regs | field(off, 0, 1, 6) | field(off, 1, 1, 5);
+    if (size == 5 && in(off, 2, 4)) return 0x8400 | regs | field(off, 1, 1, 5);
+    return size == 1 && in(off, 2, 4) ? 0x8440 | regs | field(off, 1, 1, 5) : 0;
+}
+constexpr u32 short_store(u32 w, bool fp) {
+    const u32 v = w >> 20 & 31, a = w >> 15 & 31, size = w >> 12 & 7;
+    const i32 off = i32(w & 0xFE000000) >> 20 | i32(w >> 7 & 31);
+    const u32 regs = (a - 8) << 7 | (v - 8) << 2, base = fp ? 0xA000 : 0xE000;
+    if (size == 3) {
+        if (a == SP && in(off, 8, 512)) return base | 2 | v << 2 | field(off, 3, 3, 10) | field(off, 6, 3, 7);
+        return near(a) && near(v) && in(off, 8, 256) ? base | regs | field(off, 3, 3, 10) | field(off, 6, 2, 5) : 0;
+    }
+    if (fp) return 0;
+    if (size == 2 && a == SP && in(off, 4, 256)) return 0xC002 | v << 2 | field(off, 2, 4, 9) | field(off, 6, 2, 7);
+    if (!near(a) || !near(v)) return 0;
+    if (size == 2 && in(off, 4, 128)) return 0xC000 | regs | field(off, 3, 3, 10) | field(off, 2, 1, 6) | field(off, 6, 1, 5);
+    if (size == 0 && in(off, 1, 4)) return 0x8800 | regs | field(off, 0, 1, 6) | field(off, 1, 1, 5);
+    return size == 1 && in(off, 2, 4) ? 0x8C00 | regs | field(off, 1, 1, 5) : 0;
+}
+constexpr u32 short_with_constant(u32 w) {
+    const u32 d = w >> 7 & 31, a = w >> 15 & 31, kind = w >> 12 & 7, n = w >> 20 & 63;
+    const i32 k = i32(w) >> 20;
+    const bool small = k >= -32 && k < 32, same = near(d) && a == d;
+    if (kind == 0) { // addi
+        if (!d) return w == nop() ? 1 : 0;
+        if (!a) return small ? 0x4001 | d << 7 | imm6(k) : 0;
+        if (!k) return 0x8002 | d << 7 | a << 2;
+        if (a == d && small) return 0x0001 | d << 7 | imm6(k);
+        if (a != SP || k % 4) return 0;
+        if (d == SP && k % 16 == 0 && k >= -512 && k < 512)
+            return 0x6101 | field(k, 9, 1, 12) | field(k, 4, 1, 6) | field(k, 6, 1, 5) | field(k, 7, 2, 3) | field(k, 5, 1, 2);
+        return near(d) && in(k, 4, 1024) ? (d - 8) << 2 | field(k, 4, 2, 11) | field(k, 6, 4, 7) | field(k, 2, 1, 6) | field(k, 3, 1, 5) : 0;
+    }
+    if (kind == 1 && w >> 26 == 0) return a == d && d && n ? 0x0002 | d << 7 | imm6(i32(n)) : 0;
+    if (!same) return 0;
+    const u32 r = (d - 8) << 7;
+    if (kind == 1) return w >> 20 == 0x604 ? 0x9C65 | r : w >> 20 == 0x605 ? 0x9C6D | r : 0;
+    if (kind == 4) return k == -1 ? 0x9C75 | r : 0;
+    if (kind == 5 && n) return w >> 26 == 0 ? 0x8001 | r | imm6(i32(n)) : w >> 26 == 0x10 ? 0x8401 | r | imm6(i32(n)) : 0;
+    if (kind == 7) return k == 255 ? 0x9C61 | r : small ? 0x8801 | r | imm6(k) : 0;
+    return 0;
+}
+constexpr u32 short_binary(u32 w) {
+    const u32 d = w >> 7 & 31;
+    u32 a = w >> 15 & 31, b = w >> 20 & 31;
+    const bool word = w >> 3 & 1;
+    const u32 kind = w >> 25 << 3 | (w >> 12 & 7);
+    if (kind == 0 && !word) { // add
+        if (!d || (!a && !b)) return 0;
+        if (!a || !b) return 0x8002 | d << 7 | (a | b) << 2;
+        if (a == d || b == d) return 0x9002 | d << 7 | (a == d ? b : a) << 2;
+        return 0;
+    }
+    if (word && !b && a == d && near(d) && (kind == 32 || kind == 36)) return (kind == 32 ? 0x9C71 : 0x9C69) | (d - 8) << 7;
+    constexpr u32 sub = 32 << 3, mul = 1 << 3;
+    if (b == d && kind != sub) b = a, a = d;
+    if (a != d || !near(d) || !near(b)) return 0;
+    const u32 regs = (d - 8) << 7 | (b - 8) << 2;
+    if (word) return kind == sub ? 0x9C01 | regs : kind == 0 ? 0x9C21 | regs : 0;
+    switch (kind) {
+        case sub: return 0x8C01 | regs;
+        case 4: return 0x8C21 | regs;
+        case 6: return 0x8C41 | regs;
+        case 7: return 0x8C61 | regs;
+        case mul: return 0x9C41 | regs;
+        default: return 0;
+    }
+}
+// The 16-bit form of an instruction, 0: there is none. Not for branches and jumps to a place.
+constexpr u32 short_form(u32 w) {
+    const u32 d = w >> 7 & 31, a = w >> 15 & 31;
+    const i32 k = i32(w) >> 20;
+    switch (w & 127) {
+        case 0x03: return short_load(w, false);
+        case 0x07: return short_load(w, true);
+        case 0x23: return short_store(w, false);
+        case 0x27: return short_store(w, true);
+        case 0x13: return short_with_constant(w);
+        case 0x1B: return !(w >> 12 & 7) && a == d && d && k >= -32 && k < 32 ? 0x2001 | d << 7 | imm6(k) : 0;
+        case 0x33:
+        case 0x3B: return short_binary(w);
+        case 0x37: {
+            const i32 hi = i32(w) >> 12;
+            return d && d != SP && hi && hi >= -32 && hi < 32 ? 0x6001 | d << 7 | imm6(hi) : 0;
+        }
+        case 0x67: return !k && a && d < 2 ? (d ? 0x9002 : 0x8002) | a << 7 : 0;
+        case 0x73: return w == ebreak() ? 0x9002 : 0;
+        default: return 0;
+    }
+}
+constexpr bool has_short_branch(u32 w) { return (w >> 13 & 3) == 0 && !(w >> 20 & 31) && near(w >> 15 & 31); } // of a register with zero
+constexpr u32 short_branch(u32 w, i32 o) {
+    return (w >> 12 & 1 ? 0xE001 : 0xC001) | ((w >> 15 & 31) - 8) << 7 | field(o, 8, 1, 12) | field(o, 3, 2, 10) | field(o, 6, 2, 5)
+        | field(o, 1, 2, 3) | field(o, 5, 1, 2);
+}
+constexpr u32 short_jump(i32 o) {
+    return 0xA001 | field(o, 11, 1, 12) | field(o, 4, 1, 11) | field(o, 8, 2, 9) | field(o, 10, 1, 8) | field(o, 6, 1, 7) | field(o, 7, 1, 6)
+        | field(o, 1, 3, 3) | field(o, 5, 1, 2);
 }
 
 struct Asm {

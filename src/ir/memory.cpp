@@ -54,6 +54,7 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
     bool vec_copies = false;
     auto small_copy = [&](const Inst* m) {
         if (m->op != Op::MemCopy || m->imm <= 0 || (vectors_only && m->align() < 16)) return false;
+        if (target_strict_align && m->imm > 16 * m->align() && !local_base(m->ops[0]) && !local_base(m->ops[1])) return false;
         if (m->imm <= (m->align() == 64 ? 64 : 32)) return true;
         if (m->imm > split_local_max) return false;
         if (m->align() < 16) return local_base(m->ops[0]) || local_base(m->ops[1]);
@@ -281,6 +282,8 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
                 Ty ft;
             };
             SmallVec<Word, 8> words;
+            const u32 to = target_strict_align ? max(known_align(dst), m->align()) : 16;
+            const u32 from = target_strict_align ? max(known_align(src), m->align()) : 16;
             bool known = true;
             for (i64 off = 0; off < m->imm;) {
                 i64 w = vec             ? m->align()
@@ -289,6 +292,8 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
                     : m->imm - off >= 4 ? 4
                     : m->imm - off >= 2 ? 2
                                         : 1;
+                // Where one side is a word in memory and the other is not, the word is worth putting together.
+                if constexpr (target_strict_align) w = min<i64>(w, max(align_at(to, off), align_at(from, off)));
                 Ty ft = Ty::None;
                 if (!vec && !fl) {
                     ft = field_access(dst, off, m->imm);
@@ -1575,6 +1580,7 @@ static Inst* join_fwd_load_at_end(Function& f, Block* p, const Inst* l) {
     e->mem_signed = l->mem_signed;
     e->tbaa = l->tbaa;
     e->boolean = l->boolean;
+    e->align_log = l->align_log;
     p->insert_before_terminator(e);
     return e;
 }

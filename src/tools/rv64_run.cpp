@@ -746,7 +746,8 @@ int main(int argc, char** argv) {
     }
     words[m++] = 0, words[m++] = 0;
     text = (text - 16) & ~u64{15};
-    for (u64 v : {u64{6}, u64{4096}, u64{25}, text, u64{0}, u64{0}}) words[m++] = v;
+    // Page size, clock ticks, the user twice, 16 random bytes.
+    for (u64 v : {u64{6}, u64{4096}, u64{17}, u64{100}, u64{11}, u64{1000}, u64{12}, u64{1000}, u64{25}, text, u64{0}, u64{0}}) words[m++] = v;
     x[2] = (text - 8 * m) & ~u64{15};
     memcpy(ram + x[2], words, 8 * m);
     run();

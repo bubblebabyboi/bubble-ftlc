@@ -36,7 +36,7 @@ class Promoter {
         Vec<usize> tried(usize(f_.next_id) + 1, 0);
         usize nb = f_.blocks.size();
         Vec<Block*> latches, outside;
-        for (usize hi = 0; arch_info.arch == Arch::A64 && hi < nb; ++hi) {
+        for (usize hi = 0; (arch_info.arch == Arch::A64 || target_is_rv64) && hi < nb; ++hi) {
             Block* h = f_.blocks[hi];
             loop_entries(h, latches, outside);
             if (latches.empty() || outside.size() != 1 || outside[0]->succs.size() == 1) continue;
@@ -483,7 +483,11 @@ class Promoter {
         slot->set_align(u32(slot->imm));
         bool loaded = any_of(acc, [](const Inst* x) { return x->op == Op::Load; });
         IRBuilder pb = IRBuilder(f_).before_terminator(pre);
-        if (loaded) pb.store(ty, slot, pb.load(ty, mem, a, sgn));
+        if (loaded) {
+            Inst* first = pb.load(ty, mem, a, sgn);
+            first->align_log = acc[0]->align_log;
+            pb.store(ty, slot, first);
+        }
         for (Inst* x : acc) {
             if (through && x->op == Op::Store) {
                 IRBuilder xb = IRBuilder(f_).at_index(x->block, x->block->index_of(x) + 1);
@@ -512,7 +516,7 @@ class Promoter {
             usize k = cb->index_of(c);
             Vec<Inst*> seq;
             IRBuilder sb = IRBuilder(f_).collect(cb, seq);
-            sb.store(mem, a, sb.load(ty, ty, slot));
+            sb.store(mem, a, sb.load(ty, ty, slot))->align_log = acc[0]->align_log;
             seq.push_back(c);
             sb.store(ty, slot, sb.load(ty, mem, a, sgn));
             if (!stored) seq.erase(seq.begin(), seq.begin() + 2);

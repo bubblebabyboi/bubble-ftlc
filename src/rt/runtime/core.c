@@ -155,6 +155,17 @@ typedef struct { int __count; unsigned int __value; } mbstate_t;
 #define __FTL_FE_OVERFLOW 4
 #define __FTL_FE_UNDERFLOW 8
 #define __FTL_FE_INEXACT 0x10
+#define __FTL_FE_INVALID 1
+#elif defined(__riscv)
+#define __FTL_FE_DOWNWARD 2
+#define __FTL_FE_UPWARD 3
+#define __FTL_FE_TOWARDZERO 1
+#define __FTL_FE_ALL_EXCEPT 0x1f
+#define __FTL_FE_DIVBYZERO 8
+#define __FTL_FE_OVERFLOW 4
+#define __FTL_FE_UNDERFLOW 2
+#define __FTL_FE_INEXACT 1
+#define __FTL_FE_INVALID 0x10
 #else
 #define __FTL_FE_DOWNWARD 0x400
 #define __FTL_FE_UPWARD 0x800
@@ -164,8 +175,8 @@ typedef struct { int __count; unsigned int __value; } mbstate_t;
 #define __FTL_FE_OVERFLOW 8
 #define __FTL_FE_UNDERFLOW 0x10
 #define __FTL_FE_INEXACT 0x20
-#endif
 #define __FTL_FE_INVALID 1
+#endif
 #ifndef __cplusplus
 typedef __typeof__(nullptr) nullptr_t;
 #if defined(__APPLE__)
@@ -199,7 +210,7 @@ __attribute__((noinline, noreturn)) void __ftl_out_of_memory(void) {
 #define __FTL_XCHG4(p, v) ((int)__builtin_ftl_asm(13 | 4 << 8, 0, (p), (v)))
 #define __FTL_XADD4(p, v) ((int)__builtin_ftl_asm(14 | 4 << 8, 0, (p), (v)))
 #define __FTL_CAS4(p, e, d) ((int)__builtin_ftl_asm(15 | 4 << 8, (e), (p), (d)))
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
 #define __FTL_LOCK4(p) ((int)__builtin_ftl_asm(15 | 4 << 8, 0, (p), 1, 2))
 #define __FTL_UNLOCK4(p) ((int)__builtin_ftl_asm(13 | 4 << 8, 0, (p), 0, 3))
 #else

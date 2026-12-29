@@ -387,7 +387,7 @@ class Lowerer {
             gl.name = String(interner().name(g->name));
             if (!g->cdata().empty()) gl.data = std::move(g->data());
             gl.size = u32(max<usize>(g->ty->size, gl.data.size()));
-            u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : 1;
+            u32 by_size = gl.size >= 64 ? 64 : gl.size >= 16 ? 16 : target_strict_align && gl.size >= 8 ? 8 : 1;
             gl.align = max<u32>(max<u32>(g->ty->align, g->align), by_size);
             gl.zero = g->crelocs().empty()
                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
@@ -794,6 +794,7 @@ class Lowerer {
         names_addr_ = true;
         Inst* g = emit(Op::GlobalAddr, ptr_ty);
         g->imm = id;
+        if constexpr (target_strict_align) g->set_align(sh_.mod.globals[usize(id)].align);
         return g;
     }
     Inst* var_addr(const Var* v) {
@@ -872,9 +873,9 @@ class Lowerer {
     bool barrier_access(const Type* t, bool vol = false) const {
         return (t->atomic || t->vol || vol) && (t->is_integer() || t->is_ptr() || t->is_float()) && t->size <= 8;
     }
-    static constexpr AsmOp atomic_store_op = arch_info.arch == Arch::A64 ? AsmOp::AtomicStore : AsmOp::AtomicXchg;
+    static constexpr AsmOp atomic_store_op = arch_info.arch == Arch::A64 || target_is_rv64 ? AsmOp::AtomicStore : AsmOp::AtomicXchg;
     static u32 access_width(const Type* t) {
-        return u32(t->size) | (arch_info.arch == Arch::A64 && !t->atomic ? asm_plain_access : 0);
+        return u32(t->size) | ((arch_info.arch == Arch::A64 || target_is_rv64) && !t->atomic ? asm_plain_access : 0);
     }
     static bool atomic_word_struct(const Type* t) {
         return t->atomic && t->is_struct() && t->size <= 8 && std::has_single_bit(t->size);
@@ -1007,7 +1008,24 @@ class Lowerer {
         return sd->std_vector || sd->vec_members || (prog_.vec_layout && sd->name == prog_.vec_layout)
             || (strings && (sd->std_string || (prog_.str_layout && sd->name == prog_.str_layout)));
     }
-    Inst* load(const Type* t, Inst* addr, u8 tb = TbaaAny, bool vol = false) {
+    // What is known of the alignment of an lvalue, for targets that need it: a member of a packed struct has less than its
+    // type asks for, and one that lies well in its struct has more.
+    static u32 lvalue_align(const Expr* e) {
+        if constexpr (!target_strict_align) return 0;
+        if (e->kind == ExprKind::Member && e->a) return align_at(lvalue_align(e->a), e->ival);
+        u32 own = max<u32>(e->ty->align, 1);
+        if (e->kind != ExprKind::Deref) return own;
+        const Expr* p = e->a;
+        while (p->kind == ExprKind::Add || p->kind == ExprKind::Sub || p->kind == ExprKind::Cast) p = p->a;
+        return p->kind == ExprKind::AddrOf ? min(own, lvalue_align(p->a)) : own;
+    }
+    // In the initializer of a packed struct.
+    bool packed_init_ = false;
+    void note_align(Inst* i, const Type* t, u32 align) {
+        if constexpr (target_strict_align) i->set_align(align ? align : packed_init_ ? 1 : t->align);
+    }
+    // `align`: 0 as the type says, 1 unknown.
+    Inst* load(const Type* t, Inst* addr, u8 tb = TbaaAny, bool vol = false, u32 align = 0) {
         if (barrier_access(t, vol)) {
             Ty ft = t->kind == TypeKind::Double ? Ty::F64 : t->kind == TypeKind::Float ? Ty::F32 : Ty::I64;
             Inst* r = asm_op(AsmOp::AtomicLoad, access_width(t), {iconst(0, Ty::I64), addr}, ft);
@@ -1018,6 +1036,7 @@ class Lowerer {
         if (t->vol || vol) asm_barrier({addr});
         Inst* l = emit(Op::Load, value_ty(t), {addr});
         l->mem = mem_ty(t);
+        note_align(l, t, align);
         l->mem_signed = !t->is_unsigned() && !(target_ptr_size == 4 && t->kind == TypeKind::Ref);
         l->tbaa = tb;
         l->boolean = t->kind == TypeKind::Bool;
@@ -1025,9 +1044,9 @@ class Lowerer {
     }
     void store_imm(const Type* t, Inst* base, i64 off, i64 v) {
         Inst* c = iconst(v, Ty::I32);
-        store(t, offset(base, off), c);
+        store(t, offset(base, off), c, TbaaAny, false, 1);
     }
-    void store(const Type* t, Inst* addr, Inst* v, u8 tb = TbaaAny, bool vol = false) {
+    void store(const Type* t, Inst* addr, Inst* v, u8 tb = TbaaAny, bool vol = false, u32 align = 0) {
         if (barrier_access(t, vol)) {
             if (t->kind == TypeKind::Float) v = to_f32(v);
             if (t->atomic && (v->ty == Ty::F32 || v->ty == Ty::F64)) v = emit(Op::Bitcast, v->ty == Ty::F32 ? Ty::I32 : Ty::I64, {v});
@@ -1037,6 +1056,7 @@ class Lowerer {
         }
         Inst* s = emit(Op::Store, Ty::None, {addr, v});
         s->mem = mem_ty(t);
+        note_align(s, t, align);
         s->tbaa = tb;
         if (t->vol || vol) asm_barrier({addr});
     }
@@ -1948,7 +1968,7 @@ class Lowerer {
         Inst* z = nullptr;
         for (; o + 8 <= size; o += 8) {
             if (!z) z = iconst(0, Ty::I64);
-            store(Types::long_type, offset(addr, o), z);
+            store(Types::long_type, offset(addr, o), z, TbaaAny, false, 1);
         }
         if (o + 4 <= size) store_imm(Types::int_type, addr, o, 0), o += 4;
         if (o + 2 <= size) store_imm(Types::short_type, addr, o, 0), o += 2;
@@ -2046,31 +2066,35 @@ class Lowerer {
         int off;
         BitSpan s;
         bool vol;
+        u32 align;
     };
+    static u32 bit_align(const Expr* m, u32 off) { return m->a ? align_at(lvalue_align(m->a), m->ival + off) : 1; }
     BitWord bit_word(const Expr* m, Inst* addr, BitSpan s) {
         const Type* u = bit_unit(m->ty);
         u32 n = s.hi - s.lo;
         bool vol = m->ty->vol || (m->a && vol_lvalue(m));
-        if (s.lo == 0 && s.hi >= u->size) return {u, addr, m->bit_offset, {0, u->size, s.room}, vol};
+        if (s.lo == 0 && s.hi >= u->size) return {u, addr, m->bit_offset, {0, u->size, s.room}, vol, bit_align(m, 0)};
         if (n == 1 || n == 2 || n == 4)
-            return {word_type(n), offset(addr, s.lo), m->bit_offset - 8 * int(s.lo), {0, n, n}, vol};
-        return {u, addr, m->bit_offset, s, vol};
+            return {word_type(n), offset(addr, s.lo), m->bit_offset - 8 * int(s.lo), {0, n, n}, vol,
+                    bit_align(m, s.lo)};
+        return {u, addr, m->bit_offset, s, vol, bit_align(m, 0)};
     }
     u8 bit_tbaa(const Expr* m, const BitWord& w) const { return w.u == bit_unit(m->ty) ? tbaa_of(m, w.u) : TbaaAny; }
     Inst* bit_read(const Expr* m, Inst* addr) {
         BitSpan s = bit_span(m);
         if (Type* part = bit_part(m, s.room))
-            return load(part, offset(addr, m->bit_offset / 8), tbaa_of(m, bit_unit(m->ty)), m->a && vol_lvalue(m));
+            return load(part, offset(addr, m->bit_offset / 8), tbaa_of(m, bit_unit(m->ty)), m->a && vol_lvalue(m),
+                        bit_align(m, m->bit_offset / 8));
         BitWord w = bit_word(m, addr, s);
         return bit_extract(bit_load(m, w), m, w.off);
     }
     Inst* bit_load(const Expr* m, const BitWord& w) {
-        if (w.s.lo == 0 && w.s.hi >= w.u->size) return load(w.u, w.addr, bit_tbaa(m, w), w.vol);
+        if (w.s.lo == 0 && w.s.hi >= w.u->size) return load(w.u, w.addr, bit_tbaa(m, w), w.vol, w.align);
         Ty t = value_ty(w.u);
         Inst* r = nullptr;
         for (u32 off = w.s.lo, p = 4; p; p /= 2) {
             if (w.s.hi - off < p) continue;
-            Inst* x = load(word_type(p), offset(w.addr, off), TbaaAny, w.vol);
+            Inst* x = load(word_type(p), offset(w.addr, off), TbaaAny, w.vol, align_at(w.align, off));
             if (t == Ty::I64) x = emit(Op::ZExt, Ty::I64, {x});
             if (off) x = emit(Op::Shl, t, {x, iconst(8 * off, t)});
             r = r ? emit(Op::Or, t, {r, x}) : x;
@@ -2083,7 +2107,8 @@ class Lowerer {
         u64 mask = m->bit_width >= 64 ? ~0ULL : ((1ULL << m->bit_width) - 1);
         if (Type* part = bit_part(m, s.room)) {
             Inst* nv = narrow(v, part);
-            store(part, offset(addr, m->bit_offset / 8), nv, tbaa_of(m, bit_unit(m->ty)), m->a && vol_lvalue(m));
+            store(part, offset(addr, m->bit_offset / 8), nv, tbaa_of(m, bit_unit(m->ty)), m->a && vol_lvalue(m),
+                  bit_align(m, m->bit_offset / 8));
             return nv;
         }
         BitWord w = bit_word(m, addr, s);
@@ -2095,19 +2120,21 @@ class Lowerer {
         if (w.off) bits = emit(Op::Shl, t, {bits, iconst(w.off, t)});
         Inst* nu = narrow(emit(Op::Or, t, {keep, bits}), w.u);
         if (w.s.lo == 0 && w.s.hi >= w.u->size) {
-            store(w.u, w.addr, nu, bit_tbaa(m, w), w.vol);
+            store(w.u, w.addr, nu, bit_tbaa(m, w), w.vol, w.align);
         } else {
             for (u32 off = w.s.lo, p = 4; p; p /= 2) {
                 if (w.s.hi - off < p) continue;
                 Inst* x = off ? emit(Op::Shr, t, {nu, iconst(8 * off, t)}) : nu;
                 if (x->ty == Ty::I64) x = emit(Op::Trunc, Ty::I32, {x});
-                store(word_type(p), offset(w.addr, off), narrow(x, word_type(p)), TbaaAny, w.vol);
+                store(word_type(p), offset(w.addr, off), narrow(x, word_type(p)), TbaaAny, w.vol, align_at(w.align, off));
                 off += p;
             }
         }
         return bit_extract(nu, m, w.off);
     }
     void init_list(Inst* base, Type* ty, Expr* list) {
+        const bool packed_around = packed_init_;
+        packed_init_ |= target_strict_align && ty->is_struct() && ty->sd->packed_layout;
         for (usize i = 0; i < list->cargs().size(); ++i) {
             Type* et;
             i64 off;
@@ -2141,6 +2168,7 @@ class Lowerer {
                 store(et, addr, value(a));
             }
         }
+        packed_init_ = packed_around;
     }
 
     Inst* offset(Inst* base, i64 off) {
@@ -2151,7 +2179,7 @@ class Lowerer {
         Inst* bar = emit(Op::Syscall, Ty::I64, addrs);
         bar->imm = asm_imm(AsmOp::Barrier);
     }
-    Inst* copy(Inst* dst, Inst* src, const Type* t, u32 bytes = 0) {
+    Inst* copy(Inst* dst, Inst* src, const Type* t, u32 bytes = 0, u32 align = 0) {
         if (!bytes) bytes = t->size;
         if (t->empty_class() || !bytes) return nullptr;
         Inst* m = emit(Op::MemCopy, Ty::None, {dst, src});
@@ -2160,6 +2188,7 @@ class Lowerer {
         if (f_ && f_->is_runtime)
             for (const auto& [g, low] : prog_.fn_low_isa) isa &= low;
         m->set_align(vector_object_align(t, isa));
+        note_align(m, t, align);
         return m;
     }
 
@@ -2671,7 +2700,7 @@ class Lowerer {
     [[gnu::noinline]] Inst* ub_load(Expr* e, Inst* a) {
         if (e->kind == ExprKind::Deref && !array_element(e) && san(SanNull | SanAlignment))
             ub_null(a, UbNullLoad, e->loc, e->ty);
-        Inst* v = load(e->ty, a, tbaa_of(e, e->ty), vol_lvalue(e));
+        Inst* v = load(e->ty, a, tbaa_of(e, e->ty), vol_lvalue(e), lvalue_align(e));
         if (e->kind == ExprKind::Var && !e->var->global && !e->var->addr_taken) return v;
         if (e->ty->kind == TypeKind::Bool && !e->in_union && !bit_field_unit(e) && san(SanBool))
             ub_check(emit(Op::Ugt, Ty::I32, {v, iconst(1, v->ty)}), UbBool, e->loc, e->ty, v, nullptr);
@@ -2959,7 +2988,7 @@ class Lowerer {
                 if (e->kind == ExprKind::Member && e->bit_width) return bit_read(e, a);
                 if (ub_) [[unlikely]]
                     return ub_load(e, a);
-                return load(e->ty, a, tbaa_of(e, e->ty), vol_lvalue(e));
+                return load(e->ty, a, tbaa_of(e, e->ty), vol_lvalue(e), lvalue_align(e));
             }
             case ExprKind::AddrOf:
                 if (e->vec_elem && ub_ && e->a->kind == ExprKind::Deref && !array_element(e->a) && san(SanNull))
@@ -3051,9 +3080,9 @@ class Lowerer {
                     if (vol_src) asm_barrier({src});
                     const StructDef* sd = e->ty->is_struct() ? e->ty->sd : nullptr;
                     if (sd && !sd->pod_layout && sd->vbases.empty() && sd->dsize && sd->dsize < e->ty->size) {
-                        copy(dst, src, e->ty, sd->dsize);
+                        copy(dst, src, e->ty, sd->dsize, min(lvalue_align(e->a), lvalue_align(e->b)));
                     } else {
-                        Inst* m = copy(dst, src, e->ty);
+                        Inst* m = copy(dst, src, e->ty, 0, min(lvalue_align(e->a), lvalue_align(e->b)));
                         if (u8 c = tbaa_ && m ? uniform_tbaa(e->ty) : TbaaAny; c != TbaaAny && class_path(e->a, false) && class_path(e->b, false))
                             m->tbaa = c;
                     }
@@ -3075,7 +3104,7 @@ class Lowerer {
                     store(ref_word(), a, v);
                     return v;
                 }
-                store(e->a->ty, a, v, tbaa_of(e->a, e->a->ty), vol_lvalue(e->a));
+                store(e->a->ty, a, v, tbaa_of(e->a, e->a->ty), vol_lvalue(e->a), lvalue_align(e->a));
                 return v;
             }
             case ExprKind::Cast: {
@@ -3110,7 +3139,7 @@ class Lowerer {
                 if (ub_ && e->a->kind == ExprKind::Deref && !array_element(e->a) && san(SanNull | SanAlignment))
                     [[unlikely]]
                     ub_null(a, UbNullLoad, e->a->loc, e->ty);
-                Inst* old = load(e->ty, a, tb, vol);
+                Inst* old = load(e->ty, a, tb, vol, lvalue_align(e->a));
                 Inst* nv;
                 if (e->ty->is_float()) {
                     nv = emit(Op::FAdd, Ty::F64, {old, fconst(e->fval)});
@@ -3124,7 +3153,7 @@ class Lowerer {
                         nv = narrow(add, e->ty);
                     }
                 }
-                store(e->ty, a, nv, tb, vol);
+                store(e->ty, a, nv, tb, vol, lvalue_align(e->a));
                 return e->kind == ExprKind::PreInc ? nv : old;
             }
             case ExprKind::Call: {

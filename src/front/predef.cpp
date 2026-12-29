@@ -401,6 +401,41 @@ __ARM_SIZEOF_MINIMAL_ENUM 4
 __ARM_SIZEOF_WCHAR_T 4
 )";
 static const char arch_int_macro[] = "__aarch64__";
+#elif defined(FTL_ARCH_RV64)
+static const char arch_macros[] = R"(__WCHAR_MAX__ 0x7fffffff
+__WCHAR_MIN__ (-__WCHAR_MAX__ - 1)
+__WCHAR_TYPE__ int
+__CHAR_UNSIGNED__ 1
+__BIGGEST_ALIGNMENT__ 16
+__riscv_xlen 64
+__riscv_flen 64
+__riscv_float_abi_double 1
+__riscv_cmodel_medlow 1
+__riscv_misaligned_avoid 1
+__riscv_arch_test 1
+__riscv_mul 1
+__riscv_div 1
+__riscv_muldiv 1
+__riscv_fdiv 1
+__riscv_fsqrt 1
+__riscv_atomic 1
+__riscv_i 2001000
+__riscv_m 2000000
+__riscv_a 2001000
+__riscv_f 2002000
+__riscv_d 2002000
+__riscv_b 1000000
+__riscv_zaamo 1000000
+__riscv_zalrsc 1000000
+__riscv_zmmul 1000000
+__riscv_zicsr 2000000
+__riscv_zifencei 2000000
+__riscv_zicond 1000000
+__riscv_zba 1000000
+__riscv_zbb 1000000
+__riscv_zbs 1000000
+)";
+static const char arch_int_macro[] = "__riscv";
 #elif defined(FTL_ARCH_WASM)
 static const char arch_macros[] = R"(__WCHAR_MAX__ 0x7fffffff
 __WCHAR_MIN__ (-__WCHAR_MAX__ - 1)
@@ -422,8 +457,8 @@ static const char arch_int_macro[] = "__wasm64__";
 static const char arch_int_macro[] = "__wasm32__";
 #endif
 #endif
-static_assert(arch_info.char_signed == (arch_info.arch != Arch::A64 || target_os_macos)
-                  && arch_info.wchar_signed == arch_info.char_signed,
+static_assert(arch_info.char_signed == ((arch_info.arch != Arch::A64 && !target_is_rv64) || target_os_macos)
+                  && arch_info.wchar_signed == (arch_info.char_signed || target_is_rv64),
               "arch_macros: __CHAR_UNSIGNED__ / __WCHAR_TYPE__ follow ArchInfo");
 #if defined(FTL_OS_LINUX)
 static const char os_macros[] = R"(__linux 1

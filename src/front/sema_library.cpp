@@ -3051,7 +3051,7 @@ Expr* Parser::c_atomic(StringView name, SrcLoc loc) {
         if (a.size() > at && !constant_int(cast(rvalue(a[at]), long_type), &o)) o = 5;
         return o == 5;
     };
-    constexpr bool a64 = arch_info.arch == Arch::A64;
+    constexpr bool a64 = arch_info.arch == Arch::A64 || target_is_rv64;
     auto order = [&](Vec<Expr*> ops, usize at, usize fail = 0) {
         if (!a64 || op.starts_with("__sync_")) return ops;
         i64 o = 5, f = 0;
