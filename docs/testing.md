@@ -131,6 +131,9 @@ ftlc run -O2 tests/small.cpp cxx build/rv64/ftlc $after
 
 `cxx` then also runs the C++ programs of `src/tools/train` and compares them with what they print on this machine.
 
+It works the same with an ftlc whose programs need no operating system. The tests that need files or threads are then left out, and those
+in `tests/c/bare` come in: traps, a timer interrupt, inline assembly, and `malloc` until the memory is full.
+
 `threads` compiles the small programs with 1, 2, 4 and 8 threads and compares the bytes. One more program has headers that
 include each other by two paths, which decides whether its files can be read at the same time.
 

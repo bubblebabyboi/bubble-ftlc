@@ -221,12 +221,12 @@ StartFixups start_fixups(const LinkImage& img, const IR::Module& m) {
 }
 
 void write_executable(const char* path, LinkImage& img, IR::Module& m) {
-    const u64 image_base = img.pie ? 0 : fixed_image_base;
     const StartFixups need = start_fixups(img, m);
     const u16 headers = u16(4 + img.pie + need.relocates() + 2 * need.relro);
     usize text_align = max<usize>(img.code_align, 16);
     usize text_off = target_os_windows ? page : (64 + headers * 56 + text_align - 1) & ~(text_align - 1);
     usize text_end = text_off + img.code_size;
+    const u64 image_base = img.pie ? 0 : target_os_bare ? bare_ram - text_off : fixed_image_base;
     const u64 segment_align = img.pie ? image_align(m) : page;
     auto next_segment = [&](u64 prev_end, usize off) {
         return ((prev_end + segment_align - 1) & ~(segment_align - 1)) + (target_os_windows ? 0 : off & (segment_align - 1));
@@ -344,6 +344,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         dynamic_size = 16 * (relative.rela.empty() ? 11 : 14);
         data.resize(data.size() + (dynamic_addr + dynamic_size - relr_addr), 0);
     }
+    if constexpr (target_os_bare) align_data(8);
     usize bss = data.size();
     for (int big = 0; big < 2; ++big)
         for (usize i = 0; i < m.globals.size(); ++i) {
@@ -353,6 +354,17 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
             glob_addr[i] = data_addr + bss;
             bss += g.size;
         }
+    if constexpr (target_os_bare) { // the names that link scripts for such machines define
+        const u64 bss_end = (data_addr + bss + 7) & ~u64{7}, stack = bare_ram + bare_ram_size - bare_stack_size;
+        if (bss_end > stack) fatal("the program needs {} MB of memory: there are {}", (bss_end - bare_ram + bare_stack_size) >> 20, bare_ram_size >> 20);
+        for (usize i = 0; i < m.globals.size(); ++i) {
+            const String& n = m.globals[i].name;
+            if (n == "_bss_start") glob_addr[i] = data_addr + data.size();
+            else if (n == "_bss_end") glob_addr[i] = bss_end;
+            else if (n == "_end") glob_addr[i] = (bss_end + 15) & ~u64{15};
+            else if (n == "_ram_end") glob_addr[i] = stack;
+        }
+    }
     for (usize i = 0; i < m.globals.size(); ++i) {
         const auto& g = m.globals[i];
         if (g.zero || !glob_live[i]) continue;
@@ -400,6 +412,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         if (v != i32(v)) fatal("{} too large for 32-bit addressing", what);
         patch32(at, u32(v));
     };
+    u64 rv_high[32] = {}; // what the last auipc has put into each register
     for (const Reloc& r : img.relocs) {
         switch (r.kind) {
             case RelocKind::A64Call26: {
@@ -454,13 +467,22 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 u64 addr = (r.is_string ? str_addr[r.index] : glob_addr[r.index]) + u64(r.addend);
                 bool tp = r.kind == RelocKind::RvTpHi20 || r.kind == RelocKind::RvTpLo12;
                 i64 v = i64(tp ? addr - tcb_addr : addr);
+                u32 w;
+                std::memcpy(&w, img.code + r.at, 4);
+                if (target_os_bare && r.kind == RelocKind::RvHi20) { // lui cannot reach 0x80000000: auipc counts from its own place
+                    const u64 here = image_base + text_off + r.at;
+                    patch32(r.at, w ^ 0x20); // lui to auipc
+                    v = i64(addr - here);
+                    rv_high[w >> 7 & 31] = here + (u64(v + 0x800) & ~u64{0xFFF});
+                } else if (target_os_bare && r.kind == RelocKind::RvLo12) {
+                    v = i64(addr - rv_high[w >> 15 & 31]);
+                    if (v < -0x800 || v >= 0x800) fatal("internal: a low half without its high half");
+                }
                 if (v >= 0x7ffff800 || v < -0x7ffff800) fatal("data segment too large for absolute addressing");
                 if (r.kind == RelocKind::RvHi20 || r.kind == RelocKind::RvTpHi20) {
                     patch_or(r.at, u32(v + 0x800) & 0xFFFFF000);
                     break;
                 }
-                u32 w;
-                std::memcpy(&w, img.code + r.at, 4);
                 bool store = (w & 0x7B) == 0x23;
                 patch_or(r.at, store ? (u32(v) >> 5 & 0x7F) << 25 | (u32(v) & 0x1F) << 7 : u32(v) << 20);
                 break;
@@ -528,7 +550,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 if (img.pie)
                     fatal("an asm block uses the absolute address of a label, which -pie does not allow: make it rip-relative or "
                           "link with -no-pie");
-                patch_i32(r.at, i64(image_base + text_off + u64(r.addend)), "text");
+                if constexpr (target_is_rv64) patch32(r.at, u32(image_base + text_off + u64(r.addend))); // read as an unsigned number
+                else patch_i32(r.at, i64(image_base + text_off + u64(r.addend)), "text");
                 break;
             case RelocKind::TpOff32:
             case RelocKind::Rel32:
@@ -577,7 +600,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
         ph += 56;
     };
     if (img.pie) segment(pt_phdr, pf_r, 64, 64, headers * 56, headers * 56, 8);
-    segment(pt_load, pf_r | pf_x, 0, image_base, text_end, text_end, segment_align);
+    const usize first = target_os_bare ? text_off : 0; // the file's header stays outside of memory
+    segment(pt_load, pf_r | pf_x, first, image_base + first, text_end - first, text_end - first, segment_align);
     segment(pt_load, pf_r, ro_off, ro_addr, ro.size(), ro.size(), segment_align);
     if (!relro.empty()) segment(pt_load, pf_r | pf_w, relro_off, relro_addr, relro.size(), relro.size(), segment_align);
     segment(pt_load, pf_r | pf_w, data_off, data_addr, data.size(), max<usize>(bss, 1), segment_align);

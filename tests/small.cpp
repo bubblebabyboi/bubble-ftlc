@@ -67,7 +67,10 @@ static bool works(const std::string& name, const Args& program, const fs::path& 
     }
     Args args = program;
     if (name == "lua") args.push_back((programs / "lua/test.lua").string());
-    return run(args, "", a).ok() && contents(a) == contents(programs / name / "expected.txt");
+    const bool ok = run(args, "", a).ok();
+    // Without an operating system one more line comes after the program's own.
+    if (name == "files") return ok && contents(a).starts_with(contents(programs / name / "expected.txt"));
+    return ok && contents(a) == contents(programs / name / "expected.txt");
 }
 
 static int same(const std::string& ref, const std::string& now, bool allow_changes) {
@@ -164,7 +167,24 @@ static int code(const std::string& ftlc, const std::string& language) {
         std::string printed;
     };
     std::vector<Job> jobs;
-    for (const std::string& file : sources(from)) {
+    fs::create_directories(dir);
+    Args runner;
+    bool bare = false; // the programs need no operating system: what needs one is left out, and tests/c/bare is there for them
+    const std::string first = (dir / "first").string();
+    if (!run({ftlc, "tests/c/first.c", "-o", first}, "", "", first + ".err").ok()) return std::println("FAIL first: {}", contents(first + ".err")), 1;
+    if (contents(first).starts_with("\177ELF")) {
+        runner = {(dir / "rv64_run").string()};
+        if (native.empty() || !run({native, "-O2", "src/tools/rv64_run.cpp", "-o", runner[0]}).ok()) return std::println("a native ftlc is needed for the simulator"), 2;
+        run({runner[0], first}, "", first + ".out");
+        bare = contents(first + ".out").contains("SLOP TEST");
+    }
+    Args files = sources(from);
+    if (bare) {
+        static constexpr std::string_view needs[] = {"file.c", "print.c", "threads.c", "atomics.cpp", "startup.cpp"};
+        std::erase_if(files, [](const std::string& f) { return std::ranges::contains(needs, fs::path(f).filename().string()); });
+        if (fs::exists(from / "bare")) append(files, sources(from / "bare"));
+    }
+    for (const std::string& file : files) {
         std::string line, name = fs::path(file).stem().string(), type;
         std::ifstream(file) >> line >> type;
         std::vector<std::string> types{""};
@@ -176,24 +196,26 @@ static int code(const std::string& ftlc, const std::string& language) {
         for (const std::string& t : types)
             for (const std::string& level : levels) jobs.push_back({name + (t.empty() ? "" : " " + t), file, t, level});
     }
+    static const Program several{"files", {}};
+    auto add_real = [&](const Program& p) { for (const std::string& level : levels) jobs.push_back({p.name, "", "", level, &p}); };
+    if (!cxx) add_real(several);
     for (const Program& p : all)
-        if (cxx != (p.name == "cjson" || p.name == "zlib" || p.name == "lua"))
-            for (const std::string& level : levels) jobs.push_back({p.name, "", "", level, &p});
+        if (!bare && cxx != (p.name == "cjson" || p.name == "zlib" || p.name == "lua")) add_real(p);
     // simd needs an x86 processor, cfiles prints its own size, and strings how far apart two letters are, or only that they are.
-    if (cxx && !native.empty())
+    if (cxx && !bare && !native.empty())
         for (const std::string& file : sources("src/tools/train"))
             if (std::string name = fs::path(file).stem().string(); file.ends_with(".cpp") && name != "simd" && name != "cfiles" && name != "strings")
                 for (const std::string& level : levels) jobs.push_back({name, file, "", level, nullptr, true});
 
     std::map<std::string, std::string> expected;
-    std::ifstream list(from / "expected.txt");
-    std::string* to = nullptr;
-    for (std::string line; std::getline(list, line);)
-        if (line.starts_with("== ")) to = &expected[line.substr(3)];
-        else if (to) *to += line + "\n";
+    for (const fs::path& place : {from, from / "bare"}) {
+        std::ifstream list(place / "expected.txt");
+        std::string* to = nullptr;
+        for (std::string line; std::getline(list, line);)
+            if (line.starts_with("== ")) to = &expected[line.substr(3)];
+            else if (to) *to += line + "\n";
+    }
 
-    fs::create_directories(dir);
-    Args runner;
     auto command = [&](const std::string& compiler, const Job& j, const std::string& out, bool show) {
         Args a{compiler, "-w", cxx ? "-std=c++23" : "-std=c23", j.level};
         if (!j.type.empty()) a.push_back("-DT=" + j.type);
@@ -204,15 +226,17 @@ static int code(const std::string& ftlc, const std::string& language) {
     auto print = [&](const Args& before, const std::string& program) {
         Args a = before;
         a.push_back(program);
-        const int status = run(a, "", program + ".out", program + ".err").status;
-        return contents(program + ".out") + "status " + std::to_string(status) + "\n";
+        int status = run(a, "", program + ".out", program + ".err").status;
+        std::string text = contents(program + ".out");
+        // Without an operating system the last line says how it ended.
+        if (const size_t end = text.rfind("SLOP TEST "); bare && !before.empty() && end != text.npos) {
+            const std::string how = text.substr(end), failed = "SLOP TEST FAIL exit code ";
+            if (how.starts_with(failed)) status = std::stoi(how.substr(failed.size()));
+            text.resize(end);
+            for (size_t at; (at = text.find(" mepc=")) != text.npos;) text.erase(at, text.find('\n', at) - at); // addresses differ at each level
+        }
+        return text + "status " + std::to_string(status) + "\n";
     };
-    const std::string first = (dir / "first").string();
-    if (!run({ftlc, "tests/c/first.c", "-o", first}, "", "", first + ".err").ok()) return std::println("FAIL first: {}", contents(first + ".err")), 1;
-    if (contents(first).starts_with("\177ELF")) {
-        runner = {(dir / "rv64_run").string()};
-        if (native.empty() || !run({native, "-O2", "src/tools/rv64_run.cpp", "-o", runner[0]}).ok()) return std::println("a native ftlc is needed for the simulator"), 2;
-    }
     std::mutex mu;
     int bad = 0;
     parallel(jobs.size(), [&](size_t k) {
@@ -241,9 +265,10 @@ static int code(const std::string& ftlc, const std::string& language) {
         if (!wrong.empty() && !std::getenv("WRITE")) ++bad, std::println("FAIL {} {}: {}", j.name, j.level, wrong);
     });
     if (std::getenv("WRITE")) {
-        std::ofstream file(from / "expected.txt");
+        const fs::path place = bare ? from / "bare" : from;
+        std::ofstream file(place / "expected.txt");
         for (const Job& j : jobs)
-            if (!j.real && !j.train && j.level == "-O0") file << "== " << j.name << "\n" << j.printed;
+            if (!j.real && !j.train && j.level == "-O0" && fs::path(j.file).parent_path() == place) file << "== " << j.name << "\n" << j.printed;
     }
     std::println("{}: {} builds, {} wrong", language, jobs.size(), bad);
     return bad != 0;

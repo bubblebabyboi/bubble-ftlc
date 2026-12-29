@@ -1346,7 +1346,7 @@ struct IncludePlan : Ftl::ProgramFiles, DirectiveMarks {
         }
         r.list.reserve(r.list.size() + known.list.size());
         for (Mark m : known.list) m.at += u32(head), m.line += r.lines, r.list.push_back(m);
-        r.lines += known.lines, r.done = true;
+        r.lines += known.lines + eol_added[f], r.done = true;
     }
     void mark_files(usize f, usize end) {
         constexpr usize piece = usize{128} << 10;

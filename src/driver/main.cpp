@@ -222,6 +222,7 @@ struct LinkFlags {
     bool hardened = false;
     bool common = false;
     bool frame_pointer = false;
+    bool no_inline = false;
     bool pie = false;
 };
 
@@ -853,7 +854,12 @@ bool takes_value(StringView a) {
         || a == "-isystem" || a == "-iquote" || a == "-idirafter" || a == "-D" || a == "-U" || a == "-include"
         || a == "--color" || a == "--colour" || a == "-Xlinker" || a == "-Xassembler" || a == "--param"
         || a == "--pgo-train" || a == "--embed-directory"
-        || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot"));
+        || (Ftl::target_os_macos && (a == "-arch" || a == "-isysroot")) || (Ftl::target_os_bare && a == "-T");
+}
+// Makefiles for machines without an operating system bring their own start-up code and link script. FTLC has both inside, and only
+// the parts of its library that a program calls are linked.
+bool in_every_bare_program(StringView a) {
+    return a == "crt0.S" || a.ends_with("/crt0.S") || a == "-nostdlib" || a == "-nostartfiles" || a == "-nodefaultlibs";
 }
 
 int asm_extension(StringView path) {
@@ -913,6 +919,7 @@ Options parse_args(int argc, char** argv) {
     if (!raw_diagnostics) Ftl::Plugin::install_explainers();
     for (int i = 1; i < argc; ++i) {
         if (std::strncmp(argv[i], "--std=", 6) == 0) ++argv[i];
+        if (Ftl::target_os_bare && in_every_bare_program(argv[i])) continue;
         if (argv[i][0] != '-') {
             o.inputs.push_back(argv[i]), o.input_langs.push_back(o.lang);
             continue;
@@ -1072,8 +1079,11 @@ Options parse_args(int argc, char** argv) {
             usize n = a[10] == 'g' ? 18 : 13;
             if (a.size() > n && a[n] != '=') option_error("unrecognized command-line option '%s'", a.c_str());
             o.profile = a.size() > n ? a.substr(n + 1) : String();
+        } else if (Ftl::target_os_bare && a == "-ffreestanding") {
+            o.predefs += "#undef __STDC_HOSTED__\n#define __STDC_HOSTED__ 0\n";
         } else if (a.starts_with("-f")) {
             if (a == "-fno-omit-frame-pointer" || a == "-fomit-frame-pointer") o.link.frame_pointer = a[2] == 'n';
+            if (Ftl::target_is_rv64 && (a == "-fno-inline" || a == "-finline")) o.link.no_inline = a[2] == 'n';
             const AcceptedOption* e = accepted_f_option(a);
             if (StringView p = StringView(a).substr(a.starts_with("-fno-") ? 5 : 2);
                 p == "pic" || p == "PIC" || p == "pie" || p == "PIE") {
@@ -1186,6 +1196,7 @@ Options parse_args(int argc, char** argv) {
             o.fix = a == "--fix" ? Ftl::FixMode::Apply : Ftl::FixMode::DryRun;
         else if (a == "-Wno-implicit-function-declaration" || a == "-Wno-error=implicit-function-declaration")
             Ftl::implicit_decl_off = true;
+        else if (a == "-Wno-implicit-int" || a == "-Wno-error=implicit-int") Ftl::implicit_int = true;
         else if (a == "-Werror") Ftl::diag_set_werror(true);
         else if (a == "-Wno-error") Ftl::diag_set_werror(false);
         else if (a.starts_with("-Werror=") || a.starts_with("-Wno-error=")) {
@@ -1237,6 +1248,7 @@ Options parse_args(int argc, char** argv) {
             (cxx ? cxx_year : o.c_stdc_version) = std_version(a.substr(5));
             o.c_before_c23 = o.c_stdc_version < 202311;
         } else if (a == "-s") continue;
+        else if (Ftl::target_os_bare && a == "-T") ++i;
         else if (a == "-pthread") o.predefs.insert(0, "#define _REENTRANT 1\n");
         else if (Ftl::target_is_x64 && a == "-mfpmath=sse") continue;
         else if (takes_value(a) && i + 1 == argc)
@@ -1931,14 +1943,14 @@ constexpr LinkFlagField link_flag_fields[] = {
     {"ssp", &LinkFlags::ssp, false},             {"sspstrong", &LinkFlags::ssp_strong, false},
     {"sspall", &LinkFlags::ssp_all, false},      {"hardened", &LinkFlags::hardened, false},
     {"common", &LinkFlags::common, false},
-    {"fp", &LinkFlags::frame_pointer, false},
+    {"fp", &LinkFlags::frame_pointer, false},   {"noinline", &LinkFlags::no_inline, false},
 };
 
 void code_flags(const Options& opt) {
     const LinkFlags& l = opt.link;
     Ftl::lex_options.optimize = opt.opt_level > 0, Ftl::lex_options.optimize_size = opt.opt_level == 2, Ftl::lex_options.hardened = l.hardened;
     Ftl::stack_protector = Ftl::target_has_stack_protector ? (l.ssp_all ? 3 : l.ssp_strong ? 2 : l.ssp ? 1 : 0) : 0;
-    Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv;
+    Ftl::plain_char_signed = !l.unsigned_char, Ftl::signed_wrap = l.wrapv, Ftl::no_inline = l.no_inline;
     Ftl::rounding_math = l.rounding_math;
 }
 
@@ -3375,6 +3387,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     IR::LowerOptions lo;
     lo.lifetime_marks = opt.opt_level > 0;
     lo.strict_aliasing = opt.link.strict_aliasing && !lx.may_alias;
+    lo.strict_alias_fns = opt.link.strict_aliasing;
     lo.debug = opt.link.debug || !opt.facts.empty();
     lo.debug_vars = opt.link.debug && opt.opt_level == 0;
     lo.call_scan = opt.opt_level == 0;

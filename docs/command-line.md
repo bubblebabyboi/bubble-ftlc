@@ -43,6 +43,8 @@ took.
 | `-D <name>[=<value>]`, `-U <name>` | define or remove a macro |
 | `-include <file>` | include a file before the source |
 | `-fsanitize=undefined` | check for undefined behavior while the program runs |
+| `-Wno-implicit-int`, `-Wno-implicit-function-declaration` | accept functions without a type, and calls of functions that are not declared yet, as C did before C99. `-std=gnu89` does too |
+| `-fno-inline` | RISC-V only: every function stays a function of its own, as the rules of Dhrystone ask |
 
 ## Warnings
 

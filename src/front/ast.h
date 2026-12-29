@@ -787,6 +787,7 @@ struct Program {
     Vec<String>* strings = nullptr;
     UnorderedMap<const Func*, u32> fn_align;
     UnorderedMap<const Func*, u64> fn_isa;
+    UnorderedSet<const Func*> strict_alias_fns; // with may_alias in the program: the functions that cannot have seen such a type
     UnorderedMap<const Func*, u64> fn_low_isa;
     bool gnu_vectors = false;
     static constexpr usize large_string = 65536;

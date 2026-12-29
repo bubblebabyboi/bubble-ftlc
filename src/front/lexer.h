@@ -268,6 +268,7 @@ struct LexResult {
     Vec<u32> pasted_syms;
     bool pasted_name = false;
     bool may_alias = false;
+    Vec<u32> may_alias_lines; // where that attribute was
     bool sections = false;
     u8 exc_coro_words = 0;
     enum : u8 { WordThrow = 1, WordExcLib = 2, WordContract = 4, WordCoro = 8, WordAllocOp = 16, WordsAll = 31 };

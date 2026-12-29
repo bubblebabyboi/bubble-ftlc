@@ -5065,6 +5065,15 @@ Expr* Parser::primary_full() {
     }
     if (const UnsupportedFeature* np = diag_quiet() ? nullptr : unsupported_name(name)) fatal_unsupported(loc, *np);
     if (const AbsentFacility* what = diag_quiet() ? nullptr : absent_facility(name)) fatal_absent(loc, name, *what, nullptr);
+    if (!cxx() && (implicit_decl_off || c_stdc_version < 199901) && is(Tok::LParen)) { // before C99 a call declared the function
+        Type* ty = func(int_type, {}, false);
+        ty->noproto = true;
+        Vec<Var*> no_params;
+        const bool was_global = exchange(force_global_, true);
+        Func* f = declare_func(interner().intern(name), ty, loc, no_params);
+        force_global_ = was_global;
+        return fn_ref(f, loc);
+    }
     if (!diag_quiet()) suggest_identifier(name);
     sure_fail_ = true;
     fatal(loc, "use of undeclared identifier '{}'", name);

@@ -1,7 +1,8 @@
 // MIT License, see LICENSE
 // Copyright (c) 2026 Rysana, Inc.
 
-// Inline assembly on RISC-V: one instruction of this list. Its inputs come in a0 and a1, its result goes to a0.
+// Inline assembly on RISC-V: one instruction of this list, which may have ".balign 8" or 4 in front of it. Its inputs come in a0
+// and a1, its result goes to a0.
 struct Rv64Insn {
     StringView name;
     StringView args; // d: the result, a b: inputs, c: a CSR, n: a number at bit 20, z: a number at bit 15
@@ -47,6 +48,8 @@ static i64 rv64_csr(StringView t) {
 }
 
 Stmt* Parser::rv64_system_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc) {
+    i64 align = 0;
+    if (t.starts_with(".balign ") && t.size() > 10 && (t[8] == '4' || t[8] == '8') && t[9] == ' ') align = t[8] - '0', t.remove_prefix(10);
     const usize space = min(t.find(' '), t.size());
     const Rv64Insn* insn = nullptr;
     for (const Rv64Insn& i : rv64_insns)
@@ -82,6 +85,6 @@ Stmt* Parser::rv64_system_asm(StringView t, const Vec<AsmOperand>& outs, const V
     if (!rest.empty()) return nullptr;
     Vec<Expr*> args;
     for (const AsmOperand& o : ins) args.push_back(o.e);
-    Expr* e = asm_expr(AsmOp::A64Word, word, args, loc);
+    Expr* e = asm_expr(AsmOp::A64Word, word | align << 32, args, loc);
     return expr_stmt(cast(outs.empty() ? e : assign(outs[0].e, cast(e, outs[0].e->ty)), void_type), loc);
 }
