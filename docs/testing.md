@@ -114,7 +114,7 @@ ftlc run -O2 tests/small.cpp c $after
 ```
 
 `cxx` does the same for C++: the programs in `tests/cxx`, one for each part of the language or the library, and the five real
-C++ programs. Clang and its library print exactly what is in `tests/cxx/expected.txt`.
+C++ programs. Clang and its library print exactly what is in `tests/cxx/expected.txt` (GCC for `float128`).
 
 ```sh
 ftlc run -O2 tests/small.cpp cxx $after
