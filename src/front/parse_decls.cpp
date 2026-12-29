@@ -2023,7 +2023,10 @@ Type* Parser::enum_spec(StructDef* owner) {
         if (owner) owner->add_nested(name, enum_ty);
     }
     bool defined = is(Tok::LBrace);
-    if (defined && pauses_at_end()) [[unlikely]] note_name(name, pos_);
+    if (defined && pauses_at_end()) [[unlikely]] {
+        if (c_forward) give_up();
+        note_name(name, pos_);
+    }
     if (defined && name && !cxx() && name < table_.size() && !in_runtime())
         for (const Entry& e : table_[name])
             if (e.kind == EntryKind::Type && e.value == 1 && e.depth == depth())

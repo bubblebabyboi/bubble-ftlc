@@ -362,61 +362,58 @@ bool can_pause_at_end(StringView s, usize headers) {
         && !Ftl::sanitize.checks && !Ftl::warn_on(Ftl::Warn::UnusedFunction) && !marked(".front");
 }
 
-// The directives in the text of a function.
-struct Directives {
-    bool good = true, defines = false;  // whole groups of #if, #define, #undef and #error, but nothing else
-    String text;
-    Directives(StringView s) {
+// A text without its comments and empty lines, and the directives in it. Closed: no comment or literal goes on after its end.
+// Good: only whole groups of #if, #define, #undef and #error.
+struct Plain {
+    bool closed = false, good = false, defines = false;
+    String text, directives;
+    Plain(StringView s) {
+        auto goes_on = [](StringView t, usize newline) {
+            const usize last = t.substr(0, newline).find_last_not_of(" \t\r");
+            return last != StringView::npos && t[last] == '\\';
+        };
+        for (usize k = 0, e; k < s.size(); k = e) {
+            const char c = s[k];
+            e = k + 1;
+            if (c == '"' || c == '\'') {
+                while (e < s.size() && s[e] != c && s[e] != '\n') e += s[e] == '\\' ? 2 : 1;
+                if (e >= s.size() || s[e++] != c) return;
+            } else if (s.substr(k, 2) == "//") {
+                do e = s.find('\n', e);
+                while (e != StringView::npos && goes_on(s, e) && ++e);
+                if (e == StringView::npos) return;
+                continue;
+            } else if (const bool comment = s.substr(k, 2) == "/*"; comment || c == ' ' || c == '\t' || c == '\r') {
+                if (comment && (e = s.find("*/", k + 2)) == StringView::npos) return;
+                if (comment) e += 2;
+                if (!text.empty() && text.back() != ' ' && text.back() != '\n') text += ' ';
+                continue;
+            } else if (c == '\n') {
+                if (text.ends_with(' ')) text.pop_back();
+                if (text.empty() || (text.back() == '\n' && !goes_on(text, text.size() - 1))) continue;
+            }
+            text += s.substr(k, e - k);
+        }
+        if (text.contains("%:") || s.contains("??=") || s.contains("??/")) return;
+        closed = true;
         int depth = 0;
-        for (usize at = 0; (at = s.find('#', at)) != StringView::npos; ++at) {
-            usize k = at, w = at + 1;
-            while (k && (s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
-            good &= !s.substr(0, k).ends_with("*/");
-            if (k && s[k - 1] != '\n') continue;
-            while (w < s.size() && (s[w] == ' ' || s[w] == '\t')) ++w;
-            const StringView word = s.substr(w);
+        for (usize at = 0, end; at < text.size(); at = end) {
+            end = at;
+            do end = min(text.find('\n', end), text.size() - 1) + 1;
+            while (end < text.size() && goes_on(text, end - 1));
+            if (text[at] != '#') continue;
+            StringView word = StringView(text).substr(at + 1, end - at - 1);
+            if (word.starts_with(' ')) word.remove_prefix(1);
             const bool own = word.starts_with("define") || word.starts_with("undef");
             if (word.starts_with("if")) ++depth;
             else if (word.starts_with("endif")) --depth;
-            else good &= own || word.starts_with("error") || (word.starts_with("el") && depth);
-            good &= depth >= 0, defines |= own;
-            do w = min(s.find('\n', w + 1), s.size());
-            while (w < s.size() && s[w - 1] == '\\');
-            text += s.substr(at, w - at), text += '\n', at = w - 1;
+            else if (!own && !word.starts_with("error") && !(word.starts_with("el") && depth)) return;
+            if (depth < 0) return;
+            defines |= own, directives += word;
         }
-        good &= !depth && !s.contains("%:") && !s.contains("??=");
+        good = !depth;
     }
 };
-
-// A text without its comments and empty lines. All of it if a comment goes on after its end.
-String without_comments(StringView s) {
-    String out;
-    for (usize k = 0; k < s.size();) {
-        const char c = s[k];
-        usize e = k + 1;
-        if (c == '"' || c == '\'') {
-            while (e < s.size() && s[e] != c && s[e] != '\n') e += s[e] == '\\' ? 2 : 1;
-            e = min(e + 1, s.size());
-        } else if (s.substr(k).starts_with("//")) {
-            k = min(s.find('\n', k), s.size());
-            if (s[k - 1] == '\\') return String(s);
-            continue;
-        } else if (const bool comment = s.substr(k).starts_with("/*"); comment || c == ' ' || c == '\t') {
-            if (!out.empty() && out.back() != ' ' && out.back() != '\n') out += ' ';
-            if (comment && s.find("*/", k + 2) == StringView::npos) return String(s);
-            k = comment ? s.find("*/", k + 2) + 2 : e;
-            continue;
-        } else if (c == '\n') {
-            if (!out.empty() && out.back() == ' ') out.pop_back();
-            if (out.empty() || out.back() == '\n') {
-                k = e;
-                continue;
-            }
-        }
-        out += s.substr(k, e - k), k = e;
-    }
-    return out;
-}
 
 // The places of the functions in the text. Some get none and cannot change, as with a brace from a macro. But every line number
 // in the program has to be in one that can.
@@ -428,7 +425,8 @@ void place_functions(Helper& h) {
     auto at = [&](SrcLoc l) { return l.line > first && l.line - first < lines.size() ? lines[l.line - first - 1] + l.col - 1 : s.size(); };
     for (HeaderPause::Function& f : h.functions) {
         const usize from = at({f.line, 1}), open = at(f.open), close = at(f.close);
-        if (from <= open && open < close && close < s.size() && s[open] == '{' && s[close] == '}' && Directives(s.substr(from, close - from)).good)
+        if (from <= open && open < close && close < s.size() && s[open] == '{' && s[close] == '}'
+            && (!s.substr(from, close - from).contains('#') || Plain(s.substr(from, close - from)).good))
             f.from = from, f.body = open + 1, f.to = close + 1;
     }
     for (u32 l : h.line_uses) {
@@ -485,11 +483,12 @@ bool find_edits(Helper& h, StringView now) {
         const usize start = b + from - a, end = find(next, b + same);
         if (end == StringView::npos) return false;
         const StringView then = was.substr(from, next - from), body = now.substr(start, end - start);
+        const Plain x(then), y(body);
+        if (!x.closed || !y.closed) return false;
         if (inside) {
-            const Directives x(then), y(body);
-            if (!y.good || ((x.defines || y.defines) && x.text != y.text)) return false;
+            if (!y.good || ((x.defines || y.defines) && x.directives != y.directives)) return false;
             add(body), ++k;
-        } else if (without_comments(then) != without_comments(body)) return false;
+        } else if (x.text != y.text || (end && now[end - 1] != '\n')) return false;
         a = next, b = end, more += std::ranges::count(body, '\n') - std::ranges::count(then, '\n');
     }
 }

@@ -1098,6 +1098,7 @@ static int large(const std::string& ftlc) {
 
 // Changes the body of one function near the start of a large file. The new body often says something that has a meaning only
 // further down, where a helper may be when it reads the body again. All of them by the helper would be wrong: some need a full compile.
+// [[this=>that]] is this first and then that.
 static int bodies(const std::string& ftlc) {
     struct Case {
         std::string name, before, first, then, after;
@@ -1158,8 +1159,19 @@ static int bodies(const std::string& ftlc) {
         {"attributes by the line before", "__attribute__((noinline, aligned(64)))\n", "return a;", "return ((long)f & 63) == 0;", ""},
         {"a section for the function", "__attribute__((section(\"__TEXT,__own\")))\n", "return a;", "return a + 1;", ""},
         {"a line number outside of functions", "", "return a;", "\nreturn a + 1;", "int place = __LINE__; int at(void) { return place; }"},
-        {"a comment that takes a function too", "/* BEFORE */\nint gone(int a) { return a; }\n/* one */\n", "return a;", "return a;", "int gone(int a); __attribute__((constructor)) static void use(void) { if (gone(1) > 5) puts(\"no\"); }"},
-        {"a comment and the function after it", "/* OLD words */\nint near(int a) { return a; }\n", "return a + near(1);", "return a + near(2);", ""},
+        {"a comment that takes a function too", "/* [[*/=>]]\nint gone(int a) { return a; }\n/* one */\n", "return a;", "return a;", "int gone(int a); __attribute__((constructor)) static void use(void) { if (gone(1) > 5) puts(\"no\"); }"},
+        {"a comment and the function after it", "/* [[some=>other]] words */\nint near(int a) { return a; }\n", "return a + near(1);", "return a + near(2);", ""},
+        {"a line comment in front of a function", "[[=>//]]int gone(int a) { return a; }\n", "return a;", "return a;", "int gone(int a); __attribute__((constructor)) static void use(void) { if (gone(1) > 5) puts(\"no\"); }"},
+        {"a line comment that goes on", "int y;\n// c[[=> \\ ]]\nint y = 4;\n", "return y;", "return y;", ""},
+        {"an empty line after one that goes on", "int y;\n#define Z 1 \\\n[[\n=>]]int y = 4;\n", "return y;", "return y;", ""},
+        {"a comment around a macro of the function", "", "\n[[=>/*]]\n#define OWN 5\n[[=>*/]]\nreturn a;", "\n[[=>/*]]\n#define OWN 5\n[[=>*/]]\nreturn a;", "#ifdef OWN\n#define f(x) 99\n#endif"},
+        {"a comment around #undef", "#define GONE 7\n", "\n[[=>/*]]\n#undef GONE\n[[=>*/]]\nreturn a;", "\n[[=>/*]]\n#undef GONE\n[[=>*/]]\nreturn a;", "#ifdef GONE\n#define f(x) 99\n#endif"},
+        {"a macro that goes on after a comment", "", "\n#define OWN 5 /* five,\n not six */ * 2\nreturn a;", "\n#define OWN 5 /* five,\n not six */ * 3\nreturn a;", "#define f(x) OWN"},
+        {"a prototype that only the old body had", "", "int abs(int); return abs(-a);", "return abs(-a);", ""},
+        {"a prototype in another body", "", "return a;", "return abs(-a);", "int other(int a) { int abs(int); return abs(a); }"},
+        {"a function of another file", "", "return a;", "return in_two(a);", "int other(int a) { return a; }"},
+        {"a function of another file, declared later", "", "return a;", "return in_two(a);", "int in_two(int a);"},
+        {"an enum completed later, in a struct", "enum Later; struct Has { enum Later* p; }; extern struct Has has;\n", "return a;", "return (int)sizeof *has.p;", "enum Later { BIG = 0x100000000 }; struct Has has;"},
         {"addresses of labels", "", "static void* t[] = {&&x, &&y}; goto *t[a & 1]; x: return 1; y: return 2;", "static void* t[] = {&&y, &&x}; goto *t[a & 1]; x: return 1; y: return 2;", ""},
         {"extern in the body", "", "extern int later; return later;", "extern int later; return later + 1;", "int later = 4;"},
         {"extern in the new body", "", "return a;", "extern int later; return later + 1;", "int later = 4;"},
@@ -1190,14 +1202,17 @@ static int bodies(const std::string& ftlc) {
             const fs::path dir = fs::absolute(work / "bodies" / std::to_string(k));
             fs::remove_all(dir), fs::create_directories(dir);
             std::ofstream(dir / "pack.h") << "#pragma pack(1)\n";
+            std::ofstream(dir / "two.c") << "int in_two(int a) { return a + 6; }\n";
             std::ofstream(dir / "next.h") << "#define NEXT __COUNTER__\n";
             for (int n = 0; n <= 2; ++n) {
-                std::string before = c.before;
-                if (size_t at = before.find("BEFORE */"); n == 1 && at != std::string::npos) before.erase(at, 9);
-                if (size_t at = before.find("OLD"); n == 1 && at != std::string::npos) before.replace(at, 3, "NEW and longer");
-                std::ofstream(dir / "one.c") << "#include <stdio.h>\n" + before + "int f(int a) {\n    " + (n == 1 ? c.then : c.first) + "\n}\n" + filler + c.after
-                                                    + "\nint main(void) {\n    printf(\"%d %d %d\\n\", f(3), f(2), __LINE__);\n}\n";
-                const Compared r = with_and_without(ftlc, dir, c.name + ", " + o.back() + (n == 2 ? ", and back" : ""), o, {"one.c"}, {}, k % 2);
+                std::string text = "#include <stdio.h>\n" + c.before + "int f(int a) {\n    " + (n == 1 ? c.then : c.first) + "\n}\n" + filler + c.after
+                    + "\nint main(void) {\n    printf(\"%d %d %d\\n\", f(3), f(2), __LINE__);\n}\n";
+                for (size_t at; (at = text.find("[[")) != std::string::npos;) {
+                    const size_t arrow = text.find("=>", at), end = text.find("]]", at);
+                    text.replace(at, end + 2 - at, n == 1 ? text.substr(arrow + 2, end - arrow - 2) : text.substr(at + 2, arrow - at - 2));
+                }
+                std::ofstream(dir / "one.c") << text;
+                const Compared r = with_and_without(ftlc, dir, c.name + ", " + o.back() + (n == 2 ? ", and back" : ""), o, k % 2 ? Args{"one.c", "two.c"} : Args{"one.c"}, {}, int(k / 2 % 2));
                 {
                     std::lock_guard lock(mu);
                     wrong += !r.good, total += n > 0, used += n > 0 && r.by_helper, errors += n > 0 && r.told;

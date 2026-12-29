@@ -101,7 +101,8 @@ every function that uses its line number, as an `assert()` does. Anything else g
 helper begins with the new text.
 
 At the end of the file a body can find more than at its own place. So the process gives up when a word of the body is declared,
-defined or undefined further down, and structs that the file completes further down are incomplete while it reads. A file with
+defined or undefined further down, or only inside of a body, and structs that the file completes further down are incomplete while
+it reads. A static function whose address only the old body took stays in the program until the next build. A file with
 `#line`, `#pragma pack` and the like, a build with `-c`, `-g`, a sanitizer or `-Wunused-function`, and one with messages do not get
 this. When the pause at the end does not work for a file, a mark keeps the helpers of the next 10 minutes in front of the code.
 

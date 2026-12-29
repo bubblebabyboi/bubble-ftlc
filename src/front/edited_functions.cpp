@@ -11,16 +11,17 @@
 
 namespace Ftl {
 
-// A declaration outside of all functions, which begins at this token.
+// A declaration outside of all functions, which begins at this token. What only a body declares is not known to the others: ~0.
 void Parser::note_name(u32 name, usize at) {
-    if (fn_ || in_runtime() || resumed) return;
+    if ((fn_ && at != ~0u) || in_runtime() || resumed || tu_count_ + 1 < header_pause->units) return;
     if (name >= declared_at_.size()) declared_at_.resize(name + 4096);
     declared_at_[name] = u32(at);
 }
 
-// The definition of what is declared the same way before says nothing new, if it is not a constant.
+// The definition of what this file declares the same way before says nothing new, if it is not a constant.
 void Parser::note_declarator(u32 name, Type* ty, const DeclSpec& ds) {
-    const bool plain = !ds.is_inline && !ds.is_typedef && !ds.align && (is(Tok::Semi) || is(Tok::Assign) || is(Tok::LBrace));
+    const bool known = name < declared_at_.size() && declared_at_[name];
+    const bool plain = known && !ds.is_inline && !ds.is_typedef && !ds.align && (is(Tok::Semi) || is(Tok::Assign) || is(Tok::LBrace));
     if (const Entry* e = plain ? lookup(name) : nullptr) {
         const Func* f = e->kind == EntryKind::Func ? static_cast<Func*>(e->p) : nullptr;
         LexResult::AttrRec attrs = attrs_in(ds.from, pos_);
@@ -28,7 +29,7 @@ void Parser::note_declarator(u32 name, Type* ty, const DeclSpec& ds) {
         Type* before = f ? f->ty : e->kind == EntryKind::Var && !c_decl_const_ ? static_cast<Var*>(e->p)->ty : nullptr;
         if (before && !before->noproto && attrs == LexResult::AttrRec{} && same_type(before, ty)) return;
     }
-    note_name(name, ds.from);
+    note_name(name, fn_ ? ~0u : ds.from);
 }
 
 void Parser::note_struct(Type* t) {

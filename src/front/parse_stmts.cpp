@@ -1877,6 +1877,7 @@ Stmt* Parser::local_decl() {
             declare(name, EntryKind::Type, typedef_type(ty), c_const ? Entry::c_const_typedef : 0, dloc);
         } else if (ty->kind == TypeKind::Func) {
             if (!cxx() && is(Tok::LBrace)) fatal_unsupported(dloc, Unsupported::nested_functions);
+            if (pauses_at_end()) [[unlikely]] note_declarator(name, ty, ds);
             if (cxx() && is(Tok::LBrace) && !in_runtime()) [[unlikely]]
                 missing_brace(dloc);
             bool sv = force_global_;
