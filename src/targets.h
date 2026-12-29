@@ -128,6 +128,9 @@ inline constexpr bool target_has_mulh = per_arch(true, true, false, true);
 inline constexpr bool target_has_base_index_disp = per_arch(true, false, false, false);
 inline bool a64_lse = target_os_macos;
 inline constexpr bool target_threads_long_paths = per_arch(false, false, false, true); // state_threads.cpp: more tests on the way to the switch
+// A wrong guess at a branch costs much more than a load from the cache: a load may move in front of the branch that decides on it.
+inline constexpr bool target_reads_ahead = per_arch(false, false, false, true);
+inline constexpr bool target_joins_loads = per_arch(false, false, false, true); // join_loads.cpp
 inline constexpr bool target_has_clmul = per_arch(false, false, false, true); // GOpKind::Clmul and ClmulH
 inline constexpr bool target_has_fma = per_arch(true, true, false, true);
 inline constexpr bool target_fma_is_baseline = per_arch(false, true, false, true);

@@ -225,6 +225,7 @@ constexpr i64 split_local_max = 256;
 bool expand_small_mem_copies(Function& f, bool fields_only = false, bool vectors_only = false);
 bool split_copy_words(Function& f);
 bool forward_stores_through_joins(Function& f);
+bool join_loads(const Module& m, Function& f);
 bool phi_join_reloads(Function& f, bool loops);
 bool load_through_alloca_phis(Function& f);
 bool merge_zero_stores(Function& f, bool avx2 = false);

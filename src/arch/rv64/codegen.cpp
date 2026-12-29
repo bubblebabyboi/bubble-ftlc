@@ -603,7 +603,7 @@ class FuncGen : public LoopSteps<FuncGen> {
                 for (usize k = u->ops.size(); k-- > 0;) {
                     const Inst* c = u->ops[k];
                     if (!rematerializable(c) || (c->op == Op::Const && imm_use(u, c))
-                        || (c->op == Op::FConst && c->fimm == 0 && is_fcompare(u->op) && u->ops[1] == c && u->ops[0] != c))
+                        || (c->op == Op::FConst && fp_bits(c->fimm, c->ty == Ty::F32) == 0 && stores_zero(u, c)))
                         continue;
                     uses.push_back({u, u32(k), i32(at), first_use[c->id]});
                     first_use[c->id] = i32(uses.size() - 1);
@@ -775,6 +775,7 @@ class FuncGen : public LoopSteps<FuncGen> {
             default: return false;
         }
     }
+    static bool stores_zero(const Inst* u, const Inst* c) { return u->op == Op::Store && u->ops[1] == c; }
     bool branches(const Inst* c) const {
         return std::ranges::all_of(uses_[c->id], [](const Inst* u) { return u->op == Op::CondBr; });
     }
@@ -834,7 +835,7 @@ class FuncGen : public LoopSteps<FuncGen> {
                 for (Inst* o : i->ops)
                     if (skip_[o->id] != Fold::Remat && made_in_place(o)) skip_[o->id] = Fold::Remat;
                 if (made_in_place(i) || (i->op == Op::Const && std::ranges::all_of(users, [&](Inst* u) { return imm_use(u, i); }))
-                    || (i->op == Op::FConst && fp_bits(i->fimm, i->ty == Ty::F32) == 0)) {
+                    || (i->op == Op::FConst && fp_bits(i->fimm, i->ty == Ty::F32) == 0 && std::ranges::all_of(users, [&](Inst* u) { return stores_zero(u, i); }))) {
                     skip_[i->id] = Fold::Remat;
                 } else if (is_compare(i->op) && !users.empty()
                            && (users.size() == 1 || ((i->op == Op::Eq || i->op == Op::Ne) && i->ops[1]->is_const(0)))
@@ -1024,8 +1025,8 @@ class FuncGen : public LoopSteps<FuncGen> {
         }
         switch (v->op) {
             case Op::Alloca: return add_off(r, SP, alloca_off_[v->id]);
-            case Op::Const: return a_.li(r, imm_of(v));
-            case Op::FConst: return a_.li(r, i64(fp_bits(v->fimm, v->ty == Ty::F32)));
+            case Op::Const: return constant(r, imm_of(v));
+            case Op::FConst: return constant(r, i64(fp_bits(v->fimm, v->ty == Ty::F32)));
             case Op::StrAddr: return out_.addr(r, i32(v->imm), 0, true);
             case Op::GlobalAddr:
                 if (!tls_global(v)) return out_.addr(r, i32(v->imm), 0, false);
@@ -1076,17 +1077,24 @@ class FuncGen : public LoopSteps<FuncGen> {
     void copy(u32 d, u32 r) {
         if (d != r) a_.ins(mv(d, r));
     }
+    // The upper half of the address of a constant in memory goes to `high`; the answer is the lower half's relocation, still to be used.
+    void pool(i64 bits, bool eight, u32 high, u32 load) {
+        i32 g = pool_constant(mod_, f_, reinterpret_cast<const u8*>(&bits), eight ? 8 : 4);
+        out_.data.push_back({u32(a_.pos()), g, 0, false, RelocKind::RvHi20});
+        a_.ins(lui(high, 0));
+        out_.data.push_back({u32(a_.pos()), g, 0, false, RelocKind::RvLo12});
+        a_.ins(load);
+    }
+    // More than three instructions that wait for each other take longer than a load.
+    void constant(u32 r, i64 v) {
+        if (!optimized_ || Asm::li_length(v) <= 3) return a_.li(r, v);
+        pool(v, true, r, RV64::load(3, true, r, r, 0));
+    }
+    // From memory even 0.0: a move from an integer register takes the float unit as long as an addition, a load does not.
     void fp_const(const Inst* v, u32 d) {
         bool dbl = v->ty != Ty::F32;
         i64 bits = i64(fp_bits(v->fimm, !dbl));
-        if (!dbl) bits = i32(bits);
-        if (!bits) return a_.ins(fmv_from_int(dbl, d, ZERO));
-        if (Asm::li_length(bits) <= 2) return a_.li(S2, bits), a_.ins(fmv_from_int(dbl, d, S2));
-        i32 g = pool_constant(mod_, f_, reinterpret_cast<const u8*>(&bits), dbl ? 8 : 4);
-        out_.data.push_back({u32(a_.pos()), g, 0, false, RelocKind::RvHi20});
-        a_.ins(lui(S2, 0));
-        out_.data.push_back({u32(a_.pos()), g, 0, false, RelocKind::RvLo12});
-        a_.ins(fload(dbl ? 3 : 2, d, S2, 0));
+        pool(dbl ? bits : i32(bits), dbl, S2, fload(dbl ? 3 : 2, d, S2, 0));
     }
 
     void move(i32 dst, i32 src, const Inst* val) {

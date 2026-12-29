@@ -534,6 +534,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (form_value_tables(m, f)) simplify(f), eliminate_dead_code(f);
         if (duplicate_small_joins(f)) fold_constant_branches(f);
         merge_select_diamonds(f);
+        if (target_joins_loads && join_loads(m, f)) local_value_numbering(m, f), simplify(f), eliminate_dead_code(f);
         branch_loaded_steps(f);
         branch_recurrent_selects(f);
         if (target_has_x86_vector_ops) {
