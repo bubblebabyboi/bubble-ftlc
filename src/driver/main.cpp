@@ -3052,7 +3052,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         if constexpr (Ftl::target_is_x64) isa_lines = isa_predefs(head_isa), head.insert(0, isa_lines);
         if (units) src.reserve(head.size() + (*units)[0].src.size() + 16384), src += head, src += (*units)[0].src;
         else src = read_source(opt.input, head);
-        if (header_pause) src = head + KeepHeaders::paused_text(src.substr(head.size()));
+        if (header_pause) src = head + KeepHeaders::paused_text(src.substr(head.size()), cxx);
         StringView body = StringView(src).substr(head.size());
         Ftl::lex_options.cxx26 = opt.cxx26, Ftl::lex_options.contracts = opt.contracts;
         if (warn_requested(Warn::Include)) main_text = body, hygiene = true;

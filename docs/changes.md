@@ -8,6 +8,8 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
 
 - A changed file compiles again with its headers already read, on by default on a Mac. This also works with `-c`, and for
   programs of several files, where the other files are kept too (in C++, those that come before the changed one). Functions that did not change keep their machine code.
+- A file such as `sqlite3.c`, where code comes before the first `#include`, is compiled when you save it too. It had no helper before.
+  In C, a build of such a file reads only the functions again whose bodies changed.
 - **Fixed: a build after an edit could give a wrong program**, without a message. It happened when the file itself changed
   what a header does: a class that the header only declares, held by a `std::unique_ptr`, was never destroyed; the
   program's own `operator new`, and its overloads, operators and specializations, were not used by functions of the header.

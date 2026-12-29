@@ -124,6 +124,7 @@ static void finish_tokens(
     Token bad_tok{};
     u32 merged_str = ~u32{0};
     u8 pack = 0;
+    bool own_pragma = false;
     Vec<Pair<u8, String>> pack_stack;
     bool pack_unit_ended = false;
     static const u32 sym_tu_end = static_name("__ftl_tu_end");
@@ -305,6 +306,7 @@ static void finish_tokens(
                     }
                 }
                 StringView p = out.strings[toks[r + 2].str];
+                own_pragma |= check_bad;
                 if (check_bad && (p.starts_with("GCC diagnostic") || p.starts_with("clang diagnostic")))
                     diag_pragma(toks[r].loc(), p, read_rank(r));
                 if (p.starts_with("GCC ")) p.remove_prefix(4);
@@ -385,7 +387,7 @@ static void finish_tokens(
     }
     toks.resize(w);
     toks.insert(toks.end(), res.begin(), res.end());
-    pragma_open = pack || !pack_stack.empty() || !target_now.empty() || !target_stack.empty();
+    pragma_open = (own_pragma && pauses_at_end()) || pack || !pack_stack.empty() || !target_now.empty() || !target_stack.empty();
 }
 
 static Vec<const char*> chunk_starts(const char* b, const char* e, usize size, Vec<const char*>& lines) {
@@ -858,6 +860,8 @@ void find_rest(HeaderPause& hp, TokenSpan in) {
     for (++k; k < n && !is(pad); ++k)
         if (in[k].kind == Tok::Ident)
             hp.rest_throws |= in[k].sym == S_throw || in[k].sym == S_try || exc_library_word(in[k].sym);
+    // A large file is mostly comments, or its macros do not make it much longer.
+    hp.token_room = min(hp.token_room, (k - hp.tokens_before) * 3 / 2 + 100000);
     if (++k >= n) return;
     hp.raw_strings = {in[k].str, 0};
     for (; k < n && in[k].kind == Tok::StrLit; ++k)
@@ -937,15 +941,28 @@ void lex_rest(HeaderPause& hp, LexResult& lx, Vec<Token>& out) {
     hp.in_rest = true;
     // The tokens are counted from the start of the rest: all files before it were read before that.
     if (lex_options.files) std::ranges::fill(lex_options.files->out_at, 0u);
-    RawLexer rl(hp.rest, lx, raw);
-    rl.line = hp.line;
-    rl.run();
+    Preprocessor& pp = *p.pp;
+    bool good = true;
+    auto read = [&](StringView text, u32 line) {
+        RawLexer rl(text, lx, raw);
+        rl.line = line;
+        rl.run();
+        good &= !rl.needs_splice && rl.line <= hp.last_line;
+    };
+    if (hp.edits.empty()) read(hp.rest, hp.line);
+    // The changed functions of a file that is there already.
+    for (const HeaderPause::Edit& e : hp.edits) {
+        if (!raw.empty()) raw.pop_back();
+        const usize first = raw.size();
+        read(hp.rest.substr(e.from, e.to - e.from), e.line);
+        good &= pp.same_later(std::span(raw.data() + first, raw.size() - first), hp.functions[e.function].line, hp.functions[e.function].close.line);
+    }
     // The library's headers count for the whole file, wherever it includes them.
     for (usize k = includes; k < lx.includes.size(); ++k)
         if (std::find(lx.includes.begin(), lx.includes.begin() + isize(includes), lx.includes[k]) == lx.includes.begin() + isize(includes))
             give_up();
     lx.includes.resize(includes);
-    if (rl.needs_splice || lx.plugin_uses.size() != uses || rl.line > hp.last_line
+    if (!good || lx.plugin_uses.size() != uses
         || !library_covers(hp.library, raw.data(), raw.size(), from, lx))
         give_up();
     fill_slots(lx, hp.raw_strings, from, raw, true);
@@ -953,11 +970,15 @@ void lex_rest(HeaderPause& hp, LexResult& lx, Vec<Token>& out) {
         p.whole->insert(p.whole->end(), raw.begin(), raw.end());
         lx.user_raw = p.whole->data(), lx.user_raw_n = p.whole->size(), lx.user_raw_owner = p.whole;
     }
-    Preprocessor& pp = *p.pp;
+    pp.forget_own_macros();
+    const usize pasted = lx.pasted_syms.size();
     pp.in = TokenSpan(raw), pp.i = 0, pp.dst = &out;
     pp.marks = pp.mark_end = pp.mark_cap = nullptr;  // they were for the tokens before the rest
     out.reserve(raw.size() + raw.size() / 8 + 16);
     pp.run();
+    for (const HeaderPause::Edit& e : hp.edits)
+        for (usize k = pasted; k < lx.pasted_syms.size(); ++k)
+            if (pp.changed_after(lx.pasted_syms[k], hp.functions[e.function].line)) give_up();
     settle_order(pp, lx);
     hp.in_rest = false;
     if (!library_covers(hp.library, out.data(), out.size(), from, lx)) give_up();
@@ -1132,14 +1153,16 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     finish_tokens(out.tokens, out, base, true, have_marks ? &marked : nullptr);
     if (pause) {
         pause->final_strings = leave_strings(out);
-        pause->usable &= kept && !pragma_open && out.pragma_targets.empty() && out.plugin_uses.empty()
+        pause->usable &= kept && !(pause->at_end && !kept->line_states.empty()) && !pragma_open && out.pragma_targets.empty() && out.plugin_uses.empty()
                       && out.plugins_used.empty() && out.collect_uses.empty() && out.spliced.empty();
         auto p = std::make_shared<PausedLex>();
         if (keep_raw && pause->usable) {
             p->whole = std::make_shared<Vec<Token>>(in.p, in.p + pause->tokens_before);
             p->whole->insert(p->whole->end(), in.p + pause->tokens_after, in.p + in.size());
         }
-        p->raw = std::move(raw), p->store = std::move(store), p->pp = std::move(kept), p->options = lex_options;
+        // Only a file that the rest includes, or one after it, is read from these.
+        if (!pause->files.empty() || pause->unit + 1 < pause->units) p->raw = std::move(raw), p->store = std::move(store);
+        p->pp = std::move(kept), p->options = lex_options;
         pause->state = std::move(p);
         return;
     }
