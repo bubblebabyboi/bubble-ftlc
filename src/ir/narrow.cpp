@@ -30,7 +30,7 @@ bool rounded_arith(Op op) {
 
 bool exact_const(const Inst* v) {
     if (v->op != Op::FConst && !(v->op == Op::Const && v->ty == Ty::F64)) return false;
-    return std::bit_cast<u64>(f64(f32(v->fimm))) == std::bit_cast<u64>(v->fimm);
+    return std::bit_cast<u64>(f32_as_f64(f32_value(v->fimm))) == std::bit_cast<u64>(v->fimm);
 }
 
 class Narrower {

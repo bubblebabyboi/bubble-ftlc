@@ -121,6 +121,7 @@ class FuncGen : public LoopSteps<FuncGen> {
 
     void run() {
         split_misaligned(f_, mod_);
+        convert_constants();
         compact_ids(f_);
         prepare();
         opt_ = optimized_ && f_.blocks.size() > 1 && !lone_switch();
@@ -546,6 +547,34 @@ class FuncGen : public LoopSteps<FuncGen> {
             }
         }
         if (any) eliminate_dead_code(f_), f_.cross_valid = false;
+    }
+    // A constant that is stored as a float or converted to one becomes a float here. At run time that would cost an instruction, and it could
+    // change the constant: RISC-V turns every NaN into the same one, but its bits may be those of an int that was copied along with floats.
+    void convert_constants() {
+        auto exact = [](f64 x) { return std::isnan(x) || f64(f32(x)) == x; };
+        InstMap<Inst*> as_float(f_, nullptr);
+        bool any = false;
+        for (Inst* i : insts_of(f_)) {
+            const bool store = i->op == Op::Store && i->mem == Ty::F32;
+            if (i->dead || !(store || i->op == Op::FTrunc)) continue;
+            const Inst* c = i->ops.back();
+            if (c->op != Op::FConst || c->ty != Ty::F64 || !(store || exact(c->fimm))) continue;
+            Inst*& k = as_float[c];
+            if (!k) k = f_.new_inst(Op::FConst, Ty::F32), k->fimm = f32_as_f64(f32_value(c->fimm));
+            if (store) set_operand(i, 1, k);
+            else set_form(i, Op::Copy, {k});
+            any = true;
+        }
+        if (!any) return;
+        for (Block* b : f_.blocks) {
+            Vec<Inst*> out;
+            for (Inst* i : b->insts) {
+                if (i->op == Op::FConst && as_float[i]) as_float[i]->block = b, out.push_back(as_float[i]);
+                out.push_back(i);
+            }
+            if (out.size() > b->insts.size()) b->set_insts(std::move(out));
+        }
+        f_.cross_valid = false;
     }
     void prepare() {
         for (Inst* i : insts_of(f_))

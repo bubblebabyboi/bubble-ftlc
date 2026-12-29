@@ -3478,7 +3478,9 @@ class Lowerer {
             return emit(Op::Select, ty, {zero_test(value(e->a)),iconst(e->b->ival, ty), iconst(e->c->ival, ty)});
         }
         Inst* slot = ty == Ty::None ? nullptr : new_alloca(8, 8);
-        const Type* st = e->ty->is_float() ? Types::double_type : ty == Ty::I64 ? Types::long_type : Types::int_type;
+        // On RISC-V a NaN does not keep its bits on the way through a double.
+        const Type* real = target_is_rv64 && e->ty->kind == TypeKind::Float ? Types::float_type : Types::double_type;
+        const Type* st = e->ty->is_float() ? real : ty == Ty::I64 ? Types::long_type : Types::int_type;
         Block* t = new_block();
         Block* f = new_block();
         Block* join = new_block();

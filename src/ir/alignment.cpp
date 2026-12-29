@@ -69,6 +69,14 @@ Inst* load_parts(IRBuilder& ib, const Inst* l, u32 part) {
 void store_parts(IRBuilder& ib, const Inst* s, u32 part) {
     const u32 size = ty_size(s->mem);
     Inst* v = s->ops[1];
+    if (v->op == Op::Const || v->op == Op::FConst) {
+        const u64 bits = v->op == Op::Const ? u64(v->imm) : s->mem == Ty::F32 ? std::bit_cast<u32>(f32_value(v->fimm)) : std::bit_cast<u64>(v->fimm);
+        for (u32 at = 0; at < size; at += part) {
+            const i64 x = i64(bits << (64 - 8 * (at + part))) >> (64 - 8 * part);
+            ib.store(int_ty_of_width(part), ib.offset(s->ops[0], at), ib.constant(Ty::I32, x))->set_align(part);
+        }
+        return;
+    }
     if (s->mem == Ty::F32 && v->ty == Ty::F64) v = ib.make(Op::FTrunc, Ty::F32, {v});
     if (v->ty == Ty::F64 || v->ty == Ty::F32) v = ib.make(Op::Bitcast, v->ty == Ty::F64 ? Ty::I64 : Ty::I32, {v});
     for (u32 at = 0; at < size; at += part) {
