@@ -6,6 +6,7 @@
 //   The status is 1 if the program printed "SLOP TEST FAIL".
 // Usage: rv64_run [-c] [-t] program [arguments]     -c prints the number of instructions, -t every address that runs
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <fenv.h>
 #include <math.h>
@@ -575,8 +576,27 @@ static void linux_call() {
             if (pipe(p) < 0) return result(-1);
             return memcpy(ram + x[10], p, 8), void(x[10] = 0);
         }
+        case 61: { // getdents64: the names, one at a time
+            static DIR* folders[256];
+            const u32 fd = u32(x[10]) & 255;
+            if (!folders[fd] && !(folders[fd] = fdopendir(dup(int(x[10]))))) return result(-1);
+            const dirent* d = readdir(folders[fd]);
+            if (!d) return closedir(folders[fd]), folders[fd] = nullptr, void(x[10] = 0);
+            const u64 n = (19 + strlen(d->d_name) + 8) & ~u64{7};
+            memset(ram + x[11], 0, n);
+            put(x[11], d->d_ino), put(x[11] + 8, 1), put(x[11] + 16, n, 2), put(x[11] + 18, d->d_type, 1), strcpy(name(11) + 19, d->d_name);
+            x[10] = n;
+            return;
+        }
         case 67: return result(pread(int(x[10]), ram + x[11], x[12], i64(x[13])));
         case 68: return result(pwrite(int(x[10]), ram + x[11], x[12], i64(x[13])));
+        case 78: { // readlinkat
+            char at[4096];
+            if (strncmp(name(11), "/proc/self/fd/", 14)) return result(readlinkat(at_folder(x[10]), name(11), name(12), x[13]));
+            if (fcntl(atoi(name(11) + 14), F_GETPATH, at) < 0) return result(-1);
+            const size_t n = strlen(at) < x[13] ? strlen(at) : x[13];
+            return memcpy(name(12), at, n), result(i64(n));
+        }
         case 79: {
             struct stat s;
             if (x[13] & 0x1000 && !*name(11) ? fstat(int(x[10]), &s) : fstatat(at_folder(x[10]), name(11), &s, x[13] & 0x100 ? AT_SYMLINK_NOFOLLOW : 0)) return result(-1);
@@ -620,12 +640,22 @@ static void linux_call() {
         case 233: if (x[12] == 4) memset(ram + x[10], 0, x[11]); x[10] = 0; return; // 4: its pages are not needed any more
         case 113: {
             timespec t;
-            clock_gettime(x[10] == 0 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &t);
+            clock_gettime(x[10] == 0 || x[10] == 5 ? CLOCK_REALTIME : x[10] == 2 ? CLOCK_PROCESS_CPUTIME_ID : x[10] == 3 ? CLOCK_THREAD_CPUTIME_ID : CLOCK_MONOTONIC, &t);
             put(x[11], u64(t.tv_sec)), put(x[11] + 8, u64(t.tv_nsec));
             x[10] = 0;
             return;
         }
-        case 278: for (u64 k = 0; k < x[11]; ++k) name(10)[k] = char(k * 37 + 11); x[10] = x[11]; return;
+        case 278: { // getrandom: the same numbers in every run
+            static u64 seed;
+            for (u64 k = 0; k < x[11]; ++k) seed = seed * 6364136223846793005 + 1442695040888963407, name(10)[k] = char(seed >> 56);
+            x[10] = x[11];
+            return;
+        }
+        case 169: { // gettimeofday
+            timespec t;
+            clock_gettime(CLOCK_REALTIME, &t);
+            return put(x[10], u64(t.tv_sec)), put(x[10] + 8, u64(t.tv_nsec / 1000)), void(x[10] = 0);
+        }
         case 172: x[10] = u64(getpid()); return;
         case 80: {
             struct stat s;
