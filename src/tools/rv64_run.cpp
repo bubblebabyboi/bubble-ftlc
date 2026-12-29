@@ -4,11 +4,13 @@
 // - Programs for the bare core, which start at 0x80000000, as the Slopcore SDK makes them: machine mode with traps, timer and
 //   UART. Every instruction takes one cycle. There are no caches, so no event counters, and no vectors.
 //   The status is 1 if the program printed "SLOP TEST FAIL".
-// Usage: rv64_run [-c] [-t] program [arguments]     -c prints the number of instructions, -t every address that runs
+// Usage: rv64_run [-c] [-t] [-e] program [arguments]
+//   -c prints the number of instructions, -t every address that runs, -e gives the program this one's environment
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <fenv.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,6 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <initializer_list>
+#include <vector>
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -503,6 +506,8 @@ static i64 linux_errno() { // the numbers are Linux's up to 34, but for one
 }
 static int at_folder(u64 v) { return int(v) == -100 ? AT_FDCWD : int(v); }
 
+static char self[PATH_MAX]; // where the simulator is
+
 static void linux_call() {
     Thread& me = threads[now];
     auto result = [&](i64 r) { x[10] = u64(r >= 0 ? r : -linux_errno()); };
@@ -532,6 +537,14 @@ static void linux_call() {
         case 101: wait_for(1, word(x[10]) * 1000000000 + word(x[10], 1) + 1); x[10] = 0; return;
         case 124: look_at = 0, x[10] = 0; return;
         case 220: x[10] = u64(i64(new_thread(x[10]))); return;
+        case 221: { // execve: the simulator again, with the other program
+            std::vector<char*> args{self, const_cast<char*>("-e"), name(10)}, more;
+            for (u64 p = x[11]; word(p) && word(p, 1); p += 8) args.push_back(reinterpret_cast<char*>(ram) + word(p, 1));
+            for (u64 p = x[12]; p && word(p); p += 8) more.push_back(reinterpret_cast<char*>(ram) + word(p));
+            args.push_back(nullptr), more.push_back(nullptr);
+            if (!access(name(10), X_OK)) execve(self, args.data(), more.data());
+            return result(-1);
+        }
         case 260: {
             int s = 0;
             const int id = waitpid(int(x[10]), &s, int(x[12]) & 3);
@@ -959,8 +972,10 @@ static u64 step() { // one instruction; gives the address of the next one
 
 int main(int argc, char** argv) {
     int k = 1;
-    for (; k < argc && argv[k][0] == '-'; ++k) (argv[k][1] == 'c' ? counts : traces) = true;
-    if (k >= argc) return fprintf(stderr, "usage: rv64_run [-c] [-t] program [arguments]\n"), 2;
+    bool environment = false;
+    for (; k < argc && argv[k][0] == '-'; ++k) (argv[k][1] == 'c' ? counts : argv[k][1] == 'e' ? environment : traces) = true;
+    realpath(argv[0], self);
+    if (k >= argc) return fprintf(stderr, "usage: rv64_run [-c] [-t] [-e] program [arguments]\n"), 2;
     ram = static_cast<u8*>(mmap(nullptr, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0));
     if (ram == MAP_FAILED) return perror("mmap"), 2;
     int fd = open(argv[k], O_RDONLY);
@@ -989,13 +1004,17 @@ int main(int argc, char** argv) {
     // The stack as Linux leaves it: argc, argv, environment, auxiliary values.
     u64 sp = 0x1F0000000, text = sp, words[600], m = 0;
     words[m++] = u64(argc - k);
-    for (int j = k; j < argc && m < 500; ++j) {
-        size_t len = strlen(argv[j]) + 1;
-        text -= len;
-        memcpy(ram + text, argv[j], len);
-        words[m++] = text;
-    }
-    words[m++] = 0, words[m++] = 0;
+    auto texts = [&](char** from) {
+        for (; *from && m < 500; ++from) {
+            size_t len = strlen(*from) + 1;
+            text -= len;
+            memcpy(ram + text, *from, len);
+            words[m++] = text;
+        }
+        words[m++] = 0;
+    };
+    char* none = nullptr;
+    texts(argv + k), texts(environment ? environ : &none);
     text = (text - 16) & ~u64{15};
     // Page size, clock ticks, the user twice, 16 random bytes.
     for (u64 v : {u64{6}, u64{4096}, u64{17}, u64{100}, u64{11}, u64{1000}, u64{12}, u64{1000}, u64{25}, text, u64{0}, u64{0}}) words[m++] = v;
