@@ -10,6 +10,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  pull-requests: read
 concurrency:
   group: tests-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
@@ -42,11 +43,19 @@ jobs:
         run: |
           (cd base && FTLC_ONLY=1 "$GITHUB_WORKSPACE/new/src/tools/macos_clang.sh" "$GITHUB_WORKSPACE/out/base" "$GITHUB_WORKSPACE/ftlc-a64-macos")
           (cd new && FTLC_ONLY=1 src/tools/macos_clang.sh "$GITHUB_WORKSPACE/out/new" "$GITHUB_WORKSPACE/ftlc-a64-macos")
+      # A change that is meant to alter what the compiler writes has this label on its pull request. It counts after the
+      # merge as well: master is tested again then.
+      - name: May the output change?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          api=repos/$GITHUB_REPOSITORY
+          [ -n "$NUMBER" ] || NUMBER=$(gh api "$api/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty')
+          labels=$([ -z "$NUMBER" ] || gh api "$api/issues/$NUMBER/labels" --jq '.[].name')
+          if grep -qx changes-output <<< "$labels"; then echo "CHANGES=changes" >> "$GITHUB_ENV"; fi
       - name: Same output, and the programs work
         working-directory: new
-        env:
-          # For a change that is meant to alter what the compiler writes: put this label on the pull request.
-          CHANGES: ${{ contains(github.event.pull_request.labels.*.name, 'changes-output') && 'changes' || '' }}
         run: ../ftlc-a64-macos run -O2 tests/small.cpp same ../out/base/stage2/ftlc ../out/new/stage2/ftlc $CHANGES
       - name: Changed programs, with their headers kept
         if: success() || failure()
