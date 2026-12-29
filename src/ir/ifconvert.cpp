@@ -358,6 +358,8 @@ bool if_convert(Function& f, bool wide, bool floats, bool extremes, bool loads) 
             continue;
         if (!br->unpredictable && !loads && retested(a, br->ops[0])) continue;
         const Inst* c = br->ops[0];
+        auto has_load = [](const Block* b) { return any_of(b->insts, [](const Inst* i) { return i->op == Op::Load; }); };
+        if (loads && !(arm_t && has_load(t)) && !(arm_e && has_load(e))) continue; // the other calls are for those
         // Whatever equals something seldom does, so that a branch over a load is guessed right.
         if (loads && !(arm_t && arm_e) && nt + ne > 0 && !br->unpredictable && (c->op == Op::Eq || c->op == Op::Ne)) continue;
         auto keeps_extreme = [&](const Inst* phi) {
