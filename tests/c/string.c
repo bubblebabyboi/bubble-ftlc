@@ -5,7 +5,7 @@
 // Every function at every alignment, and with the bytes around it looked at.
 static char a[256], b[256], from[256];
 APART void fresh(void) { for (int k = 0; k < 256; ++k) a[k] = b[k] = 'a' + k % 23; }
-APART void see(const char* p, int n) { for (int k = 0; k < n; ++k) take(p[k]); }
+APART void see(const char* p, int n) { for (int k = 0; k < n; ++k) take((u8)p[k]); }
 static int sign(int v) { return (v > 0) - (v < 0); }
 
 #define EACH X(1) X(2) X(3) X(4) X(5) X(7) X(8) X(9) X(12) X(15) X(16) X(17) X(24) X(31) X(32) X(33) X(63) X(64) X(65) X(100)

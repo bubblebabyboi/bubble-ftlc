@@ -397,6 +397,7 @@ struct Thread {
     u64 waits, until; // what it waits for (a futex, or 1: only the time) and when that ends, 0: never
     u64 clear;        // set to 0 when it ends
     u64 masked, due;  // signals: bit n - 1 is signal n
+    u64 stack[3];     // the one for handlers that ask for it: address, flags, size
     int id;
 };
 static Thread threads[500];
@@ -423,22 +424,28 @@ static u64 wake(u64 at, u64 most) {
 }
 static void wait_for(u64 what, u64 ns) { threads[now].waits = what, threads[now].until = ns ? clock_ns() + ns : 0, look_at = 0; }
 
-// The frame that Linux makes for a handler: siginfo at 0, ucontext at 128 with the mask at 40, the registers at 176 and the floats after them.
+// Calls the handler of signal s in the frame that Linux makes for it: siginfo at 0, ucontext at 128 with the mask at 40, the registers at 176
+// and the floats after them.
+static void call_handler(u32 s, u32 code, u64 address) {
+    Thread& t = threads[now];
+    u64* a = actions[s];
+    const bool other = a[1] & 0x08000000 && t.stack[2] && x[2] - t.stack[0] > t.stack[2];
+    const u64 at = ((other ? t.stack[0] + t.stack[2] : x[2]) - 1024) & ~u64{15}, regs = at + 128 + 176;
+    memset(ram + at, 0, 1024);
+    put(at, s, 4), put(at + 8, code, 4), put(at + 16, address), put(at + 128 + 40, t.masked);
+    put(regs, pc), memcpy(ram + regs + 8, x + 1, 248), memcpy(ram + regs + 256, f, 256), put(regs + 512, csr_read(3), 4);
+    x[1] = sigreturn_at, x[2] = at, x[10] = s, x[11] = at, x[12] = at + 128, pc = a[0];
+    t.masked |= a[2] | (a[1] & 0x40000000 ? 0 : u64{1} << (s - 1));
+    if (a[1] & 0x80000000) a[0] = 0;
+}
 static void signals() {
     Thread& t = threads[now];
     while (u64 ready = t.due & ~t.masked) {
         const u32 s = u32(__builtin_ctzll(ready)) + 1;
         t.due &= ~(u64{1} << (s - 1));
-        const u64 *a = actions[s], handler = a[0];
-        if (handler == 1 || (!handler && (s == 17 || s == 18 || s == 23 || s == 28))) continue;
-        if (!handler) finish(int(128 + s));
-        const u64 at = (x[2] - 1024) & ~u64{15}, regs = at + 128 + 176;
-        memset(ram + at, 0, 1024);
-        put(at, s, 4), put(at + 8, u32(-6), 4), put(at + 128 + 40, t.masked);
-        put(regs, pc), memcpy(ram + regs + 8, x + 1, 248), memcpy(ram + regs + 256, f, 256), put(regs + 512, csr_read(3), 4);
-        x[1] = sigreturn_at, x[2] = at, x[10] = s, x[11] = at, x[12] = at + 128, pc = handler;
-        t.masked |= a[2] | (a[1] & 0x40000000 ? 0 : u64{1} << (s - 1));
-        if (a[1] & 0x80000000) actions[s][0] = 0;
+        const u64 handler = actions[s][0];
+        if (handler > 1) call_handler(s, u32(-6), 0);
+        else if (!handler && s != 17 && s != 18 && s != 23 && s != 28) finish(int(128 + s));
     }
 }
 static void next_thread() {
@@ -488,11 +495,17 @@ static int new_thread(u64 flags) {
     look_at = 0;
     return t.id;
 }
+static i64 linux_errno() { // the numbers are Linux's up to 34, but for one
+    static const int others[][2] = {{EAGAIN, 11}, {EDEADLK, 35}, {ENAMETOOLONG, 36}, {ENOTEMPTY, 39}, {ELOOP, 40}, {EOVERFLOW, 75}};
+    for (const auto& o : others)
+        if (errno == o[0]) return o[1];
+    return errno;
+}
 static int at_folder(u64 v) { return int(v) == -100 ? AT_FDCWD : int(v); }
 
 static void linux_call() {
     Thread& me = threads[now];
-    auto result = [&](i64 r) { x[10] = r >= 0 ? u64(r) : errno == EAGAIN ? u64(-11) : errno == ENOTEMPTY ? u64(-39) : u64(-i64(errno)); };
+    auto result = [&](i64 r) { x[10] = u64(r >= 0 ? r : -linux_errno()); };
     auto name = [&](u32 r) { return reinterpret_cast<char*>(ram) + x[r]; };
     auto status = [&](const struct stat& s) {
         u64 o[16] = {u64(s.st_dev), u64(s.st_ino), u64(s.st_mode) | u64(s.st_nlink) << 32, u64(s.st_uid) | u64(s.st_gid) << 32, 0, 0, u64(s.st_size), 4096,
@@ -562,6 +575,7 @@ static void linux_call() {
         case 24: return result(dup2(int(x[10]), int(x[11])));
         case 25: { // fcntl: only what means the same here, and the flags that it reads
             if (x[11] == 1030) return result(fcntl(int(x[10]), F_DUPFD_CLOEXEC, int(x[12])));
+            if (x[11] == 5) put(x[12], 2, 2); // F_GETLK: nobody has a lock
             const i64 r = x[11] > 3 ? 0 : fcntl(int(x[10]), int(x[11]), int(x[12]));
             return result(x[11] == 3 && r > 0 ? (r & 3) | (r & O_APPEND ? 02000 : 0) | (r & O_NONBLOCK ? 04000 : 0) : r);
         }
@@ -618,7 +632,7 @@ static void linux_call() {
             return result(sum);
         }
         case 56: {
-            int l = int(x[12]), o = (l & 3) | (l & 0100 ? O_CREAT : 0) | (l & 0200 ? O_EXCL : 0) | (l & 01000 ? O_TRUNC : 0) | (l & 02000 ? O_APPEND : 0);
+            int l = int(x[12]), o = (l & 3) | (l & 0100 ? O_CREAT : 0) | (l & 0200 ? O_EXCL : 0) | (l & 01000 ? O_TRUNC : 0) | (l & 02000 ? O_APPEND : 0) | (l & 0200000 ? O_DIRECTORY : 0);
             return result(openat(at_folder(x[10]), name(11), o, int(x[13])));
         }
         case 57: return result(close(int(x[10])));
@@ -636,7 +650,14 @@ static void linux_call() {
         }
         case 215: memset(ram + x[10], 0, x[11] < u64{1} << 26 ? x[11] : 0); [[fallthrough]];
         case 96: case 178: x[10] = u64(me.id); return;
-        case 99: case 226: case 132: x[10] = 0; return;
+        case 99: case 226: x[10] = 0; return;
+        case 132: { // sigaltstack
+            const u64 old[3] = {me.stack[0], me.stack[1], me.stack[2]};
+            if (x[10]) memcpy(me.stack, ram + x[10], 24);
+            if (x[11]) memcpy(ram + x[11], old, 24);
+            x[10] = 0;
+            return;
+        }
         case 233: if (x[12] == 4) memset(ram + x[10], 0, x[11]); x[10] = 0; return; // 4: its pages are not needed any more
         case 113: {
             timespec t;
@@ -775,6 +796,7 @@ static void csr_write(u32 n, u64 v) {
 
 // Goes to the program's trap handler. Without one the run ends here.
 static u64 trap(const Trap& t) {
+    if (!bare && (t.cause == 1 || t.cause == 5 || t.cause == 7) && actions[11][0] > 1) return call_handler(11, 1, t.value), pc;
     if (!bare || !csr[mtvec]) stop(t.what, t.value);
     if (t.cause >> 63) ++interrupts;
     else ++traps;
