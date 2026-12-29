@@ -233,6 +233,8 @@ Stmt* Parser::not_constant(Stmt* s, SrcLoc loc) {
 
 #if defined(FTL_ARCH_A64)
 #include "arch/a64/parse_system.h"
+#elif defined(FTL_ARCH_RV64)
+#include "arch/rv64/parse_system.h"
 #endif
 
 Stmt* Parser::asm_impossible_stmt(SrcLoc loc) {
@@ -326,6 +328,8 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
     bool known = target_is_x64 || t.empty();
     if constexpr (arch_info.arch == Arch::A64)
         if (Stmt* s = a64_system_asm(t, outs, ins, loc)) return s;
+    if constexpr (target_is_rv64)
+        if (Stmt* s = rv64_system_asm(t, outs, ins, loc)) return s;
     if constexpr (target_is_rv64)
         for (auto [rv64, x64] : {Pair<StringView, StringView>{"ebreak", "ud2"}, {"unimp", "ud2"}, {"nop", "nop"}, {"pause", "pause"},
                                  {"fence", "mfence"}, {"fence rw,rw", "mfence"}, {"fence iorw,iorw", "mfence"},

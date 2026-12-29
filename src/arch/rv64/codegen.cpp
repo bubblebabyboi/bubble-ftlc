@@ -177,7 +177,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (i->op != Op::Syscall) return false;
         AsmOp k = asm_kind(i);
         if (k == AsmOp::Pause || k == AsmOp::Isb || k == AsmOp::Nop || k == AsmOp::Mfence || k == AsmOp::Barrier
-            || k == AsmOp::AtomicLoad || k == AsmOp::AtomicStore)
+            || k == AsmOp::AtomicLoad || k == AsmOp::AtomicStore || k == AsmOp::A64Word)
             return true;
         // Bytes and halves need more registers: they go through a loop on the word around them.
         return k >= AsmOp::AtomicXchg && k <= AsmOp::AtomicXor && (asm_arg(i) & 15) >= 4;
@@ -1319,6 +1319,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
     static constexpr i64 asm_acquire = 1 << 8, asm_release = 1 << 9, asm_full = 1 << 10, asm_stripped = 1 << 12;
     // Which accesses before the fence come before which after it: 1 writes, 2 reads.
     void fence_of(u32 before, u32 after) { a_.ins(0xF | before << 24 | after << 20); }
+    // One instruction of parse_system.h, written there for inputs in a0 and a1: it gets the registers of the operands.
+    void asm_word(Inst* i, u32 word) {
+        auto input = [&](u32 at, u32 scratch) {
+            u32 n = word >> at & 31;
+            if (n >= A0 && n - A0 < i->ops.size()) word ^= (n ^ R(i->ops[n - A0], scratch)) << at;
+        };
+        input(15, S1);
+        if ((word & 0x77) == 0x33) input(20, S2);
+        u32 d = live(i) ? D(i, S0) : S0;
+        if (word >> 7 & 31) word ^= (A0 ^ d) << 7;
+        a_.ins(word);
+        if (live(i)) done(i, d);
+    }
     void in_place(Inst* i) {
         AsmOp k = asm_kind(i);
         i64 arg = asm_arg(i);
@@ -1328,6 +1341,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case AsmOp::Nop: return a_.ins(nop());
             case AsmOp::Mfence: return fence_of(arg ? 2 : 3, 3);
             case AsmOp::Barrier: return;
+            case AsmOp::A64Word: return asm_word(i, u32(arg));
             default: break;
         }
         u32 size = u32(std::countr_zero(u64(arg & 15)));
