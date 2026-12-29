@@ -1188,6 +1188,8 @@ class FullUnroller {
         for (Block* x : body)
             for (Inst* i : x->insts) {
                 if (i->op == Op::Phi || is_terminator(i->op)) continue;
+                // A block of assembly may be long, and a loop around one often repeats it so that it is in the cache.
+                if (target_is_rv64 && is_asm(i, AsmOp::Blob)) return 0;
                 if ((c.side_exits || down) && (i->op == Op::Call || i->op == Op::Syscall)
                     && x->terminator()->op != Op::Unreachable)
                     return 0;
