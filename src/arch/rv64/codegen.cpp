@@ -3,7 +3,7 @@
 #include "backend/backend.h"
 
 #include "arch/rv64/rv64_asm.h"
-#include "backend/funcalloc.h"
+#include "backend/loop_steps.h"
 #include "backend/memo.h"
 #include "ir/cfg.h"
 #include "ir/passes.h"
@@ -64,11 +64,11 @@ enum class LinkReg : u8 { Reserved, CallerSaved, Preserved };
 const RegisterFile& rv64_register_file(LinkReg lr) {
     static const auto make = [](LinkReg link) {
         RegisterFile f;
-        f.order[RegisterFile::Int] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10};
+        f.order[RegisterFile::Int] = {15, 14, 13, 12, 11, 10, 17, 16, 28, 29, 30, 31}; // 16-bit instructions reach 8 to 15
         if (link == LinkReg::CallerSaved) f.order[RegisterFile::Int].push_back(RA);
         for (i8 r : {8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27}) f.order[RegisterFile::Int].push_back(r);
         if (link == LinkReg::Preserved) f.order[RegisterFile::Int].push_back(RA);
-        for (i8 r : {28, 7, 6, 5, 4, 3, 2, 1, 0, 17, 16, 15, 14, 13, 12, 11, 10, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27})
+        for (i8 r : {15, 14, 13, 12, 11, 10, 17, 16, 28, 7, 6, 5, 4, 3, 2, 1, 0, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27})
             f.order[RegisterFile::Float].push_back(i8(V + r));
         f.vector = ~RegMask{0} << V;
         for (i32 r = 0; r < 32; ++r) {
@@ -97,12 +97,13 @@ Cc cc_of(Op op) { // Sgt, Sle, Ugt and Ule: with the operands swapped.
 }
 bool swapped(Op op) { return op == Op::Sgt || op == Op::Sle || op == Op::Ugt || op == Op::Ule; }
 
-class FuncGen : public FuncAlloc<FuncGen> {
+class FuncGen : public LoopSteps<FuncGen> {
     friend class FuncAlloc<FuncGen>;
+    friend class LoopSteps<FuncGen>;
 
    public:
     FuncGen(Function& f, const Module& m, FuncCode& out, bool optimized)
-        : FuncAlloc(f, false), mod_(m), out_(out), a_(out.a), optimized_(optimized) {
+        : LoopSteps(f, false), mod_(m), out_(out), a_(out.a), optimized_(optimized) {
         spares([](auto&... c) { borrow_bundle(c...); });
     }
     ~FuncGen() {
@@ -508,7 +509,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
             compute_block_freq(f_);
             freq_known_ = true;
             drop_extensions();
-            uses_.build(f_);
+            sink_to_exits();
+            walk_pointers();
+            simplify_steps();
+            rebase_steps();
             place_constants();
         }
     }
@@ -721,6 +725,16 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return (u->op == Op::Load || (u->op == Op::Store && u->ops[1] != a) || (plain_access(u) && (u->ops.size() == 1 || u->ops[1] != a)))
             && u->ops[0] == a;
     }
+    // What LoopSteps asks.
+    static constexpr bool index_registers = false;
+    static constexpr i64 line_reach = 2000;
+    static bool reaches(i64 off, u32) { return fits12(off); }
+    static bool step_ok(i64 step) { return fits12(step); }
+    static u32 access_log2(const Inst*) { return 0; }
+    static bool merges(const Inst* v, const auto& users) { // sh1add to sh3add
+        return v->op == Op::Shl && wide(v->ty) && v->ops[1]->op == Op::Const && u64(v->ops[1]->imm) - 1 < 3
+            && std::ranges::all_of(users, [](const Inst* u) { return u->op == Op::Add; });
+    }
     static bool plain_access(const Inst* u) {
         return (is_asm(u, AsmOp::AtomicLoad) || is_asm(u, AsmOp::AtomicStore)) && (asm_arg(u) & asm_plain_access);
     }
@@ -796,13 +810,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     fold_reader(i, Fold::Low);
                 return;
             case Op::Shl:
-                if (wide(i->ty) && i->ops[1]->op == Op::Const && u64(i->ops[1]->imm) - 1 < 3 && plain(x) && optimized_ && users.size() <= 8
+                if (wide(i->ty) && i->ops[1]->op == Op::Const && u64(i->ops[1]->imm) - 1 < 3 && optimized_ && users.size() <= 8
+                    && (plain(x) || (x->op == Op::ZExt && skip_[x->id] == Fold::Operand))
                     && std::ranges::all_of(users, [&](Inst* u) { return adds(u, i); }))
                     fold_reader(i, Fold::Operand);
                 return;
             case Op::ZExt:
-                if (users.size() == 1 && users[0]->block == i->block && plain(x)
-                    && (adds(users[0], i) || (users[0]->op == Op::Shl && users[0]->ops[0] == i && users[0]->ops[1]->op == Op::Const)))
+                if (users.size() <= 8 && plain(x) && std::ranges::all_of(users, [&](Inst* u) {
+                        return u->block == i->block && (adds(u, i) || (u->op == Op::Shl && u->ops[0] == i && u->ops[1]->op == Op::Const));
+                    }))
                     fold_reader(i, Fold::Operand);
                 return;
             case Op::Not:
@@ -1089,10 +1105,30 @@ class FuncGen : public FuncAlloc<FuncGen> {
         }
     }
     bool forwards(const Block* b) const { return fwd_[b->id] != b; }
+    // The blocks in the order their code has, and the place of each in it.
+    Vec<Block*> order_;
+    Vec<i32> place_;
+    // The way back to the start of a loop often is a block with moves only. In front of that start it needs no jump there,
+    // and the entry of the loop jumps over it once.
+    void order_blocks() {
+        order_.clear();
+        for (Block* b : f_.blocks)
+            if (!forwards(b)) order_.push_back(b);
+        if (opt_)
+            for (usize k = 1; k < order_.size(); ++k) {
+                Block *s = order_[k], *p = order_[k - 1];
+                if (s->insts.size() != 1 || s->insts[0]->op != Op::Br || s->preds.size() != 1 || s->preds[0]->succs.size() != 2 || s->preds[0] != p)
+                    continue;
+                usize to = 1; // not before the entry block
+                while (to < k && order_[to] != fwd_[s->succs[0]->id]) ++to;
+                if (to < k && block_freq(s) > block_freq(order_[to - 1])) std::rotate(order_.begin() + to, order_.begin() + k, order_.begin() + k + 1);
+            }
+        place_.assign(f_.blocks.size(), -1);
+        for (usize k = 0; k < order_.size(); ++k) place_[order_[k]->id] = i32(k);
+    }
     Block* next_block(const Block* b) const {
-        for (usize k = usize(b->id) + 1; k < f_.blocks.size(); ++k)
-            if (!forwards(f_.blocks[k])) return f_.blocks[k];
-        return nullptr;
+        const usize k = usize(place_[b->id]) + 1;
+        return k < order_.size() ? order_[k] : nullptr;
     }
     void jump(Block* from, Block* to) {
         if (next_block(from) != fwd_[to->id]) branch_to(to, jal(ZERO), Fix::Jump);
@@ -1861,8 +1897,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
         entry_moves();
         find_forwarders();
         block_pos_.assign(f_.blocks.size(), 0);
-        for (Block* b : f_.blocks) {
-            if (forwards(b)) continue;
+        order_blocks();
+        for (Block* b : order_) {
             block_pos_[b->id] = a_.pos();
             if (wrap_) {
                 framed_ = framed_blocks_[b->id];
@@ -2166,9 +2202,68 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
     return false;
 }
 
+// Writes the function's code again with 16-bit instructions wherever there is one. The branches in it are finished; what the
+// linker fills in and the jump tables stay whole.
+void shorten(FuncCode& fc) {
+    const Vec<u32> code = std::move(fc.a.code);
+    const usize n = code.size();
+    Vec<u32> at(n + 1, 0);
+    Vec<u16> half(n, 0);
+    Vec<u8> whole(n, 0), aligned(n, 0);
+    for (const DataFix& d : fc.data) whole[d.at / 4] = 1;
+    for (const CallFix& c : fc.calls) whole[c.at / 4] = 1;
+    for (usize k = 0; k < fc.code_words.size(); ++k) {
+        const usize w = fc.code_words[k].first / 4;
+        whole[w] = 1;
+        if (k && fc.code_words[k - 1].first / 4 + 1 == w) continue;
+        for (usize j = 1; j <= 4; ++j) whole[w - j] = 1; // jump_table() knows how far away its table is
+        aligned[w - 4] = 1;
+    }
+    auto is_jump = [&](usize i) { return (code[i] & 0x7F) == 0x6F; };
+    auto goes = [&](usize i) { return !whole[i] && ((code[i] & 0x7F) == 0x63 || is_jump(i)); };
+    auto target = [&](usize i) { return usize(i64(i) + (is_jump(i) ? jump_offset(code[i]) : branch_offset(code[i])) / 4); };
+    for (usize i = 0; i < n; ++i)
+        if (goes(i)) half[i] = is_jump(i) ? !(code[i] >> 7 & 31) : has_short_branch(code[i]);
+        else if (!whole[i]) half[i] = u16(short_form(code[i]));
+    for (bool again = true; again;) {
+        u32 p = 0;
+        for (usize i = 0; i < n; ++i) {
+            if (aligned[i]) p = (p + 3) & ~3u;
+            at[i] = p;
+            p += half[i] ? 2 : 4;
+        }
+        at[n] = p, again = false;
+        for (usize i = 0; i < n; ++i) {
+            if (!half[i] || !goes(i)) continue;
+            const i32 off = i32(at[target(i)] - at[i]), most = is_jump(i) ? 2048 : 256;
+            if (off < -most || off >= most) half[i] = 0, again = true;
+        }
+    }
+    Vec<u16> out(at[n] / 2, u16(short_form(nop())));
+    if (out.size() % 2) out.push_back(u16(short_form(nop())));
+    for (usize i = 0; i < n; ++i) {
+        u32 w = half[i] ? half[i] : code[i];
+        if (goes(i)) {
+            const i32 off = i32(at[target(i)] - at[i]);
+            if (half[i]) w = is_jump(i) ? short_jump(off) : short_branch(w = code[i], off);
+            else w = is_jump(i) ? (w & 0xFFF) | j_off(off) : (w & 0x01FFF07F) | b_off(off);
+        }
+        out[at[i] / 2] = u16(w);
+        if (!half[i]) out[at[i] / 2 + 1] = u16(w >> 16);
+    }
+    fc.a.code.resize(out.size() / 2);
+    if (n) std::memcpy(fc.a.code.data(), out.data(), out.size() * 2);
+    for (DataFix& d : fc.data) d.at = at[d.at / 4];
+    for (CallFix& c : fc.calls) c.at = at[c.at / 4];
+    for (auto& [from, to] : fc.code_words) from = at[from / 4], to = at[to / 4];
+}
+
 void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode& out) {
     codegen_fn = f->name.c_str();
-    if ((out.handwritten = emit_handwritten(f, m, out))) return;
+    if ((out.handwritten = emit_handwritten(f, m, out))) { // the first one counts its own instructions
+        if (opts.optimize && f->name != "__ftl_sig_tramp") shorten(out);
+        return;
+    }
     if (f->naked_asm)
         for (const Inst* i : insts_of(*f))
             if (is_asm(i, AsmOp::NakedBlob)) {
@@ -2179,6 +2274,7 @@ void generate(Function* f, const Module& m, const CodegenOptions& opts, FuncCode
                 return;
             }
     FuncGen(*f, m, out, opts.optimize).run();
+    if (opts.optimize) shorten(out);
 }
 
 u64 target_key(const Module&, const Function&) { return tls_bound <= 2048; }
@@ -2354,7 +2450,13 @@ void Executable::write(const char* path) {
         for (const CallFix& c : fc.calls) {
             auto far = std::ranges::find(l.far[k], c.target);
             if (far == l.far[k].end()) call(base + c.at, c.target, RelocKind::RvJal);
-            else text[(base + c.at) / 4] |= j_off(i64(jumps + 8 * usize(far - l.far[k].begin())) - i64(base + c.at));
+            else {
+                u8* at = reinterpret_cast<u8*>(text.data()) + base + c.at;
+                u32 w;
+                std::memcpy(&w, at, 4);
+                w |= j_off(i64(jumps + 8 * usize(far - l.far[k].begin())) - i64(base + c.at));
+                std::memcpy(at, &w, 4);
+            }
         }
         for (IR::Function* to : l.far[k]) {
             call(text.size() * 4, to, RelocKind::RvCall);

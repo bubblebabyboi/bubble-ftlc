@@ -567,7 +567,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     const u8 ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0};
     std::memcpy(out.data(), ident, 16);
     put(16, u16(img.pie ? 3 : 2), u16{arch_info.elf_machine}, u32{1}, u64{image_base + text_off + img.entry}, u64{64});
-    if constexpr (target_is_rv64) put(48, u32{4});
+    if constexpr (target_is_rv64) put(48, u32{5}); // 16-bit instructions, doubles in registers
     put(52, u16{64}, u16{56}, headers);
     constexpr u32 pt_load = 1, pt_dynamic = 2, pt_phdr = 6, pt_gnu_stack = 0x6474e551, pt_gnu_relro = 0x6474e552,
                   pf_x = 1, pf_w = 2, pf_r = 4;
