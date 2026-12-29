@@ -858,6 +858,8 @@ void find_rest(HeaderPause& hp, TokenSpan in) {
     for (++k; k < n && !is(pad); ++k)
         if (in[k].kind == Tok::Ident)
             hp.rest_throws |= in[k].sym == S_throw || in[k].sym == S_try || exc_library_word(in[k].sym);
+    // A large file is mostly comments, or its macros do not make it much longer.
+    hp.token_room = min(hp.token_room, (k - hp.tokens_before) * 3 / 2 + 100000);
     if (++k >= n) return;
     hp.raw_strings = {in[k].str, 0};
     for (; k < n && in[k].kind == Tok::StrLit; ++k)
@@ -1139,7 +1141,9 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
             p->whole = std::make_shared<Vec<Token>>(in.p, in.p + pause->tokens_before);
             p->whole->insert(p->whole->end(), in.p + pause->tokens_after, in.p + in.size());
         }
-        p->raw = std::move(raw), p->store = std::move(store), p->pp = std::move(kept), p->options = lex_options;
+        // Only a file that the rest includes, or one after it, is read from these.
+        if (!pause->files.empty() || pause->unit + 1 < pause->units) p->raw = std::move(raw), p->store = std::move(store);
+        p->pp = std::move(kept), p->options = lex_options;
         pause->state = std::move(p);
         return;
     }

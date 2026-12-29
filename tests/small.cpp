@@ -5,6 +5,7 @@
 //   ftlc run -O2 tests/small.cpp meanings NEW              the same where the file changes what its headers do
 //   ftlc run -O2 tests/small.cpp links NEW                 the same for a link of several .o files, one of them changed
 //   ftlc run -O2 tests/small.cpp sources NEW               the same for several source files in one command
+//   ftlc run -O2 tests/small.cpp large NEW                 the same for one large file, changed at its start, in the middle, at its end
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
 //   ftlc run -O2 tests/small.cpp reuse NEW                 with --cache, a changed program gets the same bytes as without it
 //   ftlc run -O2 tests/small.cpp awake NEW                 a helper that keeps the Mac awake stops when it should
@@ -957,6 +958,125 @@ static int links(const std::string& ftlc, bool sources_only) {
     return wrong || used * 10 < total * 8 || small_used * 5 < small_total;
 }
 
+// All of Lua in one file, like sqlite3.c: with its headers in the middle and nothing but an #ifndef in front. The program
+// also prints what four small functions return, which the test changes: at the start of the file, in its middle, at its end and
+// in a file that it includes.
+static std::string all_of_lua(const std::map<std::string, std::string>& own) {
+    const fs::path from = programs / "lua";
+    std::set<std::string> seen;
+    auto take = [&](auto& self, const std::string& name) -> std::string {
+        std::istringstream in(contents(from / name));
+        std::string text;
+        for (std::string line; std::getline(in, line);) {
+            if (!line.starts_with("#include \"")) text += line + "\n";
+            else if (std::string other = line.substr(10, line.find('"', 10) - 10); seen.insert(other).second) text += self(self, other);
+        }
+        return text;
+    };
+    std::string text = "/* All of Lua in one file. */\n#ifndef ONE_C\n#define ONE_C\n";
+    for (const char* f : {"lzio", "START", "lctype", "lopcodes", "lmem", "lundump", "ldump", "lstate", "lgc", "llex", "lcode", "lparser", "ldebug", "MIDDLE", "INSIDE",
+                          "lfunc", "lobject", "ltm", "lstring", "ltable", "ldo", "lvm", "lapi", "lauxlib", "lbaselib", "lcorolib", "ldblib", "liolib",
+                          "lmathlib", "loadlib", "loslib", "lstrlib", "ltablib", "lutf8lib", "linit", "END"})
+        if (auto it = own.find(f); it == own.end()) text += take(take, f + std::string(".c"));
+        else text += f == std::string("INSIDE") ? "#include \"inside.h\"\n" : it->second;
+    return text + "#endif\n";
+}
+
+// Changes one large file again and again, and compiles it with a helper and without one: the same messages and status, and
+// programs that print the same, or object files that say the same.
+static int large(const std::string& ftlc) {
+    struct Edit {
+        std::string what, place, text;
+    };
+    auto returns = [](const std::string& name, const std::string& value) { return "int " + name + "(void) { return " + value + "; }\n"; };
+    const std::vector<Edit> edits = {
+        {"a number at the start", "START", returns("at_start", "2")},
+        {"another number at the start", "START", returns("at_start", "3")},
+        {"a number in the middle", "MIDDLE", returns("in_the_middle", "4")},
+        {"a number at the end", "END", returns("at_the_end", "5")},
+        {"a number in the included file", "INSIDE", returns("inside", "6")},
+        {"another number in the included file", "INSIDE", returns("inside", "7")},
+        {"a line number in the middle", "MIDDLE", returns("in_the_middle", "__LINE__")},
+        {"more lines at the start", "START", "\n\n\n" + returns("at_start", "8") + "\n"},
+        {"fewer lines", "START", returns("at_start", "9")},
+        {"another function in the middle", "MIDDLE", "static int added(int n) { return n * n; }\n" + returns("in_the_middle", "added(10)")},
+        {"that function with a variable", "MIDDLE", "static int added(int n) { static int all = 5; all += n; return all; }\n" + returns("in_the_middle", "added(10) + added(1)")},
+        {"without the function", "MIDDLE", returns("in_the_middle", "11")},
+        {"a macro of the start used at the end", "END", returns("at_the_end", "NOT_YET + 1")},
+        {"that macro", "START", "#define NOT_YET 12\n" + returns("at_start", "NOT_YET")},
+        {"another value of it", "START", "#define NOT_YET 13\n" + returns("at_start", "NOT_YET")},
+        {"a type at the start", "START", "#define NOT_YET 14\nstruct Pair { char a; int b; };\n" + returns("at_start", "(int)sizeof(struct Pair)")},
+        {"a larger type", "START", "#define NOT_YET 14\nstruct Pair { char a; int b[4]; };\n" + returns("at_start", "(int)sizeof(struct Pair)")},
+        {"a mistake in the middle", "MIDDLE", returns("in_the_middle", "no_such_name")},
+        {"a missing brace in the middle", "MIDDLE", "int in_the_middle(void) { return 15;\n"},
+        {"mended", "MIDDLE", returns("in_the_middle", "15")},
+        {"a warning at the end", "END", returns("at_the_end", "1 << 40")},
+        {"no warning", "END", returns("at_the_end", "(int)sizeof \"some \\\"words\\\"\"")},
+    };
+    struct Job {
+        std::string name;
+        Args options;
+        bool object;
+    };
+    const std::vector<Job> jobs = {{"-O0", {"-O0"}, false}, {"-O3", {"-O3"}, false}, {"-c -O0", {"-O0", "-c"}, true}, {"-O0 -Wall", {"-O0", "-Wall"}, false}};
+    constexpr std::string_view note = "ftlc: kept headers: ";
+    std::atomic<size_t> next = 0;
+    int wrong = 0, total = 0, used = 0, errors = 0;
+    std::mutex mu;
+    auto worker = [&] {
+        for (size_t k; (k = next++) < jobs.size();) {
+            const Job& j = jobs[k];
+            const fs::path dir = fs::absolute(work / "large" / std::to_string(k));
+            fs::remove_all(dir), fs::create_directories(dir);
+            std::map<std::string, std::string> own = {{"START", returns("at_start", "1")}, {"MIDDLE", returns("in_the_middle", "1")}, {"INSIDE", returns("inside", "1")}, {"END", returns("at_the_end", "1")}};
+            std::ofstream(dir / "main.c") << "#define main lua_main\n#include \"lua.c\"\n#undef main\nint at_start(void); int in_the_middle(void); int inside(void); int at_the_end(void);\n"
+                                             "int main(int n, char** v) { printf(\"%d %d %d %d\\n\", at_start(), in_the_middle(), inside(), at_the_end()); return lua_main(n, v); }\n";
+            const std::string cache = "FTLC_CACHE_DIR=" + (work / "large" / std::to_string(k) / "c").string(), out = (dir / "program").string();
+            for (size_t n = 0; n <= edits.size(); ++n) {
+                if (n) own[edits[n - 1].place] = edits[n - 1].text;
+                std::ofstream(dir / "inside.h") << own["INSIDE"];
+                std::ofstream(dir / "one.c") << all_of_lua(own);
+                std::string said[2], printed[2];
+                Result r[2];
+                // Every second change is asked for at once, the others when the helper had time to begin.
+                for (int with : {int(n % 2), int(1 - n % 2)}) {
+                    fs::remove(out);
+                    Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc};
+                    append(a, j.options), append(a, {"-I", fs::absolute(programs / "lua").string(), "-I", dir.string(), (dir / "one.c").string(), "-o", out});
+                    if (!j.object) a.push_back((dir / "main.c").string());
+                    r[with] = run(a, "", "", (dir / "said").string());
+                    said[with] = contents(dir / "said");
+                    if (!r[with].ok()) continue;
+                    if (j.object) printed[with] = facts(contents(out));
+                    else printed[with] = std::to_string(run({out, (programs / "lua/test.lua").string()}, "", (dir / "printed").string()).status) + contents(dir / "printed");
+                }
+                bool by_helper = false, told = false;
+                if (size_t at = said[1].find(note); at != std::string::npos) {
+                    by_helper = said[1].compare(at + note.size(), 4, "used") == 0, told = said[1].compare(at + note.size(), 8, "not used") == 0;
+                    said[1].erase(at, said[1].find('\n', at) + 1 - at);
+                }
+                {
+                    std::lock_guard lock(mu);
+                    const bool good = r[0].status == r[1].status && said[0] == said[1] && printed[0] == printed[1];
+                    wrong += !good, total += n > 0, used += n > 0 && by_helper, errors += n > 0 && told;
+                    if (std::getenv("SHOW")) std::println("{} {}: {}", j.name, n ? edits[n - 1].what : "first", by_helper ? "by the helper" : told ? "not used, there are messages" : "none");
+                    if (!good)
+                        std::println("FAIL {} with {}{}: status {} and {}\n--- without\n{}\n--- with\n{}\n{}", j.name, n ? edits[n - 1].what : "nothing", by_helper ? " by the helper" : "", r[0].status,
+                                     r[1].status, (said[0] + printed[0]).substr(0, 600), (said[1] + printed[1]).substr(0, 600), j.object ? extra(printed[1], printed[0]).substr(0, 600) : "");
+                }
+                if (!by_helper) std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+            }
+            fs::remove_all(dir / "c");
+        }
+    };
+    {
+        std::vector<std::jthread> pool;
+        for (int t = 0; t < 2; ++t) pool.emplace_back(worker);
+    }
+    std::println("{} changes to one large file, {} compiled by a helper, and {} more with messages; {} wrong", total, used, errors, wrong);
+    return wrong || used * 2 < total;
+}
+
 // Without what is different in every run of some programs: addresses, and the time of day.
 static std::string steady(std::string s) {
     auto digit = [&](size_t k) { return k < s.size() && std::isdigit(static_cast<unsigned char>(s[k])); };
@@ -1321,10 +1441,10 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
-    const bool alone = what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs"
+    const bool alone = what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "large" || what == "runs"
         || what == "awake" || what == "ahead" || what == "reuse";
     if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW | small awake NEW | small ahead NEW | small reuse NEW");
+        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small large NEW | small runs NEW | small awake NEW | small ahead NEW | small reuse NEW");
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
@@ -1332,7 +1452,7 @@ int main(int argc, char** argv) {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
-        return what == "reuse" ? reuse(ftlc) : what == "awake" ? awake(ftlc) : what == "ahead" ? ahead(ftlc) : what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
+        return what == "reuse" ? reuse(ftlc) : what == "awake" ? awake(ftlc) : what == "ahead" ? ahead(ftlc) : what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : what == "large" ? large(ftlc) : edits(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";
     for (const std::string& f : {ref, now})

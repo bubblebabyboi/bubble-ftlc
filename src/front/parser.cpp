@@ -1921,8 +1921,7 @@ void Parser::leave_room_for_rest() {
     rest_at_ = toks_.size() - 2;  // the constructor leaves two of these at the end
     const Token eof = toks_[rest_at_];
     toks_.reserve(toks_.capacity() + hp.token_room);
-    const Vec<Token> room(hp.token_room, eof);
-    toks_.append(room.begin(), room.end());
+    toks_.append(hp.token_room, eof);
     headers_throw_ = has_exc_;
     if (cxx()) has_exc_ |= hp.rest_throws;
     hp.usable &= !has_coro_ && !(contract_words_ && contracts()) && !unit_langs_ && !view_on_;

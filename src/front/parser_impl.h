@@ -511,6 +511,7 @@ class TokenStream {
     void resize(usize n) { v_.resize(n), p_ = v_.data(); }
     void push_back(const Token& t) { v_.push_back(t), p_ = v_.data(); }
     template <class It> void append(It from, It to) { v_.insert(v_.end(), from, to), p_ = v_.data(); }
+    void append(usize n, const Token& t) { v_.insert(v_.end(), n, t), p_ = v_.data(); }
     void erase(usize i) { v_.erase(v_.begin() + i); }
 };
 

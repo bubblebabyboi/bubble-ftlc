@@ -158,7 +158,9 @@ bool names_directive(StringView s, usize at) {
     if (at && ident(s[at - 1])) return true;
     usize k = at;
     while (k && (s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
-    if (!k || s[k - 1] == '#' || s[k - 1] == ':' || s[k - 1] == '=' || s[k - 1] == '\\') return true;
+    // %: and ??= are other spellings of #.
+    const StringView before = s.substr(0, k);
+    if (!k || s[k - 1] == '#' || s[k - 1] == '\\' || before.ends_with("%:") || before.ends_with("??=")) return true;
     if (s[k - 1] == '/') return k > 1 && s[k - 2] == '*';
     if (s[k - 1] != '\n' && s[k - 1] != '\r') return false;
     while (k && (s[k - 1] == '\n' || s[k - 1] == '\r')) --k;
@@ -217,25 +219,27 @@ bool find_late_includes(StringView s, String& found) {
 bool plain_pragmas(StringView s) {
     constexpr StringView word = "pragma";
     for (usize at = 0; (at = find_word(s, word, at)) != StringView::npos; at += word.size()) {
-        const Line l = directive_line(s, at);
+        // No directive ends with this word.
+        const Line l = at && ident(s[at - 1]) ? Line::Other : directive_line(s, at);
         if (l == Line::Unclear) return false;
         if (l == Line::Other) continue;
         const StringView line = s.substr(at + word.size(), s.find('\n', at) - at - word.size());
-        if (line.contains('\\') || line.contains("/*")) return false;
+        if (line.contains('\\')) return false;
         String text;
         for (char c : line)
             if (c != ' ' && c != '\t') text += c;
             else if (!text.empty() && text.back() != ' ') text += ' ';
-        if (std::ranges::none_of(std::initializer_list<StringView>{"GCC diagnostic ", "clang diagnostic ", "GCC visibility ", "GCC unroll ",
-                                                                  "pack(", "pack (", "warning(", "warning (", "region", "endregion", "mark"},
+        if (std::ranges::none_of(std::initializer_list<StringView>{"GCC diagnostic ", "clang diagnostic ", "GCC visibility ", "GCC unroll ", "warn ",
+                                                                  "pack(", "pack (", "warning(", "warning (", "intrinsic(", "region", "endregion", "mark"},
                                  [&](StringView known) { return text.starts_with(known); }))
             return false;
     }
     return true;
 }
 
-// The length of the part of a main file that ends with its last #include, or 0 when more than directives, comments and
-// blank lines come before that, or when the rest has something that this file leaves to an ordinary compile.
+// The length of the part of a main file that ends with its last #include, or 0 when the rest has something that this file
+// leaves to an ordinary compile. Without an #include before the first code, the part ends at the last line that is outside of
+// every #if, as in sqlite3.c: then only the library is ready, but the file is compiled when it is saved like any other.
 // The end of a declaration that often stands between #includes and defines nothing, or 0: typedef int number;
 usize past_declaration(StringView s, usize at) {
     usize e = at;
@@ -247,7 +251,7 @@ usize past_declaration(StringView s, usize at) {
 }
 
 usize header_part(StringView s, String* late = nullptr) {
-    usize at = 0, end = 0;
+    usize at = 0, end = 0, line = 0;
     int depth = 0;
     bool pending = false;
     const usize n = s.size();
@@ -257,6 +261,7 @@ usize header_part(StringView s, String* late = nullptr) {
     };
     while (at < n) {
         char c = s[at];
+        if (!depth && at && s[at - 1] == '\n') line = at;
         if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
             ++at;
             continue;
@@ -293,6 +298,7 @@ usize header_part(StringView s, String* late = nullptr) {
         if (depth < 0) return 0;
         if (pending && !depth) pending = false, end = at;
     }
+    if (!end) end = line;
     // Nothing to edit but the #includes: a file that puts a whole program together.
     if (!end || at >= n) return 0;
     StringView rest = s.substr(end);
@@ -346,7 +352,9 @@ String paused_text(const String& s) {
     helper->headers = s.substr(0, at);
     helper->text = s;
     helper->token_room = 16384 + rest.size() / 2;
-    const usize room = 4096 + 4 * usize(std::ranges::count(rest, '\n')) + rest.size() / 16;
+    // A line of room for each string of a rest, and for the lines that it has more. A large file needs less for its size.
+    const usize lines = usize(std::ranges::count(rest, '\n')), quotes = usize(std::ranges::count(rest, '"'));
+    const usize room = 4096 + min(4 * lines, usize{40000}) + min(rest.size() / 16, quotes + 100000);
     String out = helper->headers + "#if 1-1\n__ftl_rest_begin\n";
     out += rest;
     out += "\n__ftl_rest_pad\n";
