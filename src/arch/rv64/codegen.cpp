@@ -1147,14 +1147,14 @@ class FuncGen : public LoopSteps<FuncGen> {
         plan_moves(p, s, moves);
         for (PMove& m : moves)
             if (from_p && is_slot(m.src) && skip_[m.val->id] == Fold::None && loc_[m.val->id] >= 0) m.src = loc_[m.val->id];
-        if (from_p && !early_.empty() && p->preds.size() == 1)
-            for (const PMove& e : early_[p->preds[0]->id]) erase_if(moves, [&](const PMove& m) { return m.dst == e.dst; });
+        if (from_p && !early_.empty())
+            for (const PMove& e : early_[p->id]) erase_if(moves, [&](const PMove& m) { return m.dst == e.dst; });
         parallel(moves);
     }
     // The branch at the end of a loop often waits for the same load as the step to the next element. A branch has only the first ALU,
     // and what comes right behind it gets the other one. So moves that wait for nothing go before the branch, if the way out
     // does not read what they overwrite.
-    Vec<Vec<PMove>> early_; // by the block with the branch
+    Vec<Vec<PMove>> early_; // by the block that they are taken from, which goes back to the start and does nothing else
     void find_early_moves() {
         early_.clear();
         if (!opt_ || !block_segs_.empty()) return;
@@ -1177,7 +1177,7 @@ class FuncGen : public LoopSteps<FuncGen> {
             for_each_live_in(out, [&](usize v) { read.add(loc_[v]), read.add(loc_at(i32(v), out)), read.add(loc_at(i32(v), b)); });
             tested(t->ops[0], b, read);
             const auto old = [&](const Inst* v) { return dom(v->block, head) && (v->block != head || v->op == Op::Phi); };
-            Vec<PMove>& early = early_[b->id];
+            Vec<PMove>& early = early_[back->id];
             for (const PMove& m : moves) {
                 const bool plain = m.dst >= 0 && m.dst < V && m.src >= 0 && m.src < V;
                 if (plain && old(m.val) && !read.has(m.dst)) early.push_back(m);
@@ -1359,11 +1359,10 @@ class FuncGen : public LoopSteps<FuncGen> {
     void cond_branch(Inst* i) {
         Block* blk = i->block;
         Block *t = blk->succs[0], *f = blk->succs[1];
+        if (!early_.empty()) // before the test, whose result may be in the register that parallel() uses for a swap
+            for (Block* back : {t, f})
+                if (Vec<PMove> moves = early_[back->id]; !moves.empty()) parallel(moves);
         Test c = test(i->ops[0]);
-        if (!early_.empty() && !early_[blk->id].empty()) {
-            Vec<PMove> moves = early_[blk->id];
-            parallel(moves);
-        }
         if (next_block(blk) == fwd_[t->id]) return branch_to(f, branch(invert(c.cc), c.a, c.b), Fix::Branch);
         if (next_block(blk) != fwd_[f->id] && opt_ && block_freq(t) < block_freq(f)) std::swap(t, f), c.cc = invert(c.cc); // one instruction the way that is taken more
         branch_to(t, branch(c.cc, c.a, c.b), Fix::Branch);
