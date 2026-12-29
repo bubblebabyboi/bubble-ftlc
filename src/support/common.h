@@ -66,6 +66,7 @@ enum class AsmOp : u8 {
 [[nodiscard]] constexpr AsmOp asm_imm_kind(i64 imm) { return static_cast<AsmOp>(imm & 0xFF); }
 [[nodiscard]] constexpr i64 asm_imm_arg(i64 imm) { return imm >> 8; }
 constexpr i64 asm_blob_dual = i64{1} << 30;
+constexpr i64 asm_blob_in_place = asm_blob_dual; // RISC-V: the block uses one register, which it calls a0, and any will do
 static_assert(
     int(AsmOp::Rdtsc) == 4 && int(AsmOp::Pause) == 5 && int(AsmOp::Mfence) == 6
     && int(AsmOp::Barrier) == 10 && int(AsmOp::AtomicLoad) == 11
@@ -322,8 +323,10 @@ struct Sanitize {
 };
 extern Sanitize sanitize;
 inline bool signed_wrap = false;
+inline bool no_inline = false; // -fno-inline, on RISC-V only: elsewhere the option changes nothing
 inline bool int_conversion_off = false;
 inline bool implicit_decl_off = false;
+inline bool implicit_int = false; // C: a function without a type returns int, as before C99
 inline bool profiling = false;
 inline int stack_protector = 0;
 inline bool rounding_math = false;

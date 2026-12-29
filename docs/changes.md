@@ -14,6 +14,8 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
   The same for a class template, an enum or a constant that the header only declares, and for functions that only a
   `concept`, a `requires` or a default argument looks for.
   Builds of bubble-ftlc from before this change have the fault. Full compiles never had it.
+- Fixed: a build of eight or more source files stopped with "a file ends inside a comment or literal" when one of them had no
+  newline at its end. FTLC has this too.
 - Fixed: a `constexpr` static member of a class template could ask about a class that was not finished. In a base class that
   gets the derived class as its argument, `static constexpr bool sized = has_size<D>::value;` was always false, and
   `sizeof(D)` an error. Such a member is now read when something uses it. A static member that is not `constexpr` still

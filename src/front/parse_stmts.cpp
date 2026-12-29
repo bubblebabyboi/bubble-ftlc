@@ -3,6 +3,9 @@
 
 #include "front/parser_impl.h"
 
+#if defined(FTL_ARCH_RV64)
+#include "arch/rv64/rv64_asm.h"
+#endif
 namespace Ftl {
 
 Stmt* Parser::mk_stmt(StmtKind k, SrcLoc loc) {
@@ -235,6 +238,7 @@ Stmt* Parser::not_constant(Stmt* s, SrcLoc loc) {
 #include "arch/a64/parse_system.h"
 #elif defined(FTL_ARCH_RV64)
 #include "arch/rv64/parse_system.h"
+#include "arch/rv64/parse_block.h"
 #endif
 
 Stmt* Parser::asm_impossible_stmt(SrcLoc loc) {
@@ -328,8 +332,12 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
     bool known = target_is_x64 || t.empty();
     if constexpr (arch_info.arch == Arch::A64)
         if (Stmt* s = a64_system_asm(t, outs, ins, loc)) return s;
-    if constexpr (target_is_rv64)
+    if constexpr (target_is_rv64) {
+        // An empty statement that says "a register changed" leaves the variable in one: code that is timed holds no loads and stores.
+        if (t.empty() && outs.size() == 1 && ins.empty() && outs[0].con == "+r" && (outs[0].e->ty->is_integer() || outs[0].e->ty->is_ptr()))
+            return rv64_block_asm(tmpl, outs, ins, clobbers, loc);
         if (Stmt* s = rv64_system_asm(t, outs, ins, loc)) return s;
+    }
     if constexpr (target_is_rv64)
         for (auto [rv64, x64] : {Pair<StringView, StringView>{"ebreak", "ud2"}, {"unimp", "ud2"}, {"nop", "nop"}, {"pause", "pause"},
                                  {"fence", "mfence"}, {"fence rw,rw", "mfence"}, {"fence iorw,iorw", "mfence"},
@@ -347,6 +355,8 @@ Stmt* Parser::asm_stmt(SrcLoc loc) {
                 t = x64, known = true;
                 break;
             }
+    if constexpr (target_is_rv64)
+        if (!known) return rv64_block_asm(tmpl, outs, ins, clobbers, loc);
     if (!known) fatal(loc, "inline assembly for target {} is not supported by FTLC yet",
                       target_name());
     auto reg_of = [&](const Operand& op) -> String {
@@ -1444,6 +1454,9 @@ Var* Parser::add_local(u32 name, Type* ty, SrcLoc loc) {
             int num = 0, cls = 0;
             bool apx = r.size() >= 3 && r[0] == 'r' && (r[1] == '1' || r[1] == '2' || r[1] == '3') && r[2] >= '0'
                 && r[2] <= '9' && (r.size() == 3 || std::strchr("dwb", r[3]));
+#if defined(FTL_ARCH_RV64)
+            apx |= rv64_register(r) >= 0;
+#endif
             if (!apx && r != "ah" && r != "bh" && r != "ch" && r != "dh" && !att_register(r, num, cls))
                 error(loc, "invalid register name for '{}'", interner().name(name));
         }

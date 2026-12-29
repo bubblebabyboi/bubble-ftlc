@@ -140,12 +140,14 @@ const AbsentFacility* absent_facility(StringView fn) {
          "do not exist)",
          " sigsuspend sigwait sigwaitinfo sigtimedwait pause alarm ualarm setitimer getitimer timer_create"
          " timer_settime timer_gettime timer_getoverrun timer_delete sigaltstack killpg "},
+        {target_has_threads, "threads", "it has one thread", " __ftl_clone "},
         {target_has_ipc, "mmap", "it has no shared memory, IPC or page residency",
          " shm_open shm_unlink shmget shmat shmdt shmctl semget"
          " semop semctl msgget msgsnd msgrcv msgctl mq_open mq_close mq_unlink mq_send mq_receive mq_timedsend"
          " mq_timedreceive mq_notify mq_getattr mq_setattr mincore "},
-        {!target_os_macos && !target_os_windows, "Linux's own calls",
-         target_os_macos ? "macOS has no such call (kqueue, POSIX semaphores and Mach stand in its place)"
+        {!target_os_macos && !target_os_windows && !target_os_bare, "Linux's own calls",
+         target_os_bare ? "there is no operating system that could answer it"
+         : target_os_macos ? "macOS has no such call (kqueue, POSIX semaphores and Mach stand in its place)"
                          : "Windows has no such call", " syscall "},
         {target_has_users, "users", "it has no users, groups or terminals",
          " setuid setgid seteuid setegid setreuid setregid setgroups"

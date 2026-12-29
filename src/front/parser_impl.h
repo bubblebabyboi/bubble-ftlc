@@ -3373,6 +3373,8 @@ class Parser : TokenCursor, ParseState, SoftState {
     void list_poly_bases();
     Vec<Type*> poly_family(Type* t);
     u8 main_line(u32 line) const;
+    Vec<u32> unit_end_lines_;
+    bool sees_may_alias(SrcLoc loc);
     bool in_tu_main(SrcLoc loc) const { return tu_main_lines_ && !in_runtime() && main_line(loc.line); }
     bool header_unnamed(SrcLoc loc) const {
         return cur_ns_ && nss_[cur_ns_].sym == 0 && cxx() && tu_main_lines_ && !in_runtime() && !in_tu_main(loc);
@@ -3445,6 +3447,7 @@ class Parser : TokenCursor, ParseState, SoftState {
     };
     Stmt* a64_system_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc);
     Stmt* rv64_system_asm(StringView t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins, SrcLoc loc);
+    Stmt* rv64_block_asm(const String& tmpl, Vec<AsmOperand>& outs, Vec<AsmOperand>& ins, const Vec<String>& clobbers, SrcLoc loc);
     Stmt* asm_bit_idiom(const String& t, const Vec<AsmOperand>& outs, const Vec<AsmOperand>& ins,
                         const Vec<String>& clobbers, SrcLoc loc);
     struct AsmFile {

@@ -53,6 +53,7 @@ struct FuncCode {
     Vec<Pair<u32, u32>> table_uses; // the auipc of jump_table(), and its table
     Vec<CallFix> table_calls;       // the auipc of call_through_table(), and whose table it is
     Vec<Function*> functions;       // of one that is nothing but a table of functions, a word for each
+    Vec<Pair<u32, u32>> as_written; // the words of inline assembly, each with 0 or with what its place is to be a multiple of
     void addr(u32 r, i32 index, i64 addend, bool is_string) {
         data.push_back({u32(a.pos()), index, addend, is_string, RelocKind::RvHi20});
         a.ins(lui(r, 0));
@@ -203,7 +204,8 @@ class FuncGen : public LoopSteps<FuncGen> {
         if (i->op != Op::Syscall) return false;
         AsmOp k = asm_kind(i);
         if (k == AsmOp::Pause || k == AsmOp::Isb || k == AsmOp::Nop || k == AsmOp::Mfence || k == AsmOp::Barrier
-            || k == AsmOp::AtomicLoad || k == AsmOp::AtomicStore || k == AsmOp::A64Word)
+            || k == AsmOp::AtomicLoad || k == AsmOp::AtomicStore || k == AsmOp::A64Word
+            || (k == AsmOp::Blob && (asm_arg(i) & asm_blob_in_place)))
             return true;
         // Bytes and halves need more registers: they go through a loop on the word around them.
         return k >= AsmOp::AtomicXchg && k <= AsmOp::AtomicXor && (asm_arg(i) & 15) >= 4;
@@ -215,6 +217,7 @@ class FuncGen : public LoopSteps<FuncGen> {
     void def_hints(Inst* i, LiveInterval& iv, Block*, usize) {
         if ((i->op == Op::Copy || i->op == Op::Trunc || i->op == Op::ZExt || i->op == Op::SExt) && !folded(i->ops[0]->id))
             iv.add_hint(i->ops[0]->id);
+        if (is_asm(i, AsmOp::Blob) && !calls(i) && !i->ops.empty() && !folded(i->ops[0]->id)) iv.add_hint(i->ops[0]->id);
         if (calls(i)) iv.fixed_hint = i8(result_reg(i, nullptr));
         if (i->op == Op::CallHi) iv.fixed_hint = i8(result_reg(i->ops[0], i));
     }
@@ -960,7 +963,7 @@ class FuncGen : public LoopSteps<FuncGen> {
                 if (tls_global(i) ? std::ranges::all_of(users, [&](Inst* u) { return near(u) && mem_user(u, i); })
                                   : users.size() == 1 && users[0]->block == i->block && (mem_user(users[0], i) || offsets_global(users[0], i)))
                     skip_[i->id] = Fold::Page;
-                else if (!tls_global(i)) page_only_[i->id] = std::ranges::all_of(users, [&](Inst* u) { return mem_user(u, i); });
+                else if (!tls_global(i) && !target_os_bare) page_only_[i->id] = std::ranges::all_of(users, [&](Inst* u) { return mem_user(u, i); });
                 return;
             }
             case Op::Trunc:
@@ -1627,7 +1630,7 @@ class FuncGen : public LoopSteps<FuncGen> {
     // Which accesses before the fence come before which after it: 1 writes, 2 reads.
     void fence_of(u32 before, u32 after) { a_.ins(0xF | before << 24 | after << 20); }
     // One instruction of parse_system.h, written there for inputs in a0 and a1: it gets the registers of the operands.
-    void asm_word(Inst* i, u32 word) {
+    void asm_word(Inst* i, u32 word, u32 align) {
         auto input = [&](u32 at, u32 scratch) {
             u32 n = word >> at & 31;
             if (n >= A0 && n - A0 < i->ops.size()) word ^= (n ^ R(i->ops[n - A0], scratch)) << at;
@@ -1636,6 +1639,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         if ((word & 0x77) == 0x33) input(20, S2);
         u32 d = live(i) ? D(i, S0) : S0;
         if (word >> 7 & 31) word ^= (A0 ^ d) << 7;
+        if (align) as_written(align);
         a_.ins(word);
         if (live(i)) done(i, d);
     }
@@ -1648,7 +1652,15 @@ class FuncGen : public LoopSteps<FuncGen> {
             case AsmOp::Nop: return a_.ins(nop());
             case AsmOp::Mfence: return fence_of(arg ? 2 : 3, 3);
             case AsmOp::Barrier: return;
-            case AsmOp::A64Word: return asm_word(i, u32(arg));
+            case AsmOp::Blob: {
+                const u32 d = live(i) ? D(i, S0) : S0;
+                if (!i->ops.empty())
+                    if (const u32 v = R(i->ops[0], S0); v != d) a_.ins(mv(d, v));
+                asm_block(arg, d);
+                if (live(i)) done(i, d);
+                return;
+            }
+            case AsmOp::A64Word: return asm_word(i, u32(arg), u32(arg >> 32));
             default: break;
         }
         u32 size = u32(std::countr_zero(u64(arg & 15)));
@@ -1733,11 +1745,41 @@ class FuncGen : public LoopSteps<FuncGen> {
         a_.ins(size ? zext_h(A0, A0) : zext_b(A0, A0));
     }
 
+    // The words of a block, with the register r in the place of a0.
+    void asm_block(i64 arg, u32 r) {
+        const String& s = mod_.strings[arg & ~asm_blob_in_place];
+        u32 align = 0;
+        for (usize j = 0; j < s.size(); j += 4) {
+            u32 w;
+            std::memcpy(&w, s.data() + j, 4);
+            if ((w & 3) != 3) {
+                align = w >> 8;
+                continue;
+            }
+            const u32 op = w & 0x7F;
+            auto rename = [&](u32 at) {
+                if ((w >> at & 31) == A0) w ^= (A0 ^ r) << at;
+            };
+            const bool stores = op == 0x23 || op == 0x63, far = op == 0x37 || op == 0x17 || op == 0x6F, number = op == 0x73 && (w & 0x4000);
+            if (r != A0 && op != 0x0F) {
+                if (!stores) rename(7);
+                if (!far && !number) rename(15);
+                if (stores || op == 0x33 || op == 0x3B) rename(20);
+            }
+            as_written(exchange(align, 0u));
+            a_.ins(w);
+        }
+    }
+    // The next instruction comes from inline assembly: it is not made shorter, and its place is a multiple of `align`.
+    void as_written(u32 align) {
+        while (!optimized_ && align && a_.pos() % align) a_.ins(nop()); // else shorten() does it
+        out_.as_written.push_back({u32(a_.pos()), align});
+    }
     void asm_op(Inst* i) {
         AsmOp k = asm_kind(i);
         i64 arg = asm_arg(i);
         Vec<PMove> moves;
-        for (usize j = 0; j < i->ops.size() && j < 7; ++j) {
+        for (usize j = 0; j < i->ops.size() && j < 8; ++j) {
             i32 r = i32(k != AsmOp::Syscall ? A0 + j : j ? A0 + j - 1 : A7);
             moves.push_back({r, loc_of(i->ops[j]), i->ops[j]});
         }
@@ -1747,6 +1789,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         switch (k) {
             case AsmOp::Syscall: a_.ins(ecall()); break;
             case AsmOp::Trap: a_.ins(ebreak()); break;
+            case AsmOp::Blob: asm_block(arg, A0); break;
             case AsmOp::ClearCache: a_.ins(fence_i()); break;
             case AsmOp::FrameAddr: add_off(A0, SP, i64(lower_ + upper_)); break;
             case AsmOp::ReturnAddr: mem_access({true, true, false, 3, A0}, SP, i64(lower_)); break;
@@ -2288,6 +2331,7 @@ class FuncGen : public LoopSteps<FuncGen> {
                 t.at = moved(t.at);
                 for (usize& use : t.uses) use = moved(use);
             }
+            for (auto& [at, align] : out_.as_written) at = u32(moved(at));
             for (DataFix& x : out_.data) x.at = u32(moved(x.at));
             for (CallFix& x : out_.calls) x.at = u32(moved(x.at));
             for (CallFix& x : out_.table_calls) x.at = u32(moved(x.at));
@@ -2438,7 +2482,7 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
     Hand h{a};
     const String& n = f->name;
     if (n == "setjmp" || n == "sigsetjmp") {
-        const bool masks = n == "sigsetjmp";
+        const bool masks = n == "sigsetjmp" && !target_os_bare;
         a.ins(store(3, masks ? 11 : ZERO, A0, 26 * 8));
         if (masks) {
             usize no = h.ahead(Cc::Eq, 11, ZERO);
@@ -2464,7 +2508,7 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
         a.ins(ret());
         return true;
     }
-    if (n == "__ftl_sig_tramp") { // The address of the handler (0) or of the code that ends it (1).
+    if (n == "__ftl_sig_tramp" && !target_os_bare) { // The address of the handler (0) or of the code that ends it (1).
         a.ins(mv(S0, A0));
         a.ins(auipc(A0, 0));
         a.ins(branch(Cc::Eq, S0, ZERO) | b_off(8));
@@ -2532,13 +2576,14 @@ void shorten(FuncCode& fc) {
     const usize n = code.size();
     Vec<u32> at(n + 1, 0);
     Vec<u16> half(n, 0);
-    Vec<u8> whole(n, 0), aligned(n, 0);
+    Vec<u8> whole(n, 0), aligned(n, 0), stays(n, 0);
+    for (auto [p, align] : fc.as_written) stays[p / 4] = 1, aligned[p / 4] = u8(align);
     for (const DataFix& d : fc.data) whole[d.at / 4] = 1;
     for (const CallFix& c : fc.calls) whole[c.at / 4] = 1;
     for (usize k = 0; k < fc.code_words.size(); ++k) {
         const usize w = fc.code_words[k].first / 4;
         whole[w] = 1;
-        if (!k || fc.code_words[k - 1].first / 4 + 1 != w) aligned[w] = 1;
+        if (!k || fc.code_words[k - 1].first / 4 + 1 != w) aligned[w] = 4;
     }
     for (usize j = 0; j < 3; ++j) {
         for (const auto& use : fc.table_uses) whole[use.first / 4 + j] = 1;
@@ -2548,7 +2593,8 @@ void shorten(FuncCode& fc) {
     auto goes = [&](usize i) { return !whole[i] && ((code[i] & 0x7F) == 0x63 || is_jump(i)); };
     auto target = [&](usize i) { return usize(i64(i) + (is_jump(i) ? jump_offset(code[i]) : branch_offset(code[i])) / 4); };
     for (usize i = 0; i < n; ++i)
-        if (goes(i)) half[i] = is_jump(i) ? !(code[i] >> 7 & 31) : has_short_branch(code[i]);
+        if (stays[i]) continue;
+        else if (goes(i)) half[i] = is_jump(i) ? !(code[i] >> 7 & 31) : has_short_branch(code[i]);
         else if (!whole[i]) half[i] = u16(short_form(code[i]));
     // The processor reads eight bytes at a time, from a multiple of eight. A short loop starts at one if it then needs one read less.
     Vec<u32> loop_end(n, 0);
@@ -2559,7 +2605,7 @@ void shorten(FuncCode& fc) {
             inner = max(inner, t + 1);
         }
     auto start = [&](usize i, u32 p) {
-        if (aligned[i]) p = (p + 3) & ~3u;
+        if (aligned[i]) p = (p + aligned[i] - 1) & ~(aligned[i] - 1u);
         if (!loop_end[i]) return p;
         u32 bytes = 0;
         for (usize k = i; k <= loop_end[i]; ++k) bytes += half[k] ? 2 : 4;
@@ -2694,6 +2740,65 @@ struct ExecutableState {
 Executable::Executable(const CodegenOptions& opts) : opts_(opts), s_(new ExecutableState) {}
 Executable::~Executable() { delete s_; }
 
+// Without an operating system: the code at the start of RAM, where the boot ROM jumps to, and behind it the code for traps.
+static void bare_start(FuncCode& out, IR::Module& m, i32 tcb) {
+    constexpr u32 mstatus = 0x300, mie = 0x304, mtvec = 0x305, mepc = 0x341, fcsr = 3, mret = 0x30200073;
+    Asm& a = out.a;
+    IR::Function* init = find_function(m, target_start_hook.data());
+    auto call = [&](IR::Function* f) {
+        out.calls.push_back({u32(a.pos()), f});
+        a.ins(auipc(RA, 0));
+        a.ins(jalr(RA, RA, 0));
+    };
+    a.li(SP, i64(bare_ram + bare_ram_size));
+    a.ins(csrrw(ZERO, mie, ZERO));
+    a.ins(lui(S0, 2)); // mstatus.FS: the float registers can be used
+    a.ins(csrrs(ZERO, mstatus, S0));
+    a.ins(csrrw(ZERO, fcsr, ZERO));
+    const usize vector = a.pos();
+    a.ins(auipc(S0, 0));
+    a.ins(addi(S0, S0, 0));
+    a.ins(csrrw(ZERO, mtvec, S0));
+    out.addr(TP, tcb, 0, false);
+    a.ins(mv(A0, ZERO));
+    call(init);
+    a.ins(mv(A0 + 1, A0));
+    a.ins(addi(A0, ZERO, 1));
+    a.ins(addi(A0 + 2, A0 + 1, 16));
+    if (m.main) call(m.main);
+    call(find_function(m, "__ftl_exit"));
+    a.ins(ebreak());
+
+    // The frame that Slopcore's SDK has: x1 to x31 at 8 * k, the float registers that a call may change from 256 on, fcsr at 416.
+    constexpr i32 frame = 432;
+    a.set(vector + 4, addi(S0, S0, i32(a.pos() - vector)));
+    a.ins(addi(SP, SP, -frame));
+    auto registers = [&](bool save) {
+        for (u32 r = 1; r < 32; ++r)
+            if (r != SP) a.ins(save ? store(3, r, SP, i32(8 * r)) : load(3, true, r, SP, i32(8 * r)));
+    };
+    auto floats = [&](bool save) {
+        i32 at = 256;
+        for (u32 r = 0; r < 32; ++r)
+            if (r < 8 || (r >= 10 && r < 18) || r >= 28) a.ins(save ? fstore(3, r, SP, at) : fload(3, r, SP, at)), at += 8;
+    };
+    registers(true);
+    a.ins(addi(S0, SP, frame));
+    a.ins(store(3, S0, SP, 8 * SP));
+    floats(true);
+    a.ins(csrrs(S0, fcsr, ZERO));
+    a.ins(store(3, S0, SP, 416));
+    a.ins(mv(A0, SP));
+    call(init);
+    a.ins(csrrw(ZERO, mepc, A0));
+    floats(false);
+    a.ins(load(3, true, S0, SP, 416));
+    a.ins(csrrw(ZERO, fcsr, S0));
+    registers(false);
+    a.ins(addi(SP, SP, frame));
+    a.ins(mret);
+}
+
 void Executable::begin(IR::Module& m) {
     m_ = &m;
     FuncCode& entry = s_->entry;
@@ -2704,6 +2809,7 @@ void Executable::begin(IR::Module& m) {
     tls_bound = 64;
     for (const IR::Global& g : m.globals)
         if (g.tls) tls_bound += u64{g.size} + g.align;
+    if constexpr (target_os_bare) return bare_start(entry, m, s_->tcb);
     entry.addr(TP, s_->tcb, 0, false);
     a.ins(load(3, true, A0, SP, 0));
     a.ins(addi(11, SP, 8));

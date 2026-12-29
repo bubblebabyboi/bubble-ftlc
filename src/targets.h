@@ -10,6 +10,9 @@
 #if !defined(FTL_ARCH_X64) && !defined(FTL_ARCH_A64) && !defined(FTL_ARCH_RV64) && !defined(FTL_ARCH_WASM)
 #define FTL_ARCH_X64 1
 #endif
+#if defined(FTL_OS_BARE) // no system at all: an ELF file as for Linux, and src/rt/os/bare.c in the place of the system
+#define FTL_OS_LINUX 1
+#endif
 #if !defined(FTL_OS_LINUX) && !defined(FTL_OS_WASI) && !defined(FTL_OS_MACOS) && !defined(FTL_OS_WINDOWS)
 #define FTL_OS_LINUX 1
 #endif
@@ -48,7 +51,9 @@ inline constexpr ArchInfo arch_info{"wasm64", Arch::Wasm, 8, true, true, LongDou
 inline constexpr ArchInfo arch_info{"wasm32", Arch::Wasm, 4, true, true, LongDouble::Double, 0};
 #endif
 
-#if defined(FTL_OS_LINUX)
+#if defined(FTL_OS_BARE)
+inline constexpr OsInfo os_info{"bare", 16u};
+#elif defined(FTL_OS_LINUX)
 inline constexpr OsInfo os_info{"linux", arch_info.arch == Arch::A64 ? 0x10000u : 0x1000u};
 #elif defined(FTL_OS_WINDOWS)
 inline constexpr OsInfo os_info{"windows", 0x1000u};
@@ -57,6 +62,9 @@ inline constexpr OsInfo os_info{"wasi", 0x10000u};
 #elif defined(FTL_OS_MACOS)
 inline constexpr OsInfo os_info{"macos", 0x4000u};
 #endif
+
+// The machine that a program without an operating system finds; src/rt/os/bare.c knows it too.
+inline constexpr u64 bare_ram = 0x80000000, bare_ram_size = 128 << 20, bare_stack_size = 8 << 20;
 
 struct HostPrefix {
     StringView prefix, module;
@@ -85,7 +93,7 @@ inline constexpr HostPrefix target_host_prefixes[] = {{"__darwin_", "/usr/lib/li
 inline constexpr StringView target_start_hook = "__ftl_host_init";
 #else
 inline constexpr bool target_host_function(StringView) { return false; }
-inline constexpr StringView target_start_hook = "";
+inline constexpr StringView target_start_hook = os_info.name == "bare" ? "__ftl_host_init" : "";
 #endif
 #if !defined(FTL_OS_LINUX)
 inline bool target_host_function(StringView name) {
@@ -103,12 +111,13 @@ constexpr T per_arch(T x64, T a64, T wasm, T rv64) {
     return arch_info.arch == Arch::X64 ? x64 : arch_info.arch == Arch::A64 ? a64 : arch_info.arch == Arch::Rv64 ? rv64 : wasm;
 }
 inline constexpr bool target_os_linux = os_info.name == "linux", target_os_macos = os_info.name == "macos",
-                      target_os_windows = os_info.name == "windows";
-inline constexpr bool target_os_unix = target_os_linux || target_os_macos || target_os_windows;
+                      target_os_windows = os_info.name == "windows", target_os_bare = os_info.name == "bare";
+inline constexpr bool target_os_unix = target_os_linux || target_os_macos || target_os_windows || target_os_bare;
 inline constexpr bool host_is_experimental = !(target_is_x64 && target_os_linux);
 inline constexpr const char* experimental_host_name = !host_is_experimental ? ""
                                                       : target_os_macos     ? "macOS (Apple silicon)"
                                                       : target_os_windows   ? "Windows x64"
+                                                      : target_os_bare      ? "RISC-V without an operating system"
                                                       : target_is_rv64      ? "RISC-V Linux"
                                                       : target_os_linux     ? "arm64 Linux"
                                                                             : "WebAssembly";
@@ -162,14 +171,14 @@ inline constexpr bool target_clear_cache_is_noop = per_arch(true, false, true, f
 inline constexpr bool target_fp_to_unsigned_negative_zero = per_arch(false, true, false, false);
 inline constexpr bool target_default_nan_negative = per_arch(true, false, true, false);
 inline constexpr bool target_can_pie = target_os_linux && !target_is_rv64;
-inline constexpr bool target_has_threads = target_os_unix;
-inline constexpr bool target_has_signals = target_os_unix;
-inline constexpr bool target_has_processes = target_os_unix;
-inline constexpr bool target_has_sockets = target_os_unix;
-inline constexpr bool target_has_ipc = target_os_unix;
-inline constexpr bool target_has_dup = target_os_unix;
-inline constexpr bool target_has_users = target_os_unix;
-inline constexpr bool target_has_host_names = !target_os_linux;
+inline constexpr bool target_has_threads = target_os_unix && !target_os_bare;
+inline constexpr bool target_has_signals = target_has_threads;
+inline constexpr bool target_has_processes = target_has_threads;
+inline constexpr bool target_has_sockets = target_has_threads;
+inline constexpr bool target_has_ipc = target_has_threads;
+inline constexpr bool target_has_dup = target_has_threads;
+inline constexpr bool target_has_users = target_has_threads;
+inline constexpr bool target_has_host_names = !target_os_linux && !target_os_bare;
 
 struct TargetOps {
     bool mulh = target_has_mulh;

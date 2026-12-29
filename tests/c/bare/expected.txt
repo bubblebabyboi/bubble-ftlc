@@ -1,0 +1,25 @@
+== machine
+hart 0, float unit on
+303 instructions, 100 rounds
+33 33 5, 0.125 41.50 42
+ecall 42, 3 traps: 11 2 4, at an address that ends in 1, 7, 65.000000
+1 timer interrupt
+status 3
+== memory
+50 zeros, 5, 1
+program at 0x80000000, stack above 0x87800000: 1
+0 not clear
+pieces of 10000000: all of it, errno 12
+pieces of 100000: all of it, errno 12
+pieces of 1000000: all of it, errno 12
+pieces of 40: all of it, errno 12
+slept well, young
+open: -1, errno 2; environment: empty; terminal: 1
+signal 1
+to stderr, the last line, done
+status 0
+== trap
+1 program 1
+
+SLOP TRAP mcause=0x7 (store access fault)
+status 132

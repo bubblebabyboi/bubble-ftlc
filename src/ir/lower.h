@@ -16,6 +16,7 @@ struct UndefinedUse {
 struct LowerOptions {
     bool lifetime_marks = false;
     bool strict_aliasing = false;
+    bool strict_alias_fns = false; // else only the functions in Program::strict_alias_fns
     bool debug = false;
     bool debug_vars = false;
     bool call_scan = false;
