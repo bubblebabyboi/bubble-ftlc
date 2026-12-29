@@ -1856,7 +1856,7 @@ class FuncGen : public LoopSteps<FuncGen> {
             a_.ins(slli_uw(d, R(x->ops[0], S0), u32(y->imm) & 63));
             return done(i, d);
         }
-        if (y->op == Op::Const && with_constant(op, w, d, x, imm_of(y))) return done(i, d);
+        if (y->op == Op::Const && with_constant(op, w, d, x, y)) return done(i, d);
         u32 a = R(x, S0), b = R(y, S1);
         switch (op) {
             case Op::Add: a_.ins(alu(Alu::Add, w, d, a, b)); break;
@@ -1886,7 +1886,8 @@ class FuncGen : public LoopSteps<FuncGen> {
         }
         done(i, d);
     }
-    bool with_constant(Op op, bool w, u32 d, const Inst* x, i64 k) {
+    bool with_constant(Op op, bool w, u32 d, const Inst* x, const Inst* y) {
+        i64 k = imm_of(y);
         u32 n = u32(k) & (w ? 31 : 63);
         switch (op) {
             case Op::Sub:
@@ -1904,17 +1905,17 @@ class FuncGen : public LoopSteps<FuncGen> {
                 return true;
             }
             case Op::And: {
+                const bool ones = low_ones(k) && loc_of(y) < 0 && Asm::li_length(k) > 1;
+                if (!fits12(k) && !zero_extends(k) && !std::has_single_bit(~u64(k)) && !ones) return false;
                 u32 a = R(x, S0);
                 if (fits12(k)) a_.ins(andi(d, a, i32(k)));
                 else if (k == 0xFFFF) a_.ins(zext_h(d, a));
                 else if (k == 0xFFFFFFFF) a_.ins(zext_w(d, a));
                 else if (std::has_single_bit(~u64(k))) a_.ins(bclri(d, a, u32(std::countr_zero(~u64(k)))));
-                else if (low_ones(k) && Asm::li_length(k) > 1) {
+                else {
                     u32 off = u32(std::countl_zero(u64(k)));
                     a_.ins(slli(false, d, a, off));
                     a_.ins(srli(false, d, d, off));
-                } else {
-                    a_.li(S1, k), a_.ins(alu(Alu::And, false, d, a, S1));
                 }
                 return true;
             }

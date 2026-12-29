@@ -955,9 +955,13 @@ static inline unsigned long __ftl_zeros(unsigned long w) {
 }
 static inline unsigned long __ftl_word(const void* p) {
   unsigned long w;
+#if defined(__riscv) // from anywhere it takes eight loads
+  if (((unsigned long)p & 7) == 0) return *(const unsigned long*)p;
+#endif
   __builtin_memcpy(&w, p, 8);
   return w;
 }
+#if !defined(__riscv)
 __attribute__((pure)) unsigned long strlen(const char* s) {
   const char* p = s;
   for (; (unsigned long)p & 7; p++)
@@ -976,6 +980,7 @@ __attribute__((pure)) void* memchr(const void* s, int c, unsigned long n) {
     if (*p == (unsigned char)c) return (void*)p;
   return 0;
 }
+#endif
 void* __ftl_memchr_long(const void* s, int c, unsigned long n) { return memchr(s, c, n); }
 __attribute__((pure)) void* memrchr(const void* s, int c, unsigned long n) {
   const unsigned char* p = (const unsigned char*)s;
@@ -994,6 +999,7 @@ long __ftl_count_bytes(const void* s, int c, unsigned long n) {
   for (; i < n; i++) k += p[i] == (unsigned char)c;
   return k;
 }
+#if !defined(__riscv)
 char* strchrnul(const char* s, int c) {
   unsigned long cc = (unsigned char)c * 0x0101010101010101UL;
   for (; (unsigned long)s & 7; s++)
@@ -1002,6 +1008,7 @@ char* strchrnul(const char* s, int c) {
   while (*s && *s != (char)c) s++;
   return (char*)s;
 }
+#endif
 __attribute__((pure)) char* strrchr(const char* s, int c) {
   const char* r = 0;
   for (;; s++) {
