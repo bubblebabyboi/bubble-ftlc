@@ -5,29 +5,29 @@
 Median times on an Apple M4 with nothing else running, 29 December 2026 (GCC and Clang: 27 December). [`benchmarks/m4.txt`](../benchmarks/m4.txt)
 has every single run.
 
-| Code | Option | GCC 15 | Clang 23 | FTLC 0.5.2 | **bubble-ftlc** | Less time than FTLC |
+| Code | Option | GCC 15 | Clang 23 | FTLC 0.5.3 | **bubble-ftlc** | Less time than FTLC |
 |---|---|--:|--:|--:|--:|--:|
-| nlohmann/json | `-O0` | 1.31 s | 671 ms | 39.5 ms | **28.0 ms** | 29% |
-| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 57.4 ms | **40.3 ms** | 30% |
-| SQLite | `-O0` | 2.02 s | 477 ms | 85.0 ms | **54.6 ms** | 36% |
-| SQLite | `-O3` | 17.5 s | 5.07 s | 203 ms | **154 ms** | 24% |
-| zstd | `-O0` | 1.53 s | 598 ms | 43.0 ms | **30.6 ms** | 29% |
-| zstd | `-O3` | 5.76 s | 1.35 s | 80.8 ms | **62.2 ms** | 23% |
-| FTLC itself | `-O0` | – | 19.7 s | 673 ms | **509 ms** | 24% |
-| FTLC itself | `-O3` | – | 79.4 s | 1.42 s | **1.18 s** | 17% |
-| Lua | `-O0` | 510 ms | 238 ms | 32.2 ms | **21.8 ms** | 32% |
-| Lua | `-O3` | 1.24 s | 447 ms | 74.8 ms | **54.0 ms** | 28% |
-| zlib | `-O0` | 262 ms | 143 ms | 14.1 ms | **10.0 ms** | 29% |
-| zlib | `-O3` | 528 ms | 243 ms | 22.1 ms | **16.9 ms** | 24% |
-| cJSON | `-O0` | 130 ms | 84.5 ms | 8.0 ms | **5.7 ms** | 29% |
-| cJSON | `-O3` | 384 ms | 151 ms | 14.2 ms | **10.4 ms** | 27% |
-| fmt | `-O0` | 733 ms | – | 34.2 ms | **23.8 ms** | 30% |
-| fmt | `-O3` | 2.07 s | – | 50.1 ms | **36.9 ms** | 26% |
-| tinyxml2 | `-O0` | 225 ms | 104 ms | 15.6 ms | **11.0 ms** | 29% |
-| tinyxml2 | `-O3` | 1.08 s | 258 ms | 27.3 ms | **17.1 ms** | 37% |
+| nlohmann/json | `-O0` | 1.31 s | 671 ms | 39.4 ms | **27.9 ms** | 29% |
+| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 57.3 ms | **40.3 ms** | 30% |
+| SQLite | `-O0` | 2.02 s | 477 ms | 82.1 ms | **52.6 ms** | 36% |
+| SQLite | `-O3` | 17.5 s | 5.07 s | 201 ms | **152 ms** | 24% |
+| zstd | `-O0` | 1.53 s | 598 ms | 42.6 ms | **24.6 ms** | 42% |
+| zstd | `-O3` | 5.76 s | 1.35 s | 80.4 ms | **56.3 ms** | 30% |
+| FTLC itself | `-O0` | – | 19.7 s | 655 ms | **493 ms** | 25% |
+| FTLC itself | `-O3` | – | 79.4 s | 1.42 s | **1.17 s** | 17% |
+| Lua | `-O0` | 510 ms | 238 ms | 31.8 ms | **21.7 ms** | 32% |
+| Lua | `-O3` | 1.24 s | 447 ms | 74.6 ms | **53.8 ms** | 28% |
+| zlib | `-O0` | 262 ms | 143 ms | 13.9 ms | **9.8 ms** | 29% |
+| zlib | `-O3` | 528 ms | 243 ms | 21.9 ms | **16.7 ms** | 24% |
+| cJSON | `-O0` | 130 ms | 84.5 ms | 8.0 ms | **5.6 ms** | 30% |
+| cJSON | `-O3` | 384 ms | 151 ms | 14.1 ms | **10.3 ms** | 27% |
+| fmt | `-O0` | 733 ms | – | 34.1 ms | **23.9 ms** | 30% |
+| fmt | `-O3` | 2.07 s | – | 50.0 ms | **36.9 ms** | 26% |
+| tinyxml2 | `-O0` | 225 ms | 104 ms | 15.4 ms | **10.9 ms** | 29% |
+| tinyxml2 | `-O3` | 1.08 s | 258 ms | 27.1 ms | **17.0 ms** | 37% |
 
-Over all rows bubble-ftlc takes 28.2% less time than FTLC (95% range 28.1% to 28.3%). The range is for the noise between
-runs, not for the choice of code. Clang takes about 18 times as long as bubble-ftlc, and GCC about 40 times.
+Over all rows bubble-ftlc takes 29.5% less time than FTLC (95% range 29.4% to 29.6%). The range is for the noise between
+runs, not for the choice of code. Clang takes about 18 times as long as bubble-ftlc, and GCC about 41 times.
 
 Two results are missing. FTLC's source does not support GCC on macOS, and Clang 23 does not accept fmt 11.0.2.
 
@@ -36,34 +36,43 @@ Two results are missing. FTLC's source does not support GCC on macOS, and Clang 
 The same nine codebases with default settings, so bubble-ftlc uses its [header cache](command-line.md#the-header-cache). The program was
 compiled before, one of its files gets another function at the end, and it is compiled again: at once, or 0.3 seconds after
 the file was saved. In that time bubble-ftlc has already begun. Median of 9 edits.
-The "at once" columns are from the build of pull request 23, a day earlier, median of 8.
+The rows of zlib, cJSON, fmt and tinyxml2 at once, and of zstd after 0.3 seconds, were measured a
+second time: something had slowed down both compilers in the first run.
 
-| Code | Option | At once: FTLC 0.5.2 | **bubble-ftlc** | 0.3 s later: FTLC 0.5.2 | **bubble-ftlc** | Times faster |
+| Code | Option | At once: FTLC 0.5.3 | **bubble-ftlc** | 0.3 s later: FTLC 0.5.3 | **bubble-ftlc** | Times faster |
 |---|---|--:|--:|--:|--:|--:|
-| nlohmann/json | `-O0` | 43.3 ms | **11.9 ms** | 40.4 ms | **2.8 ms** | 14.4 |
-| nlohmann/json | `-O3` | 61.9 ms | **18.7 ms** | 59.1 ms | **2.7 ms** | 21.9 |
-| SQLite | `-O0` | 92.3 ms | **33.0 ms** | 88.1 ms | **3.1 ms** | 28.4 |
-| SQLite | `-O3` | 221 ms | **65.9 ms** | 207 ms | **3.0 ms** | 68.9 |
-| zstd | `-O0` | 47.6 ms | **12.8 ms** | 44.6 ms | **4.0 ms** | 11.2 |
-| zstd | `-O3` | 86.2 ms | **19.5 ms** | 83.5 ms | **4.0 ms** | 20.9 |
-| Lua | `-O0` | 35.9 ms | **9.9 ms** | 33.8 ms | **3.3 ms** | 10.2 |
-| Lua | `-O3` | 83.5 ms | **28.3 ms** | 77.0 ms | **3.2 ms** | 24.1 |
-| zlib | `-O0` | 16.8 ms | **5.4 ms** | 14.9 ms | **3.0 ms** | 5.0 |
-| zlib | `-O3` | 25.2 ms | **7.9 ms** | 22.8 ms | **2.8 ms** | 8.1 |
-| cJSON | `-O0` | 9.5 ms | **4.9 ms** | 8.6 ms | **2.7 ms** | 3.2 |
-| cJSON | `-O3` | 16.6 ms | **7.3 ms** | 15.1 ms | **2.6 ms** | 5.8 |
-| fmt | `-O0` | 37.6 ms | **19.3 ms** | 35.1 ms | **2.6 ms** | 13.5 |
-| fmt | `-O3` | 55.5 ms | **25.8 ms** | 52.0 ms | **2.5 ms** | 20.8 |
-| tinyxml2 | `-O0` | 17.4 ms | **10.3 ms** | 16.2 ms | **2.6 ms** | 6.2 |
-| tinyxml2 | `-O3` | 30.4 ms | **13.9 ms** | 28.3 ms | **2.6 ms** | 10.9 |
-| FTLC itself | `-O0` | 649 ms | **497 ms** | 675 ms | **503 ms** | 1.3 |
-| FTLC itself | `-O3` | 1.44 s | **1.21 s** | 1.46 s | **1.22 s** | 1.2 |
+| nlohmann/json | `-O0` | 43.5 ms | **11.6 ms** | 40.1 ms | **2.6 ms** | 15.4 |
+| nlohmann/json | `-O3` | 63.7 ms | **18.5 ms** | 59.0 ms | **2.5 ms** | 23.6 |
+| SQLite | `-O0` | 98.0 ms | **33.8 ms** | 85.7 ms | **3.0 ms** | 28.6 |
+| SQLite | `-O3` | 237 ms | **65.5 ms** | 205 ms | **2.9 ms** | 70.6 |
+| zstd | `-O0` | 47.8 ms | **13.0 ms** | 44.2 ms | **3.4 ms** | 13.0 |
+| zstd | `-O3` | 92.5 ms | **20.9 ms** | 82.5 ms | **3.3 ms** | 25.0 |
+| Lua | `-O0` | 36.9 ms | **10.1 ms** | 33.3 ms | **2.8 ms** | 11.9 |
+| Lua | `-O3` | 85.7 ms | **28.2 ms** | 77.2 ms | **2.7 ms** | 28.6 |
+| zlib | `-O0` | 16.0 ms | **5.4 ms** | 14.8 ms | **2.6 ms** | 5.7 |
+| zlib | `-O3` | 24.6 ms | **7.2 ms** | 22.6 ms | **2.7 ms** | 8.4 |
+| cJSON | `-O0` | 9.0 ms | **5.3 ms** | 8.6 ms | **2.5 ms** | 3.4 |
+| cJSON | `-O3` | 16.9 ms | **7.3 ms** | 14.9 ms | **2.5 ms** | 6.0 |
+| fmt | `-O0` | 37.6 ms | **18.7 ms** | 35.0 ms | **2.4 ms** | 14.6 |
+| fmt | `-O3` | 56.5 ms | **26.5 ms** | 51.0 ms | **2.4 ms** | 21.2 |
+| tinyxml2 | `-O0` | 17.3 ms | **10.7 ms** | 16.1 ms | **2.6 ms** | 6.2 |
+| tinyxml2 | `-O3` | 29.5 ms | **13.6 ms** | 28.2 ms | **2.5 ms** | 11.3 |
+| FTLC itself | `-O0` | 662 ms | **511 ms** | 663 ms | **502 ms** | 1.3 |
+| FTLC itself | `-O3` | 1.46 s | **1.27 s** | 1.45 s | **1.21 s** | 1.2 |
 
 - **FTLC gains from bubble-ftlc here.** A Mac that has nothing to do for a moment slows down, and bubble-ftlc's helper
   [prevents that](speed.md#an-idle-mac-kept-awake) for everything that runs on the Mac, FTLC included. Before the helper did
   that, FTLC 0.4.26 took 87.1 ms for nlohmann/json at `-O0` and 230 ms for SQLite at `-O3`, 0.3 seconds after the file was saved
   (pull request 12, 27 December, same machine).
 - **FTLC itself** is one file that includes all the others, so all of it is compiled each time.
+
+The table changes SQLite in `shell.c`. When the edit is inside a function of `sqlite3.c`, a file of 258,000 lines,
+bubble-ftlc reads [only that function](command-line.md#the-header-cache) again. Median of 15 edits:
+
+| Code | Option | At once: FTLC 0.5.3 | **bubble-ftlc** | 0.3 s later: FTLC 0.5.3 | **bubble-ftlc** |
+|---|---|--:|--:|--:|--:|
+| SQLite | `-O0` | 97.8 ms | **35.4 ms** (64% less) | 85.3 ms | **4.8 ms** (94% less) |
+| SQLite | `-O3` | 237 ms | **67.4 ms** (72% less) | 204 ms | **4.8 ms** (98% less) |
 
 With `ftlc run` the program is also started, and bubble-ftlc [starts it from memory](command-line.md#ftlc-run). These times
 are from an earlier version, pull request 4, with a pause of 30 ms between the edits:
@@ -90,7 +99,8 @@ The script for the `ftlc run` table is not in this repository. The one for the o
   compilers took turns in random order.
 - **GCC and Clang** compiled each source file in its own process, up to ten at once, and then linked, as `make -j`
   does. FTLC takes all files in one command.
-- **Two sessions.** The runs of GCC and Clang are from the day before, on the same machine and the same sources.
+- **Two sessions.** The runs of GCC and Clang are from two days before, on the same kind of machine and the same sources.
+  A check with Clang on seven codebases gave the same times within 3%.
   They were made with an older script, next to FTLC and an older bubble-ftlc. In a check of five codebases
   with both scripts, FTLC took 0.1 to 3.8 ms longer with the old one, and bubble-ftlc 0.3 to 0.6 ms. This was not
   checked for GCC and Clang.
@@ -104,8 +114,8 @@ The script for the `ftlc run` table is not in this repository. The one for the o
 |---|---|
 | GCC | 15.3.0, Homebrew |
 | Clang | 23.1.8, Homebrew |
-| FTLC | 0.5.2, the official Mac download |
-| bubble-ftlc | pull request 29, built on that machine with `src/tools/macos_clang.sh`, for an M3 (`-mcpu=apple-m3`) |
+| FTLC | 0.5.3, the official Mac download |
+| bubble-ftlc | pull request 36, built on that machine with `src/tools/macos_clang.sh`, for an M3 (`-mcpu=apple-m3`) |
 
 | Code | What is compiled |
 |---|---|
@@ -163,7 +173,8 @@ every core busy. Everything takes longer and the numbers are noisy, but the pict
    ```
 
    With `edit=300` it times builds after an edit instead: it adds a function to one file of each project, waits 300
-   milliseconds and builds again. It works in the directory of the codebases and puts the files back at the end.
+   milliseconds and builds again. With `inside=300` it changes the inside of a function of `sqlite3.c`. It works in the
+   directory of the codebases and puts the files back at the end.
 
 Without `only=` it does all nine. Close other programs first: on a busy machine the difference between FTLC and
 bubble-ftlc is hard to see. For quick checks while you change the compiler, see [Testing a change](testing.md).
