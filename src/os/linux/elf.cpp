@@ -174,7 +174,8 @@ struct SymbolData {
         if (r.kind != RelocKind::Abs32 && r.kind != RelocKind::Rel32 && r.kind != RelocKind::TpOff32
             && r.kind != RelocKind::A64MovAbs32 && r.kind != RelocKind::ImageOff32
             && r.kind != RelocKind::A64MovTpOff32 && r.kind != RelocKind::A64AdrPage21
-            && r.kind != RelocKind::A64TpSub12)
+            && r.kind != RelocKind::A64TpSub12 && r.kind != RelocKind::RvHi20 && r.kind != RelocKind::RvTpHi20
+            && r.kind != RelocKind::RvTpLo12)
             continue;
         if (img.pie && r.kind == RelocKind::Abs32)
             fatal("an asm block uses the absolute address of '{}', which -pie does not allow: make it rip-relative or "
@@ -259,6 +260,8 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     UnorderedMap<StringView, u64> pooled;
     for (usize i = 0; i < m.strings.size(); ++i) {
         if (!str_live[i]) continue;
+        if (target_strict_align && m.strings[i].size() >= 7)
+            while ((ro_addr + ro.size()) % 8) ro.push_back(0);
         auto [it, fresh] = pooled.emplace(StringView(m.strings[i]), ro_addr + ro.size());
         str_addr[i] = it->second;
         if (!fresh) continue;
@@ -429,6 +432,39 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
                 else patch_or(r.at, u32(high ? below >> 12 : below & 0xFFF) << 10);
                 break;
             }
+            case RelocKind::RvJal:
+            case RelocKind::RvCall: {
+                if (r.func->text_pos < 0 && r.func->undefined) break;
+                if (r.func->text_pos < 0) fatal("internal: call to unemitted function '{}'", r.func->name);
+                i64 off = r.func->text_pos - i64(r.at);
+                if (r.kind == RelocKind::RvJal) {
+                    if (off >= 1 << 20 || off < -(1 << 20)) fatal("internal: a RISC-V call does not reach");
+                    patch_or(r.at, (u32(off) & 0xFF000) | (u32(off) >> 11 & 1) << 20 | (u32(off) >> 1 & 0x3FF) << 21 | (u32(off) >> 20 & 1) << 31);
+                    break;
+                }
+                if (off != i32(off)) fatal("text too large for RISC-V calls");
+                patch_or(r.at, u32(off + 0x800) & 0xFFFFF000);
+                patch_or(r.at + 4, u32(off) << 20);
+                break;
+            }
+            case RelocKind::RvHi20:
+            case RelocKind::RvLo12:
+            case RelocKind::RvTpHi20:
+            case RelocKind::RvTpLo12: {
+                u64 addr = (r.is_string ? str_addr[r.index] : glob_addr[r.index]) + u64(r.addend);
+                bool tp = r.kind == RelocKind::RvTpHi20 || r.kind == RelocKind::RvTpLo12;
+                i64 v = i64(tp ? addr - tcb_addr : addr);
+                if (v >= 0x7ffff800 || v < -0x7ffff800) fatal("data segment too large for absolute addressing");
+                if (r.kind == RelocKind::RvHi20 || r.kind == RelocKind::RvTpHi20) {
+                    patch_or(r.at, u32(v + 0x800) & 0xFFFFF000);
+                    break;
+                }
+                u32 w;
+                std::memcpy(&w, img.code + r.at, 4);
+                bool store = (w & 0x7B) == 0x23;
+                patch_or(r.at, store ? (u32(v) >> 5 & 0x7F) << 25 | (u32(v) & 0x1F) << 7 : u32(v) << 20);
+                break;
+            }
             case RelocKind::A64AdrPage21:
             case RelocKind::A64Lo12: {
                 if constexpr (arch_info.arch != Arch::A64) break;
@@ -531,6 +567,7 @@ void write_executable(const char* path, LinkImage& img, IR::Module& m) {
     const u8 ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0};
     std::memcpy(out.data(), ident, 16);
     put(16, u16(img.pie ? 3 : 2), u16{arch_info.elf_machine}, u32{1}, u64{image_base + text_off + img.entry}, u64{64});
+    if constexpr (target_is_rv64) put(48, u32{4});
     put(52, u16{64}, u16{56}, headers);
     constexpr u32 pt_load = 1, pt_dynamic = 2, pt_phdr = 6, pt_gnu_stack = 0x6474e551, pt_gnu_relro = 0x6474e552,
                   pf_x = 1, pf_w = 2, pf_r = 4;

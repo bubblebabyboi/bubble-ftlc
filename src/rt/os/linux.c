@@ -16,14 +16,24 @@ long __ftl_vdso_call(long id, long* ts, long fn) { return __builtin_syscall(__FT
 __attribute__((noinline, cold)) long __ftl_fnptr_raw(long id) { return __builtin_syscall(__FTL_NR_getpid, id); }
 void _Exit(int code) { __builtin_syscall(__FTL_NR_exit_group, code); }
 void _exit(int code) { __builtin_syscall(__FTL_NR_exit_group, code); }
+#if defined(__riscv)
+#define __FTL_SIG_MASK_WORD 2
+#else
+#define __FTL_SIG_MASK_WORD 3
+#endif
 long __ftl_sig_set(int sig, __sighandler_t h, int flags, unsigned long mask, unsigned long* old_kernel, int* old_flags,
                    unsigned long* old_mask) {
   if (sig < 1 || sig > 64 || sig == 32 || sig == 33) return -22;
   unsigned long k[4], o[4] = {0, 0, 0, 0};
   k[0] = h == SIG_DFL ? 0 : h == SIG_IGN ? 1 : (unsigned long)__ftl_sig_tramp(0);
+#if defined(__riscv)
+  k[1] = (unsigned long)(unsigned)flags | 4;
+  k[2] = mask;
+#else
   k[1] = (unsigned long)(unsigned)flags | 0x04000000UL | 4;
   k[2] = (unsigned long)__ftl_sig_tramp(1);
   k[3] = mask;
+#endif
   int prev = __ftl_sig_flags[sig];
   __sighandler_t prev_h = __ftl_sig_handlers[sig];
   if (h != SIG_DFL && h != SIG_IGN) __ftl_sig_handlers[sig] = h;
@@ -38,7 +48,7 @@ long __ftl_sig_set(int sig, __sighandler_t h, int flags, unsigned long mask, uns
   }
   if (old_kernel) *old_kernel = o[0];
   if (old_flags) *old_flags = prev;
-  if (old_mask) *old_mask = o[3];
+  if (old_mask) *old_mask = o[__FTL_SIG_MASK_WORD];
   return 0;
 }
 int raise(int sig) {
@@ -121,7 +131,7 @@ static void __ftl_vdso_init(void) {
   }
   for (unsigned long i = 0; i < nsym; i++) {
     unsigned char* sym = symtab + i * 24;
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__riscv)
     if (*(unsigned short*)(sym + 6) && !strcmp(strtab + *(unsigned*)sym, "__vdso_clock_gettime"))
 #else
     if (*(unsigned short*)(sym + 6) && !strcmp(strtab + *(unsigned*)sym, "__kernel_clock_gettime"))
@@ -866,6 +876,7 @@ int sigaction(int sig, const struct sigaction* act, struct sigaction* old) {
       errno = (int)-r;
       return -1;
     }
+    kernel[3] = kernel[__FTL_SIG_MASK_WORD];
   }
   if (old) {
     memset(old, 0, sizeof *old);

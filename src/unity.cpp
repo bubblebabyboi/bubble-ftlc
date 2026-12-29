@@ -63,6 +63,7 @@
 #include "arch/a64/loopcarry.cpp"
 #endif
 #include "ir/memory.cpp"
+#include "ir/alignment.cpp"
 #include "ir/builtins.cpp"
 #include "ir/branches.cpp"
 #include "ir/ranges.cpp"
@@ -105,18 +106,20 @@
 #if !defined(FTL_ARCH_X64) || defined(FTL_CHECKED)
 #include "ir/target_ops.cpp"
 #endif
-#if defined(FTL_ARCH_X64) || defined(FTL_ARCH_A64)
+#if !defined(FTL_ARCH_WASM)
 #include "backend/regalloc.cpp"
 #endif
 #if defined(FTL_ARCH_X64)
 #include "arch/x64/codegen.cpp"
 #elif defined(FTL_ARCH_A64)
 #include "arch/a64/codegen.cpp"
+#elif defined(FTL_ARCH_RV64)
+#include "arch/rv64/codegen.cpp"
 #elif defined(FTL_ARCH_WASM)
 #include "arch/wasm/locals.cpp"
 #include "arch/wasm/codegen.cpp"
 #endif
-#if defined(FTL_ARCH_X64) || defined(FTL_ARCH_A64)
+#if !defined(FTL_ARCH_WASM)
 #include "backend/memo.cpp"
 #endif
 #if defined(FTL_OS_LINUX) || defined(FTL_OS_WINDOWS)

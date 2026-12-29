@@ -100,7 +100,8 @@ enum class RelocKind : u8 {
     CallRel32,   CallRel32Off,  Abs32,       Rel32,        Abs32Code,      FuncAbs32,
     TableAbs32,  TpOff32,       A64Call26,   A64MovAbs32,  A64MovTpOff32,  A64AdrPage21,
     A64Lo12,     FuncTable64,   TableRel32,  ImageMark,    ImageOff32,
-    A64TpSub12,
+    A64TpSub12,  RvCall,        RvHi20,      RvLo12,       RvTpHi20,       RvTpLo12,
+    RvJal,
 };
 enum class ImageMark : u8 { Base, Relr, RelrEnd, Rela, RelaEnd, Relro, RelroEnd };
 struct Reloc {

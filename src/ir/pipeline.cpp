@@ -706,7 +706,7 @@ static void merge_zero_fills(Function& f, const Vec<Pair<Block*, u32>>& zs) {
                     if (x->mem == z->mem
                         || (x->mem == Ty::I32 && z->mem == Ty::I64 && x->ops[1]->ty == Ty::I32 && !x->ops[1]->is_const())) {
                         dropped.push_back(z);
-                        if (x->mem != z->mem) widened.push_back(x);
+                        if (x->mem != z->mem) x->align_log = z->align_log, widened.push_back(x);
                     }
                     break;
                 }

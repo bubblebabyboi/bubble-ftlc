@@ -1357,6 +1357,8 @@ void* bsearch(const void* key, const void* base, unsigned long n, unsigned long 
 }
 #if defined(__aarch64__)
 typedef long jmp_buf[24];
+#elif defined(__riscv)
+typedef long jmp_buf[28];
 #else
 typedef long jmp_buf[10];
 #endif
