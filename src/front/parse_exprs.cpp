@@ -3184,6 +3184,13 @@ void Parser::warn_deprecated_class(Type* ty, SrcLoc loc) {
 Expr* Parser::primary() {
     Tok k = peek().kind;
     if (k == Tok::IntLit || k == Tok::FloatLit || k == Tok::CharLit) return number_literal();
+    if (target_is_rv64 && k == Tok::Ident && peek(1).kind == Tok::LParen && !in_runtime()) {
+        // The function for it takes a double, and RISC-V loses the sign of a NaN when it makes a double of a float.
+        const StringView name = interner().name(peek().sym);
+        const Entry* e = name == "signbit" && !cxx() ? lookup(peek().sym) : nullptr;
+        if (name == "__builtin_signbit" || (e && e->rt))
+            if (Expr* r = own_fp_class_builtin("signbit", peek().loc())) return r;
+    }
     if (k == Tok::Ident && !cxx() && peek(1).kind != Tok::ColonColon)
         if (Expr* r = primary_c_ident()) return r;
     if (k == Tok::Ident && cxx())

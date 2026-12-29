@@ -75,7 +75,13 @@ template <class T> requires is_integral_v<T> double scalbln(T x, long e) { retur
   }
 #define __FTL_MATH2(N) inline float N(float x, float y) { return N##f(x, y); } __FTL_MATH2L(N)
 #define __FTL_MATH2D(N) inline float N(float x, float y) { return (float)N((double)x, (double)y); } __FTL_MATH2L(N)
-__FTL_MATH2(pow) __FTL_MATH2(atan2) __FTL_MATH2D(fmod) __FTL_MATH2(hypot) __FTL_MATH2D(copysign) __FTL_MATH2(fdim)
+#if defined(__riscv) // a NaN loses its sign on the way through double
+__FTL_MATH2(copysign)
+template <class T> requires is_same_v<T, float> bool signbit(T x) { return copysignf(1, x) < 0; }
+#else
+__FTL_MATH2D(copysign)
+#endif
+__FTL_MATH2(pow) __FTL_MATH2(atan2) __FTL_MATH2D(fmod) __FTL_MATH2(hypot) __FTL_MATH2(fdim)
 __FTL_MATH2D(remainder) __FTL_MATH2(nextafter)
 #undef __FTL_MATH2
 #undef __FTL_MATH2D

@@ -78,6 +78,7 @@ int main() {
     for (double x : {0.75, -2.5, 1e5 + 0.3, 3e-5, -1234.5678}) for (double y : {1.0, -0.3, 7e4, -6.0}) reals<double>(x, y);
     say("double");
     for (float x : {0.75f, -2.5f, 1e5f + 0.3f, 3e-5f, -1234.5678f}) for (float y : {1.f, -0.3f, 7e4f, -6.f}) reals<float>(x, y);
+    for (float x : {std::bit_cast<float>(0xFFC00000), std::bit_cast<float>(0x7FC00000), -0.0f, -1.0f, 2.0f}) take(std::signbit(x)), take(__builtin_signbit(x) != 0), take(std::copysign(3.0f, x));
     say("float");
     long double wide = 1;
     for (int k = 1; k < 30; ++k) wide = wide * k / 3 + 0.25L, take(wide > 1e10L), take(i64(std::fmod(wide, 1000.0L)));

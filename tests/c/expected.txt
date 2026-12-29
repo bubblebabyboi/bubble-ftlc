@@ -218,11 +218,11 @@ status 0
 == first
 status 42
 == float float
-two numbers 10349b95fd09c8c9
+two numbers 3fa1ab2f5538cc71
 one number 60d812f881319ad1
 status 0
 == float double
-two numbers cf71e76428ecc68b
+two numbers 371a67fb6d19c66f
 one number 03bf5fd22c7a3a9c
 status 0
 == flow

@@ -40,6 +40,10 @@ APART T sum(const T* p, int n) { T s = 0; for (int k = 0; k < n; ++k) s += p[k];
 APART void scale(T* p, int n, T by) { for (int k = 0; k < n; ++k) p[k] *= by; }
 
 int main(void) {
+    volatile u32 not_a_number = 0xFFC00000;
+    float minus_nan;
+    memcpy(&minus_nan, (u32*)&not_a_number, 4);
+    take(signbit(minus_nan) != 0), take(signbit(-minus_nan) != 0), take(__builtin_signbit(minus_nan) != 0), take(copysignf(1, minus_nan) < 0);
     enum { N = COUNT(some) };
     static T row[N];
     for (int i = 0; i < N; ++i)
