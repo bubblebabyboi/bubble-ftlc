@@ -4095,10 +4095,9 @@ struct Preprocessor {
         if (from != first || !lx.plugin_uses.empty() || trial) {
             own.assign(s.p, s.p + s.n);
             s = TokenSpan(own);
-            if (second) {
-                if (!program_files->late_includes[f - n].followed) end_trial();
-                for (auto [k, file] : program_files->late_includes[f - n].includes) own[k].ival = file;
-            }
+            if (second)
+                for (auto [line, to] : program_files->late_includes[f - n])
+                    if (Token* t = include_at(s, line)) t->ival = to;
         } else {
             if (read_at.size() <= f) read_at.resize(f + 1, 0);
             read_at[f] = base;
@@ -4305,50 +4304,56 @@ struct Preprocessor {
         skip_line();
         include_file(loc, f);
     }
+    // The token with the target of the #include on this line of a file.
+    static Token* include_at(TokenSpan s, u32 line) {
+        const auto k = usize(std::ranges::lower_bound(s.p, s.p + s.n, line, {}, &Token::line) - s.p) + 1;
+        return k < s.n && s[k].kind == Tok::EmbedLit && s[k].line == line ? const_cast<Token*>(&s[k]) : nullptr;
+    }
+    // {line, file} for each #include of file f. One with a second path has the lines of the first.
+    std::span<Pair<u32, i32>> includes_of(u32 f) {
+        ProgramFiles& pf = *program_files;
+        const usize n = pf.tok_begin.size() - 1;
+        const u32 from = f < n ? f : pf.id_file[pf.id[f]];
+        std::span<Pair<u32, i32>> all_of(std::ranges::lower_bound(pf.includes, pf.first_line[from], {}, &Pair<u32, i32>::first),
+                                         std::ranges::lower_bound(pf.includes, pf.first_line[from + 1], {}, &Pair<u32, i32>::first));
+        if (f < n) return all_of;
+        pf.late_includes.resize(pf.late_files.size());
+        Vec<Pair<u32, i32>>& own = pf.late_includes[f - n];
+        if (own.empty())
+            for (auto [line, to] : all_of)
+                if (to != ProgramFiles::Builtin) own.push_back({line, ProgramFiles::Unseen});
+        return own;
+    }
     // Only this thread looks files up. So before the workers start, it follows the #includes that lead to a file by a second
     // path, and those of that file. Once per real file in each unit: headers that include each other by "../b/B.h" and
-    // "../a/A.h" have a new path at every step. What a worker does not find here is left to this thread.
+    // "../a/A.h" have a new path at every step. A worker leaves a unit that needs another one to this thread.
     void follow_second_paths() {
         ProgramFiles& pf = *program_files;
         if (!pf.second_paths) return;
         const usize n = pf.tok_begin.size() - 1;
-        auto has_tokens = [&](u32 f) { return f < n || (pf.late_files[f - n].first.empty() && pf.id_file[pf.id[f]] < n); };
-        // The #include on this line of the text, seen from file f.
-        auto look_up = [&](u32 f, u32 line, const Token& t) {
-            const i32 to = pf.late(pf.resolver, f, pf.name_at(line), t.suffix & 1, t.suffix & 2);
-            return to == ProgramFiles::Builtin || (to >= 0 && !has_tokens(u32(to))) ? ProgramFiles::Unseen : to;
+        auto look_up = [&](u32 f, u32 line) {
+            Token* t = include_at(file_span(f < n ? f : pf.id_file[pf.id[f]]), line);
+            if (!t) return i32(ProgramFiles::Unseen);
+            i32 to = pf.late(pf.resolver, f, pf.name_at(line), t->suffix & 1, t->suffix & 2);
+            // A file that is not among those of the text has no tokens yet.
+            const bool no_tokens = to >= i32(n) && (!pf.late_files[u32(to) - n].first.empty() || pf.id_file[pf.id[u32(to)]] >= n);
+            if (to == ProgramFiles::Builtin || no_tokens) to = ProgramFiles::Unseen;
+            if (f < n) t->ival = to;
+            return to;
         };
         Vec<u32> work, seen_in;
-        for (u32 u = 0; u < pf.units.size(); ++u) {
+        for (u32 u = 0; u < pf.units.size(); ++u)
             for (work.assign(1, pf.units[u].root); !work.empty();) {
                 const u32 f = take_back(work);
                 seen_in.resize(pf.id_file.size(), ~0u);
                 if (exchange(seen_in[pf.id[f]], u) == u) continue;
-                const u32 with_tokens = f < n ? f : pf.id_file[pf.id[f]];
-                const TokenSpan s = file_span(with_tokens);
                 const usize first = work.size();
-                pf.late_includes.resize(pf.late_files.size());
-                const bool known = f >= n && exchange(pf.late_includes[f - n].followed, true);
-                if (known)
-                    for (auto [k, to] : pf.late_includes[f - n].includes)
-                        if (to >= 0) work.push_back(u32(to));
-                for (auto it = std::ranges::lower_bound(pf.includes, pf.first_line[with_tokens], {}, &Pair<u32, i32>::first);
-                     !known && it != pf.includes.end() && it->first < pf.first_line[with_tokens + 1]; ++it) {
-                    if (f < n && it->second != ProgramFiles::Unseen) {
-                        if (it->second >= 0) work.push_back(u32(it->second));
-                        continue;
-                    }
-                    const auto k = usize(std::ranges::lower_bound(s.p, s.p + s.n, it->first, {}, &Token::line) - s.p) + 1;
-                    if (k >= s.n || s[k].kind != Tok::EmbedLit || s[k].line != it->first) continue;
-                    const i32 to = look_up(f, it->first, s[k]);
-                    if (f < n) it->second = const_cast<Token&>(s[k]).ival = to;
-                    else pf.late_includes[f - n].includes.push_back({u32(k), to});
-                    if (to >= 0) work.push_back(u32(to));
+                for (auto& [line, to] : includes_of(f)) {
+                    if (to == ProgramFiles::Unseen) to = look_up(f, line);
+                    if (to >= 0) work.push_back(u32(to)), includes_of(u32(to));
                 }
                 std::reverse(work.begin() + isize(first), work.end());
             }
-        }
-        pf.late_includes.resize(pf.late_files.size());
     }
     void include_named(SrcLoc loc, const String& name, bool angle, bool next) {
         end_trial();
