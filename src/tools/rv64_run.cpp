@@ -396,7 +396,8 @@ static u64 alu_imm(u32 w, u64 a, bool word) {
 static u64 csr_read(u32 n);
 static void csr_write(u32 n, u64 v);
 
-// The threads of a Linux program take turns, 1000 instructions each. x, f and pc are those of threads[now]; the others' are kept here.
+// The threads of a Linux program take turns, 997 instructions each. That is a prime number: with 1000, a loop of 30 instructions
+// always stopped at the same three places. x, f and pc are those of threads[now]; the others' are kept here.
 struct Thread {
     u64 x[32], f[32], pc, fcsr;
     u64 waits, until; // what it waits for (a futex, or 1: only the time) and when that ends, 0: never
@@ -476,7 +477,7 @@ static void next_thread() {
     }
     const Thread& t = threads[now];
     memcpy(x, t.x, sizeof x), memcpy(f, t.f, sizeof f), pc = t.pc, csr_write(3, t.fcsr);
-    reserved = ~u64{0}, look_at = thread_count > 1 ? done + 1000 : ~u64{0};
+    reserved = ~u64{0}, look_at = thread_count > 1 ? done + 997 : ~u64{0};
     signals();
 }
 static int new_thread(u64 flags) {
