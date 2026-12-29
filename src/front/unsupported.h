@@ -47,6 +47,7 @@ inline constexpr UnsupportedFeature decimal{"C23 decimal floating point (_Decima
     scalar_storage_order{"the `scalar_storage_order` attribute", false},
     strub{"stack scrubbing (the `strub` attribute, -fstrub)", false},
     ms_abi{"the Microsoft x64 calling convention (the `ms_abi` attribute, `__builtin_ms_va_list`)", false},
+    interrupt{"a function that is an interrupt handler itself (the `interrupt` attribute; without an operating system, define `slop_trap_dispatch`)", false},
     nested_functions{"GNU nested functions (a function defined inside another's body)", true},
     shufflevector_lengths{"`__builtin_shufflevector` with operands of different lengths", false},
     startup_sections{"variables in the startup sections (.init_array, .fini_array, .preinit_array, .ctors, .dtors)", true,

@@ -50,6 +50,6 @@ What does not work:
 - Vector instructions and `riscv_vector.h`.
 - Assembly files. The SDK's `crt0.S` is skipped, because its work is done already, and so is a link script after `-T`.
 - The address of a function as a number. FTLC numbers the functions whose address is taken, so writing one to `mtvec` sends traps to
-  nowhere, and `__attribute__((interrupt))` does nothing. Use `slop_trap_dispatch`.
+  nowhere, without a warning. `__attribute__((interrupt))` is an error. Use `slop_trap_dispatch`.
 - Threads, processes and sockets: using them is an error when you compile. There are no files, so opening one fails.
 - `getrandom` and `/dev/urandom`: the core has no source of random numbers. What `getrandom` gives only looks random. Never make keys with it.
