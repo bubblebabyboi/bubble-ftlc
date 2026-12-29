@@ -20,14 +20,13 @@ void Parser::note_name(u32 name, usize at) {
 
 // The definition of what is declared the same way before says nothing new, if it is not a constant.
 void Parser::note_declarator(u32 name, Type* ty, const DeclSpec& ds) {
-    LexResult::AttrRec attrs = attrs_in(ds.from, pos_);
-    attrs.at = 0, attrs.fn &= u16(~FnAttr::NoInline);
-    const bool plain = !ds.is_inline && !ds.is_typedef && !ds.align && attrs == LexResult::AttrRec{}
-        && (is(Tok::Semi) || is(Tok::Assign) || is(Tok::LBrace));
+    const bool plain = !ds.is_inline && !ds.is_typedef && !ds.align && (is(Tok::Semi) || is(Tok::Assign) || is(Tok::LBrace));
     if (const Entry* e = plain ? lookup(name) : nullptr) {
-        if (e->kind == EntryKind::Var && !c_decl_const_ && same_type(static_cast<Var*>(e->p)->ty, ty)) return;
-        Type* before = e->kind == EntryKind::Func ? static_cast<Func*>(e->p)->ty : nullptr;
-        if (before && !before->noproto && same_type(before, ty)) return;
+        const Func* f = e->kind == EntryKind::Func ? static_cast<Func*>(e->p) : nullptr;
+        LexResult::AttrRec attrs = attrs_in(ds.from, pos_);
+        attrs.at = 0, attrs.fn &= u16(~(FnAttr::NoInline | (f ? f->attrs : 0)));
+        Type* before = f ? f->ty : e->kind == EntryKind::Var && !c_decl_const_ ? static_cast<Var*>(e->p)->ty : nullptr;
+        if (before && !before->noproto && attrs == LexResult::AttrRec{} && same_type(before, ty)) return;
     }
     note_name(name, ds.from);
 }

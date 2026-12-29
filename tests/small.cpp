@@ -1092,7 +1092,8 @@ static int large(const std::string& ftlc) {
         for (int t = 0; t < 2; ++t) pool.emplace_back(worker);
     }
     std::println("{} changes to one large file, {} compiled by a helper, and {} more with messages; {} wrong", total, used, errors, wrong);
-    return wrong || used * 2 < total;
+    // An ftlc that does not watch files compiles new functions, macros and types in the ordinary way.
+    return wrong || used * 3 < total;
 }
 
 // Changes the body of one function near the start of a large file. The new body often says something that has a meaning only

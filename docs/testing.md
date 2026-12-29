@@ -72,7 +72,7 @@ ftlc run -O2 tests/small.cpp sources $after
 
 `large` puts all of Lua in one file, as SQLite does with `sqlite3.c`, and changes it at its start, in the middle, at its end and in
 a file that it includes: numbers, new functions, macros, structs and mistakes. It fails when a build is wrong, or when a helper
-made fewer than half of them.
+made fewer than a third of them.
 
 `bodies` changes the body of one function in a large file. Most of the new bodies say something that has another meaning, or
 none, at the end of the file, where the helper is when it reads them: a macro, a type or a variable from further down. Each new

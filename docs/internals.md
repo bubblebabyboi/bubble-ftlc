@@ -93,8 +93,8 @@ and ends.
 helper then pauses at the last line that is outside of every `#if` (`header_part()`). Only the library is ready at that place, so
 a build that comes right after the save gains little at `-O0`. But the file is compiled when it is saved, like any other.
 
-**One large file.** In a C program, a file of more than 100 KB with hardly any headers in front of its code gets more: the helper
-pauses at the end of the file (`can_pause_at_end()`), with all of it parsed. When the file changes, `find_edits()` compares the
+**One large file.** In a C program, a file of more than 100 KB with hardly any headers in front of its code gets more, if it is most
+of the program: the helper pauses at the end of the file (`can_pause_at_end()`), with all of it parsed. When the file changes, `find_edits()` compares the
 two texts. If only comments and the bodies of functions are different, the new process reads just these functions once more
 and puts them in the place of the old ones (`src/front/edited_functions.cpp`). If lines were added or removed, that includes
 every function that uses its line number, as an `assert()` does. Anything else goes to an ordinary compile, and then the next

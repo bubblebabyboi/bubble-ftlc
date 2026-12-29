@@ -82,7 +82,6 @@ struct Helper : HeaderPause {
     Track::Recorder own;
     String headers, text, late_includes;
     String edited;  // for a pause at the end: the changed functions
-    usize last_line_use = 0;
     // The rest of this text, or the functions in it that have changed. False when it does not go on from here.
     bool take(StringView now);
     int listener = -1;
@@ -418,7 +417,8 @@ String without_comments(StringView s) {
     return out;
 }
 
-// The places of the functions in the text. Some get none and cannot change, as with a brace from a macro.
+// The places of the functions in the text. Some get none and cannot change, as with a brace from a macro. But every line number
+// in the program has to be in one that can.
 void place_functions(Helper& h) {
     StringView s = h.headers;
     Vec<usize> lines{0};
@@ -434,8 +434,8 @@ void place_functions(Helper& h) {
         const usize use = at({l, 1});
         if (use == s.size()) continue;
         auto f = std::ranges::find_if(h.functions, [&](const HeaderPause::Function& x) { return x.from <= use && use < x.to; });
-        if (f != h.functions.end()) f->has_line = true;
-        else h.last_line_use = max(h.last_line_use, use + 1);
+        if (f == h.functions.end()) give_up();
+        f->has_line = true;
     }
 }
 
@@ -457,10 +457,6 @@ bool find_edits(Helper& h, StringView now) {
     // Both texts are the same before these, or their difference is known. The next function is k.
     usize a = 0, b = 0, k = 0;
     isize more = 0;  // lines
-    auto lines = [&](StringView x, StringView y) {
-        more += std::ranges::count(y, '\n') - std::ranges::count(x, '\n');
-        return !more || h.last_line_use <= a;
-    };
     auto text = [&](const HeaderPause::Function& f) { return was.substr(f.from, f.to - f.from); };
     auto add = [&](StringView body) {
         h.edits.push_back({h.edited.size(), h.edited.size() + body.size(), u32(isize(h.functions[k].line) + more), u32(k)});
@@ -492,8 +488,7 @@ bool find_edits(Helper& h, StringView now) {
             if (!y.good || ((x.defines || y.defines) && x.text != y.text)) return false;
             add(body), ++k;
         } else if (without_comments(then) != without_comments(body)) return false;
-        a = next, b = end;
-        if (!lines(then, body)) return false;
+        a = next, b = end, more += std::ranges::count(body, '\n') - std::ranges::count(then, '\n');
     }
 }
 
@@ -1249,11 +1244,17 @@ void wait(HeaderPause&) {
     if (h.at_end) place_functions(h);
     if (rec.uncacheable || memory_used() > max_memory) give_up();
     // Another part of the program reads the changing file too, as a header.
-    for (const Track::Entry& e : rec.entries)
-        if (e.again && e.kind == Track::Read && e.path == input) give_up();
+    // What comes before the code serves every change. So a pause at the end is only for a file that is most of the program.
+    usize around = 0;
+    struct stat st;
+    for (const Track::Entry& e : rec.entries) {
+        if (e.kind != Track::Read) continue;
+        if (e.path != input) around += stat(e.path.c_str(), &st) == 0 ? usize(st.st_size) : 0;
+        else if (e.again) give_up();
+    }
+    if (h.at_end && around * 2 > h.headers.size()) give_up();
     String made = socket_path + "." + std::to_string(getpid());
     sockaddr_un a = address(made);
-    struct stat st;
     h.listener = socket(AF_UNIX, SOCK_STREAM, 0);
     if (h.listener < 0 || bind(h.listener, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) give_up();
     if (listen(h.listener, 8) != 0 || lstat(made.c_str(), &st) != 0 || rename(made.c_str(), socket_path.c_str()) != 0) {
