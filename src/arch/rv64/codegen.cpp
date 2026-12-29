@@ -3,6 +3,7 @@
 #include "backend/backend.h"
 
 #include "arch/rv64/rv64_asm.h"
+#include "arch/rv64/choices.h"
 #include "backend/loop_steps.h"
 #include "backend/memo.h"
 #include "ir/cfg.h"
@@ -547,41 +548,6 @@ class FuncGen : public LoopSteps<FuncGen> {
         }
         if (any) f_.cross_valid = false;
     }
-    // c ? x + y : x is x + (c ? y : 0), which needs one czero and not two. So for every operation that does nothing with a zero.
-    void choose_operands() {
-        uses_.build(f_);
-        bool any = false;
-        auto keeps = [](Op op) {
-            return op == Op::Add || op == Op::Sub || op == Op::Or || op == Op::Xor || op == Op::Shl || op == Op::Shr || op == Op::Sar || op == Op::Rotl;
-        };
-        for (Block* b : f_.blocks)
-            for (usize k = 0; k < b->insts.size(); ++k) {
-                Inst* s = b->insts[k];
-                if (s->op != Op::Select || is_fp(s->ty) || s->dead) continue;
-                for (usize side : {1, 2}) {
-                    Inst *v = s->ops[side], *x = s->ops[3 - side], *c = s->ops[0];
-                    if (!keeps(v->op) || uses_[v->id].size() != 1 || v->ty != s->ty) continue;
-                    const usize at = v->ops[0] == x ? 1 : is_commutative(v->op) && v->ops[1] == x ? 0 : 2;
-                    if (at == 2) continue;
-                    IRBuilder ib = IRBuilder(f_).at(b, k);
-                    Inst* y = v->ops[at];
-                    const bool flag = is_int_compare(c->op) && side == 1 && v->op == Op::Add;
-                    if (flag && y->op == Op::Const && (y->imm == 1 || y->imm == -1)) {
-                        Inst* one = wide(s->ty) ? ib.make(Op::ZExt, Ty::I64, {c}) : c;
-                        s->set_op(y->imm == 1 ? Op::Add : Op::Sub);
-                        set_operands(s, {x, one});
-                    } else {
-                        Inst* zero = ib.constant(y->ty, 0);
-                        Inst* z = side == 1 ? ib.select(c, y, zero) : ib.select(c, zero, y);
-                        s->set_op(v->op);
-                        set_operands(s, {x, z});
-                    }
-                    any = true;
-                    break;
-                }
-            }
-        if (any) eliminate_dead_code(f_), f_.cross_valid = false;
-    }
     // A branch on (x < y) == 0 is one on x >= y.
     void branch_on_compares() {
         bool any = false;
@@ -621,7 +587,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         if (optimized_) {
             compute_block_freq(f_);
             freq_known_ = true;
-            choose_operands();
+            if (Choices(f_).run()) eliminate_dead_code(f_), f_.cross_valid = false;
             drop_extensions();
             narrow_loads();
             branch_on_compares();
@@ -822,7 +788,6 @@ class FuncGen : public LoopSteps<FuncGen> {
             case Op::Sgt: return second && fits12(v + 1) && (!branches(u) || v == -1);
             case Op::Ule:
             case Op::Ugt: return second && fits12(v + 1) && v != -1 && !branches(u);
-            case Op::Select: return u->ops[0] != c && offset_arm(u);
             default: return false;
         }
     }
@@ -832,10 +797,6 @@ class FuncGen : public LoopSteps<FuncGen> {
     }
     static bool low_ones(i64 v) { return v > 0 && std::has_single_bit(u64(v) + 1); }
     static bool zero_extends(i64 v) { return v == 0xFFFF || v == 0xFFFFFFFF; }
-    // Both arms are constants: the difference, or zero, and then the second arm added.
-    static bool offset_arm(const Inst* s) {
-        return s->ops[1]->op == Op::Const && s->ops[2]->op == Op::Const && fits12(imm_of(s->ops[2]));
-    }
     bool tls_global(const Inst* g) const { return g->op == Op::GlobalAddr && g->imm >= 0 && mod_.globals[g->imm].tls; }
     static bool cond_reader(const Inst* u, const Inst* i) {
         return u->op == Op::CondBr || (u->op == Op::Select && u->ops[0] == i && u->ops[1] != i && u->ops[2] != i);
@@ -1686,15 +1647,6 @@ class FuncGen : public LoopSteps<FuncGen> {
         Truth t = fused ? truth(c, S0) : Truth{R(c, S0), false, false};
         // The value where the condition says so, and zero otherwise.
         auto when = [&](bool on, u32 to, u32 r) { a_.ins(alu(on != t.inverted ? Alu::CzeroEqz : Alu::CzeroNez, false, to, r, t.r)); };
-        if (x->op == Op::Const && y->op == Op::Const && offset_arm(i)) {
-            i64 k = imm_of(y), more = i64(u64(imm_of(x)) - u64(k));
-            if (!wide(i->ty) && more != i32(more)) more = i32(more);
-            if (k == 0 && !more) return a_.ins(mv(d, ZERO)), done(i, d);
-            a_.li(S1, more);
-            when(true, k ? S1 : d, S1);
-            if (k) a_.ins(wide(i->ty) ? addi(d, S1, i32(k)) : addiw(d, S1, i32(k)));
-            return done(i, d);
-        }
         if (y->is_const(0) || x->is_const(0)) {
             bool on = y->is_const(0);
             when(on, d, R(on ? x : y, S1));
