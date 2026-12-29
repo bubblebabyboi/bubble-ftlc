@@ -1190,6 +1190,17 @@ class FuncGen : public LoopSteps<FuncGen> {
                 while (to < k && order_[to] != fwd_[s->succs[0]->id]) ++to;
                 if (to < k && block_freq(s) > block_freq(order_[to - 1])) std::rotate(order_.begin() + to, order_.begin() + k, order_.begin() + k + 1);
             }
+        if (opt_) { // The moves on a way out that is seldom taken go to the end, so that the usual way has no jump over them.
+            Vec<Block*> kept, rare;
+            for (usize k = 0; k < order_.size(); ++k) {
+                Block* s = order_[k];
+                const Block* p = k && k + 1 < order_.size() && s->insts.size() == 1 && s->insts[0]->op == Op::Br && s->preds.size() == 1 ? s->preds[0] : nullptr;
+                const bool between = p && p == order_[k - 1] && p->succs.size() == 2 && fwd_[p->succs[p->succs[0] == s]->id] == order_[k + 1];
+                (between && block_freq(s) < 0.5f * block_freq(order_[k + 1]) && fwd_[s->succs[0]->id] != order_[k + 1] ? rare : kept).push_back(s);
+            }
+            kept.insert(kept.end(), rare.begin(), rare.end());
+            order_ = std::move(kept);
+        }
         place_.assign(f_.blocks.size(), -1);
         for (usize k = 0; k < order_.size(); ++k) place_[order_[k]->id] = i32(k);
     }

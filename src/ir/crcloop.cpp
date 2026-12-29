@@ -37,8 +37,9 @@ struct CrcLoop {
     Vec<Pair<const Inst*, u32>>& widths; // of the results made so far
 
     struct Input {
-        Inst* v;
-        u32 at, bits;
+        Inst* v = nullptr;
+        u32 at = 0, bits = 0;
+        bool cut = false; // it has more bits, which do not matter
     };
     Vec<Input> inputs;
     u32 input_bits = 0;
@@ -223,7 +224,7 @@ struct CrcLoop {
     }
 
     struct Crc {
-        const Input *crc = nullptr, *data = nullptr;
+        Input crc, data; // without a value: there is no data
         u64 poly = 0, plus = 0;
         u32 turns = 0;
         u32 bits = 0; // 0: the lowest bit goes first; otherwise the size of the CRC, whose highest goes first
@@ -235,16 +236,21 @@ struct CrcLoop {
             used |= s.of[k];
             for (u32 v = 0; v < 64; ++v) image[v] |= (s.of[k] >> v & 1) << k;
         }
-        Vec<const Input*> from;
-        for (const Input& i : inputs)
-            if (used >> i.at & (~u64{0} >> (64 - i.bits))) from.push_back(&i);
+        Vec<Input> from;
+        for (Input i : inputs) {
+            const u64 bits = used >> i.at & (~u64{0} >> (64 - i.bits));
+            if (!bits) continue;
+            for (u32 n : {32u, 16u, 8u})
+                if (n < i.bits && bits >> n == 0) i.bits = n, i.cut = true;
+            from.push_back(i);
+        }
         if (from.empty() || from.size() > 2) return false;
         // Which input is which, how many bits go through, and in what order: whatever gives the same images.
         for (u32 way = 0; way < 4 * 32; ++way) {
             const u32 n = way / 4 + 1, first = way & 1;
             if (first >= from.size()) continue;
-            const Input* x = from[first];
-            const Input* d = from.size() == 2 ? from[1 - first] : nullptr;
+            const Input* x = &from[first];
+            const Input* d = from.size() == 2 ? &from[1 - first] : nullptr;
             const u32 size = way & 2 ? x->bits : 0;
             if (n < 4 || x->bits > 32 || (size && size < n)) continue;
             const u64 mask = size ? ~u64{0} >> (64 - size) : ~u64{0};
@@ -260,7 +266,7 @@ struct CrcLoop {
             for (u32 k = 0; k < x->bits; ++k) good = good && image[x->at + k] == turned(u64{1} << k);
             for (u32 k = 0; d && k < d->bits; ++k)
                 good = good && image[d->at + k] == (k < n ? turned(u64{1} << (size ? k + size - n : k)) : 0);
-            if (good) return c = {x, d, poly, s.one, n, size}, true;
+            if (good) return c = {*x, d ? *d : Input{}, poly, s.one, n, size}, true;
         }
         return false;
     }
@@ -268,23 +274,27 @@ struct CrcLoop {
         const u32 turns = c.turns;
         const i64 n = turns;
         auto number = [&](u64 v) { return b.constant(Ty::I64, i64(v)); };
-        auto wide = [&](Inst* v) { return v->ty == Ty::I64 ? v : b.make(Op::ZExt, Ty::I64, {v}); };
         auto two = [&](Op op, Inst* x, Inst* y) { return b.make(op, Ty::I64, {x, y}); };
+        auto wide = [&](const Input& i) {
+            Inst* v = i.v->ty == Ty::I64 ? i.v : b.make(Op::ZExt, Ty::I64, {i.v});
+            return i.cut ? two(Op::And, v, number(~u64{0} >> (64 - i.bits))) : v;
+        };
         auto times = [&](GOpKind k, Inst* x, u64 y) {
             Inst* r = two(Op::GOp, x, number(y));
             r->imm = i64(k);
             return r;
         };
-        Inst* crc = wide(c.crc->v);
+        Inst* crc = wide(c.crc);
+        Inst* data = c.data.v ? wide(c.data) : nullptr;
         Inst* r;
         if (!c.bits) {
             // q: what times the polynomial (the bit it leaves out included) gives the lowest n bits. The bits above are the result.
             u64 q = 0;
             for (u32 k = 0; k < turns; ++k)
                 if (((carryless(q, c.poly << 1 | 1) ^ 1) >> k & 1) != 0) q |= u64{1} << k;
-            Inst* x = c.data ? two(Op::Xor, crc, wide(c.data->v)) : crc;
+            Inst* x = data ? two(Op::Xor, crc, data) : crc;
             r = times(GOpKind::ClmulH, two(Op::Shl, times(GOpKind::Clmul, x, q), number(u64(64 - n))), c.poly << 1);
-            if (c.crc->bits > turns) r = two(Op::Xor, r, two(Op::Shr, crc, number(u64(n))));
+            if (c.crc.bits > turns) r = two(Op::Xor, r, two(Op::Shr, crc, number(u64(n))));
         } else {
             u64 q = u64{1} << n, rest = c.poly; // x^(bits + n) divided by the polynomial
             for (i64 k = n - 1; k >= 0; --k) {
@@ -292,7 +302,7 @@ struct CrcLoop {
                 q |= u64{top} << k, rest = rest << 1 ^ (top ? c.poly | u64{1} << c.bits : 0);
             }
             Inst* x = c.bits > turns ? two(Op::Shr, crc, number(c.bits - turns)) : crc;
-            if (c.data) x = two(Op::Xor, x, c.data->bits > turns ? two(Op::And, wide(c.data->v), number((u64{1} << n) - 1)) : wide(c.data->v));
+            if (data) x = two(Op::Xor, x, c.data.bits > turns ? two(Op::And, data, number((u64{1} << n) - 1)) : data);
             r = times(GOpKind::Clmul, two(Op::Shr, times(GOpKind::Clmul, x, q), number(u64(n))), c.poly);
             if (c.bits > turns) r = two(Op::Xor, r, two(Op::Shl, crc, number(u64(n))));
             r = two(Op::And, r, number(~u64{0} >> (64 - c.bits)));
@@ -335,13 +345,13 @@ struct CrcLoop {
                     if (!ok || (outs.back().bits.varying() && !match(outs.back().bits, outs.back().crc))) return false;
                 }
         }
-        if (none_of(outs, [](const Out& o) { return o.crc.crc != nullptr; })) return false;
+        if (none_of(outs, [](const Out& o) { return o.crc.crc.v != nullptr; })) return false;
         Block* n = f.new_block();
         n->count = pre->count, n->loop_depth = pre->loop_depth, n->in_handler = pre->in_handler;
         IRBuilder ib(f, n);
         ValueMap now;
         for (const Out& o : outs) {
-            Inst* v = o.crc.crc ? build(ib, o.crc, o.old->ty) : ib.constant(o.old->ty, i64(o.bits.one));
+            Inst* v = o.crc.crc.v ? build(ib, o.crc, o.old->ty) : ib.constant(o.old->ty, i64(o.bits.one));
             now.set(o.old, v);
             const u64 m = o.bits.varying() | o.bits.one;
             widths.push_back({v, u32(64 - std::countl_zero(m))});
