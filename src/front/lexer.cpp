@@ -1157,7 +1157,7 @@ void lex(StringView src, LexResult& out, bool lazy_bodies,
     finish_tokens(out.tokens, out, base, true, have_marks ? &marked : nullptr);
     if (pause) {
         pause->final_strings = leave_strings(out);
-        pause->usable &= kept && !(pause->at_end && !kept->line_states.empty()) && !pragma_open && out.pragma_targets.empty() && out.plugin_uses.empty()
+        pause->usable &= kept && !(pause->at_end && (kept->next_counter || !kept->line_states.empty())) && !pragma_open && out.pragma_targets.empty() && out.plugin_uses.empty()
                       && out.plugins_used.empty() && out.collect_uses.empty() && out.spliced.empty();
         auto p = std::make_shared<PausedLex>();
         if (keep_raw && pause->usable) {

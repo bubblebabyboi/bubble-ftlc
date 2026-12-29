@@ -1237,6 +1237,7 @@ static int bodies(const std::string& ftlc) {
         {"a macro of the function", "", "#define OWN 5\nreturn a + OWN;", "#define OWN 6\nreturn a + OWN;", "int own(void) { return OWN; }"},
         {"a macro only of the function", "", "#ifndef OWN\n#define OWN 5\n#endif\nreturn a + OWN;", "a += 2;\n#ifndef OWN\n#define OWN 5\n#endif\nreturn a + OWN;", "int own(void) { return OWN; }"},
         {"a pasted name defined later", "#define PASTE(a, b) a##b\n", "return a;", "return PASTE(LA, TER);", "#define LATER 5"},
+        {"a macro of a header with __COUNTER__, only in functions", "#include \"next.h\"\n", "return a;", "return NEXT;", "int count(void) { return NEXT; } __attribute__((constructor)) static void say(void) { printf(\"%d\\n\", count()); }"},
         {"__COUNTER__", "", "return a;", "return __COUNTER__;", "int count(void) { return __COUNTER__; }"},
         {"a macro of a header with __COUNTER__", "#include \"next.h\"\nint zero(void) { return NEXT; }\n", "return a;", "return NEXT;", "int count(void) { return NEXT; }"},
         {"_Pragma", "", "return a;", "_Pragma(\"pack(1)\") struct { char c; int n; } s; return sizeof s;", "struct Packed { char c; int n; }; int packed(void) { return sizeof(struct Packed); }"},
@@ -1331,8 +1332,9 @@ static int bodies(const std::string& ftlc) {
     int wrong = 0, total = 0, used = 0, errors = 0;
     std::mutex mu;
     auto worker = [&] {
-        for (size_t k; (k = next++) < cases.size() * options.size();) {
-            const Case& c = cases[k / options.size()];
+        for (size_t k; (k = next++) < cases.size() * options.size() * 2;) {
+            const Case& c = cases[k / options.size() % cases.size()];
+            const bool swapped = k >= cases.size() * options.size();  // what the old body leaves behind counts as much as what the new one needs
             const Args& o = options[k % options.size()];
             const fs::path dir = fs::absolute(work / "bodies" / std::to_string(k));
             fs::remove_all(dir), fs::create_directories(dir);
@@ -1343,14 +1345,15 @@ static int bodies(const std::string& ftlc) {
             std::ofstream(dir / "two.c") << "int in_two(int a) { return a + 6; }\n";
             std::ofstream(dir / "next.h") << "#define NEXT __COUNTER__\n";
             for (int n = 0; n <= 2; ++n) {
-                std::string text = "#include <stdio.h>\n" + c.before + "int f(int a) {\n    " + (n == 1 ? c.then : c.first) + "\n}\n" + filler + c.after
+                const bool then = (n == 1) != swapped;
+                std::string text = "#include <stdio.h>\n" + c.before + "int f(int a) {\n    " + (then ? c.then : c.first) + "\n}\n" + filler + c.after
                     + "\nint main(void) {\n    printf(\"%d %d %d\\n\", f(3), f(2), __LINE__);\n}\n";
                 for (size_t at; (at = text.find("[[")) != std::string::npos;) {
                     const size_t arrow = text.find("=>", at), end = text.find("]]", at);
-                    text.replace(at, end + 2 - at, n == 1 ? text.substr(arrow + 2, end - arrow - 2) : text.substr(at + 2, arrow - at - 2));
+                    text.replace(at, end + 2 - at, then ? text.substr(arrow + 2, end - arrow - 2) : text.substr(at + 2, arrow - at - 2));
                 }
                 std::ofstream(dir / "one.c") << text;
-                const Compared r = with_and_without(ftlc, dir, c.name + ", " + o.back() + (n == 2 ? ", and back" : ""), o, k % 2 ? Args{"one.c", "two.c"} : Args{"one.c"}, {}, int(k / 2 % 2));
+                const Compared r = with_and_without(ftlc, dir, c.name + ", " + o.back() + (swapped ? ", swapped" : "") + (n == 2 ? ", and back" : ""), o, k % 2 ? Args{"one.c", "two.c"} : Args{"one.c"}, {}, int(k / 2 % 2));
                 {
                     std::lock_guard lock(mu);
                     wrong += !r.good, total += n > 0, used += n > 0 && r.by_helper, errors += n > 0 && r.told;
@@ -1362,7 +1365,7 @@ static int bodies(const std::string& ftlc) {
     };
     {
         std::vector<std::jthread> pool;
-        for (int t = 0; t < 2; ++t) pool.emplace_back(worker);
+        for (int t = 0; t < 4; ++t) pool.emplace_back(worker);
     }
     std::println("{} changed bodies in a large file, {} compiled by a helper, and {} more with messages; {} wrong", total, used, errors, wrong);
     return wrong || used * 3 < total;
