@@ -385,6 +385,9 @@ struct ProgramFiles {
     i32 (*late)(void*, u32, StringView, bool, bool) = nullptr;
     Vec<Pair<StringView, u32>> late_files;
     Vec<u32> late_end;
+    // Some #include leads to a file that already had another path. Then its own #includes name other paths too.
+    bool second_paths = false;
+    Vec<Vec<Pair<u32, i32>>> late_includes;
     Vec<LineMapEntry> map;
     u32 next_line = 1;
     bool share = false;

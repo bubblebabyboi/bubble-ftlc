@@ -70,6 +70,7 @@ jobs:
           ../ftlc-a64-macos run -O2 tests/small.cpp links ../out/new/stage2/ftlc
           ../ftlc-a64-macos run -O2 tests/small.cpp sources ../out/new/stage2/ftlc
           ../ftlc-a64-macos run -O2 tests/small.cpp reuse ../out/new/stage2/ftlc
+          ../ftlc-a64-macos run -O2 tests/small.cpp threads ../out/new/stage2/ftlc
       # Only an ftlc built by Clang, like the one people install, starts programs from memory.
       - name: Build with Clang
         if: success() || failure()
