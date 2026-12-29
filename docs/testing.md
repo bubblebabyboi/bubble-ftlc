@@ -104,6 +104,23 @@ have tables, constants and calls that only show up while a function is optimized
 ftlc run -O2 tests/small.cpp reuse $after
 ```
 
+`c` tests the code itself: about 160 C programs in `tests/c`, most of them one operation with one type, and the three real C
+programs, at `-O0` to `-O3`. What they should print is in `tests/c/expected.txt`; ftlc on arm64 and Apple's Clang agree on it.
+When a program prints something else, the test shows the first result in it that is wrong. After a change to the
+programs, `WRITE=1` writes the file again; do that with a compiler you trust, and compare with Clang by giving its path instead.
+
+```sh
+ftlc run -O2 tests/small.cpp c $after
+```
+
+With an ftlc that makes RISC-V programs, give one for this machine too. It builds the simulator, `src/tools/rv64_run.cpp`, and the
+programs run in that. Bring up a new back end with `tests/c/first.c`, which only adds two numbers.
+
+```sh
+src/tools/rv64_cross.sh build/rv64 $after
+ftlc run -O2 tests/small.cpp c build/rv64/ftlc $after
+```
+
 The small programs cannot show everything. Large functions, and groups of thousands of functions that call each other,
 only turn up in programs like SQLite. Before a pull request that changes how work is split over threads, also compare
 the output on the programs in [Benchmarks](benchmarks.md).
