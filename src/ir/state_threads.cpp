@@ -151,7 +151,7 @@ struct StateThreads {
         if (latch->preds.size() < 2 || latch->preds.size() > 64) return false;
 
         auto arm_of = [&](Block* p, const Inst* v) -> Block* {
-            if (contains(path, p) || std::ranges::count(p->succs, latch) > 1) return nullptr;
+            if ((p != latch && contains(path, p)) || std::ranges::count(p->succs, latch) > 1) return nullptr;
             Block* arm = nullptr;
             if (v->is_const()) arm = sb->succs[switch_succ(f, sw, v->imm)];
             else if (v == st)

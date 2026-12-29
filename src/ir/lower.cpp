@@ -1010,14 +1010,24 @@ class Lowerer {
     }
     // What is known of the alignment of an lvalue, for targets that need it: a member of a packed struct has less than its
     // type asks for, and one that lies well in its struct has more.
-    static u32 lvalue_align(const Expr* e) {
+    u32 lvalue_align(const Expr* e) const {
         if constexpr (!target_strict_align) return 0;
         if (e->kind == ExprKind::Member && e->a) return align_at(lvalue_align(e->a), e->ival);
         u32 own = max<u32>(e->ty->align, 1);
-        if (e->kind != ExprKind::Deref) return own;
-        const Expr* p = e->a;
+        return e->kind == ExprKind::Deref ? pointee_align(e->a, own) : own;
+    }
+    u32 pointee_align(const Expr* p, u32 own) const {
         while (p->kind == ExprKind::Add || p->kind == ExprKind::Sub || p->kind == ExprKind::Cast) p = p->a;
-        return p->kind == ExprKind::AddrOf ? min(own, lvalue_align(p->a)) : own;
+        if (p->kind == ExprKind::AddrOf) return min(own, lvalue_align(p->a));
+        auto low = p->kind == ExprKind::Var ? low_pointers_.find(p->var) : low_pointers_.end();
+        return low != low_pointers_.end() ? min(own, low->second) : own;
+    }
+    // Pointers to members of packed structs, such as the one that the parser makes for `x.m += 1`, and the alignment there.
+    UnorderedMap<const Var*, u32> low_pointers_;
+    void note_pointer(const Expr* set) {
+        if (set->a->kind != ExprKind::Var || !set->a->ty->is_ptr()) return;
+        const u32 own = max<u32>(set->a->ty->base->align, 1), align = pointee_align(set->b, own);
+        if (align < own) low_pointers_[set->a->var] = align;
     }
     // In the initializer of a packed struct.
     bool packed_init_ = false;
@@ -2068,7 +2078,7 @@ class Lowerer {
         bool vol;
         u32 align;
     };
-    static u32 bit_align(const Expr* m, u32 off) { return m->a ? align_at(lvalue_align(m->a), m->ival + off) : 1; }
+    u32 bit_align(const Expr* m, u32 off) const { return m->a ? align_at(lvalue_align(m->a), m->ival + off) : 1; }
     BitWord bit_word(const Expr* m, Inst* addr, BitSpan s) {
         const Type* u = bit_unit(m->ty);
         u32 n = s.hi - s.lo;
@@ -3104,6 +3114,7 @@ class Lowerer {
                     store(ref_word(), a, v);
                     return v;
                 }
+                if constexpr (target_strict_align) note_pointer(e);
                 store(e->a->ty, a, v, tbaa_of(e->a, e->a->ty), vol_lvalue(e->a), lvalue_align(e->a));
                 return v;
             }

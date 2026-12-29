@@ -462,6 +462,9 @@ status 0
 == packed double
 packed 803366f9e538dcaf
 status 0
+== packed_members
+packed_members d8df5c935a99f7a6
+status 0
 == print
 -5 7 4000000000 beef BEEF 10 x text %
 -9223372036854775808 9223372036854775807 18446744073709551615 123456789abcdef 4 -3 200 -9

@@ -189,8 +189,8 @@ struct CrcLoop {
     void enter(const Block* b, const Block* from) {
         Vec<Bits> v;
         const usize k = pred_index(b, from);
+        if (k == SIZE_MAX) return void(ok = false);
         for (Inst* phi : b->phis()) v.push_back(get(phi->ops[k]));
-        k == SIZE_MAX ? void(ok = false) : void();
         usize n = 0;
         for (Inst* phi : b->phis()) known[phi] = v[n++];
     }
