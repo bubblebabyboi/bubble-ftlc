@@ -3,7 +3,6 @@
 #include "backend/backend.h"
 
 #include "arch/rv64/rv64_asm.h"
-#include "arch/rv64/walk_indices.h"
 #include "backend/loop_steps.h"
 #include "backend/memo.h"
 #include "ir/cfg.h"
@@ -610,7 +609,7 @@ class FuncGen : public LoopSteps<FuncGen> {
             drop_extensions();
             narrow_loads();
             branch_on_compares();
-            if (IndexWalker(f_).run()) eliminate_dead_code(f_), f_.cross_valid = false;
+            if (walk_indices(f_)) eliminate_dead_code(f_), f_.cross_valid = false;
             sink_to_exits();
             walk_pointers();
             simplify_steps();

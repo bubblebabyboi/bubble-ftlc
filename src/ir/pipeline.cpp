@@ -443,6 +443,10 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             simplify(g);
             fold_constant_branches(g);
         };
+        if (target_walks_indices && loops) {
+            compute_rpo(f), compute_dominators(f), number_dominators(f), compute_loop_depth(f);
+            if (walk_indices(f)) eliminate_dead_code(f);
+        }
         if (int unrolled = level < 3 || (loops && (f.attrs & FnAttr::Cold)) ? 0
                 : loops ? unroll_loops(f, fold_copies) : GATED(false, unroll_loops(f, fold_copies))) {
             checked_dominance(f, "unroll");
