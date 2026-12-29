@@ -325,7 +325,11 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
                      )}
                 );
             }
-            for (auto& [off, l] : vals) l->tbaa = m->tbaa, sb.store(l->mem, sb.offset(dst, off), l)->tbaa = m->tbaa;
+            for (auto& [off, l] : vals) {
+                Inst* s = sb.store(l->mem, sb.offset(dst, off), l);
+                l->tbaa = s->tbaa = m->tbaa;
+                if constexpr (target_strict_align) l->set_align(align_at(from, off)), s->set_align(align_at(to, off));
+            }
             out.insert(out.end(), seq.begin(), seq.end());
             any = true;
         }
@@ -403,11 +407,14 @@ bool split_copy_words(Function& f) {
             auto lb = IRBuilder(f).before(l);
             for (int h = 0; h < 2; ++h) {
                 half[h] = lb.load(Ty::I32, Ty::I32, lb.offset(l->ops[0], 4 * h));
-                half[h]->tbaa = l->tbaa;
+                half[h]->tbaa = l->tbaa, half[h]->set_align(min(l->align(), 4u));
             }
         }
         auto sb = IRBuilder(f).before(s);
-        for (int h = 0; h < 2; ++h) sb.store(Ty::I32, sb.offset(s->ops[0], 4 * h), half[h])->tbaa = s->tbaa;
+        for (int h = 0; h < 2; ++h) {
+            Inst* part = sb.store(Ty::I32, sb.offset(s->ops[0], 4 * h), half[h]);
+            part->tbaa = s->tbaa, part->set_align(min(s->align(), 4u));
+        }
         kill(s);
         changed = true;
     }
