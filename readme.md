@@ -5,10 +5,11 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
 
 ## What is different from FTLC
 
-Every compile, 28% less time on average:
+Every compile, 29% less time on average:
 
 - **Faster parsing:** source text is read 16 bytes at a time on Apple chips, and C++ templates are checked with less repeated work.
 - **Cheaper C headers:** a header that several files of a C program include costs less each time it is repeated.
+- **C files at once:** the files of a C program are read at the same time, also when they reach a header by different paths.
 - **Faster inlining:** a function is inlined as soon as the ones it calls are done, so threads no longer wait for each other.
 - **Faster code generation:** the arm64 back end goes over each function fewer times and keeps its tables for the next one.
 - **Direct calls:** functions in tables of pointers are called without a small extra function, so SQLite itself also runs with 1 to 3% fewer cycles.
@@ -22,6 +23,7 @@ After an edit, 90% less time on average:
 - **Compile on save:** the helper compiles a file when you save it, so the program or its error messages are often ready before you ask.
 - **New files:** a new source file next to the last one is compiled as soon as it appears.
 - **Several files:** when one file of a program changes, the others are already read.
+- **Huge C files:** after an edit inside a function of a file such as `sqlite3.c`, only that function is compiled again, so a build without `-Wall` takes at least 64% less time even right after the save.
 - **Fast first start:** macOS examines a new program when you save, not when you first start it, which saves 0.1 to 0.25 seconds.
 - **`ftlc run` from memory:** it starts programs without a file on disk, so macOS has nothing to examine first.
 - **No slow idle Mac:** the helper keeps the chip awake for 60 seconds after a save or a compile, for about 0.4 W.
@@ -36,24 +38,25 @@ The compiled programs do the same as FTLC's and have the same optimizations. Mos
 tables of function pointers, such as SQLite and Lua, are not: [those calls](docs/speed.md#calls-through-tables-of-pointers)
 take a shorter way. In other large programs a few functions can differ. After a compile from the header cache, functions and data can be in
 another order. [What makes it faster](docs/speed.md) has the details of each one, and
-[what we tried that did not help](docs/speed.md#what-did-not-help). A helper takes 10 to 150 MB of memory and ends after 10
-minutes without work. [The header cache](docs/command-line.md#the-header-cache) says when there is one.
+[what we tried that did not help](docs/speed.md#what-did-not-help). A helper takes 10 to 150 MB of memory, or
+about 460 MB for SQLite, and ends after 10 minutes without work.
+[The header cache](docs/command-line.md#the-header-cache) says when there is one.
 
 ## Compile times
 
-| Code | Option | GCC 15 | Clang 23 | FTLC 0.5.2 | **bubble-ftlc** | **bubble-ftlc edit** |
+| Code | Option | GCC 15 | Clang 23 | FTLC 0.5.3 | **bubble-ftlc** | **bubble-ftlc edit** |
 |---|---|--:|--:|--:|--:|--:|
-| nlohmann/json | `-O0` | 1.31 s | 671 ms | 39.5 ms | **28.0 ms** (29% less) | **2.8 ms** (93% less) |
-| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 57.4 ms | **40.3 ms** (30% less) | **2.7 ms** (95% less) |
-| Lua | `-O0` | 510 ms | 238 ms | 32.2 ms | **21.8 ms** (32% less) | **3.3 ms** (90% less) |
-| Lua | `-O3` | 1.24 s | 447 ms | 74.8 ms | **54.0 ms** (28% less) | **3.2 ms** (96% less) |
-| SQLite | `-O0` | 2.02 s | 477 ms | 85.0 ms | **54.6 ms** (36% less) | **3.1 ms** (96% less) |
-| SQLite | `-O3` | 17.5 s | 5.07 s | 203 ms | **154 ms** (24% less) | **3.0 ms** (99% less) |
-| FTLC itself | `-O0` | – | 19.7 s | 673 ms | **509 ms** (24% less) | **503 ms** (25% less) |
-| FTLC itself | `-O3` | – | 79.4 s | 1.42 s | **1.18 s** (17% less) | **1.22 s** (17% less) |
+| nlohmann/json | `-O0` | 1.31 s | 671 ms | 39.4 ms | **27.9 ms** (29% less) | **2.6 ms** (94% less) |
+| nlohmann/json | `-O3` | 2.27 s | 1.01 s | 57.3 ms | **40.3 ms** (30% less) | **2.5 ms** (96% less) |
+| Lua | `-O0` | 510 ms | 238 ms | 31.8 ms | **21.7 ms** (32% less) | **2.8 ms** (92% less) |
+| Lua | `-O3` | 1.24 s | 447 ms | 74.6 ms | **53.8 ms** (28% less) | **2.7 ms** (97% less) |
+| SQLite | `-O0` | 2.02 s | 477 ms | 82.1 ms | **52.6 ms** (36% less) | **3.0 ms** (96% less) |
+| SQLite | `-O3` | 17.5 s | 5.07 s | 201 ms | **152 ms** (24% less) | **2.9 ms** (99% less) |
+| FTLC itself | `-O0` | – | 19.7 s | 655 ms | **493 ms** (25% less) | **502 ms** (24% less) |
+| FTLC itself | `-O3` | – | 79.4 s | 1.42 s | **1.17 s** (17% less) | **1.21 s** (17% less) |
 
 Time from source to finished program on an Apple M4 with nothing else running; less is better. In parentheses is how
-much less time bubble-ftlc takes than FTLC 0.5.2 for the same work. Over all nine measured programs that is 28% on average
+much less time bubble-ftlc takes than FTLC 0.5.3 for the same work. Over all nine measured programs that is 29% on average
 for full compiles and 90% after an edit.
 
 **bubble-ftlc edit** is a build after a small change to one file, 0.3 seconds after it was saved, with the header cache. FTLC has no such
