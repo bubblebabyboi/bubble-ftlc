@@ -4,6 +4,7 @@
 
 #include "arch/rv64/rv64_asm.h"
 #include "arch/rv64/choices.h"
+#include "arch/rv64/needed_bits.h"
 #include "arch/rv64/schedule.h"
 #include "backend/loop_steps.h"
 #include "backend/memo.h"
@@ -589,6 +590,7 @@ class FuncGen : public LoopSteps<FuncGen> {
         if (optimized_) {
             compute_block_freq(f_);
             freq_known_ = true;
+            if (NeededBits(f_, [](const Inst* v) { return maybe_set(v); }).run()) eliminate_dead_code(f_), f_.cross_valid = false;
             if (Choices(f_).run()) eliminate_dead_code(f_), f_.cross_valid = false;
             drop_extensions();
             narrow_loads();
