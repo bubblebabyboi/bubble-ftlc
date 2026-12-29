@@ -102,9 +102,10 @@ helper begins with the new text.
 
 At the end of the file a body can find more than at its own place. So the process gives up when a word of the body is declared,
 defined or undefined further down, or only inside of a body, and structs that the file completes further down are incomplete while
-it reads. A static function whose address only the old body took stays in the program until the next build. A file with
-`#line`, `#pragma pack` and the like, a build with `-c`, `-g`, a sanitizer or `-Wunused-function`, and one with messages do not get
-this. When the pause at the end does not work for a file, a mark keeps the helpers of the next 10 minutes in front of the code.
+it reads. A body that declares a function or an `extern` variable is not read again. A static function whose address only the old
+body took stays in the program until the next build, and a new string comes after all others. A program with `#line`,
+`#pragma pack` and the like, also in its headers, and a build with `-c`, `-g`, a sanitizer or `-Wall` (some of its messages are about
+the whole program) do not get this, and one with messages goes to an ordinary compile. When the pause at the end does not work for a file, a mark keeps the helpers of the next 10 minutes in front of the code.
 
 **Includes after the first code.** The skipped part is inside an `#if 1-1`. Only the preprocessor works that out, so the
 files that the rest includes are found, read and turned into tokens with all others. The new text has to include the
