@@ -12,6 +12,9 @@ A C23 and C++23 compiler for Apple silicon Macs, made for editing and running co
 - **It keeps an idle Mac awake for a moment.** A Mac with nothing to do slows down so much that even a tiny program takes
   several times as long. For 60 seconds after a save or a compile the helper prevents that, so the next compile of json takes
   about 3 ms, not 11. It uses about 0.4 W, and `FTLC_STAY_AWAKE=0` turns it off.
+- **Your program starts at once.** macOS examines each new program before its first start, which takes 0.1 to 0.25 seconds. The
+  helper has that done when you save. Building json and starting it after an edit takes 4.3 ms, not 230; Python needs 15 ms
+  for the same program. `FTLC_CHECK_AHEAD=0` turns it off.
 - **It works for programs of several files.** When one file changed, the build starts from all the others, already read.
   They can be sources or `.o` files. In C++, the files that come after the changed one in the command are read again.
 - **`ftlc run`, which compiles a program and starts it, starts it from memory.** So macOS does not hold up each new

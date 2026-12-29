@@ -88,6 +88,13 @@ starts with `FTLC_STAY_AWAKE=0`. It takes 9 seconds and needs the same build.
 ftlc run -O2 tests/small.cpp awake build/clang/plain/ftlc
 ```
 
+`ahead` tests that a program which macOS [examines before you start it](command-line.md#the-header-cache) has not run by
+then, and that the command puts that very file in its place. It needs the same build.
+
+```sh
+ftlc run -O2 tests/small.cpp ahead build/clang/plain/ftlc
+```
+
 `reuse` tests what `--cache` and the header cache do with functions that did not change. It compiles small programs in
 several versions, each after each other one, and compares the bytes with those of a compile without a cache. The programs
 have tables, constants and calls that only show up while a function is optimized.
@@ -104,7 +111,7 @@ the output on the programs in [Benchmarks](benchmarks.md).
 
 Changes reach `master` through a pull request. The [`tests`](../.github/workflows/tests.yml) workflow builds the
 compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two, and `edits`,
-`links`, `sources`, `reuse`, `runs` and `awake` on the new one.
+`links`, `sources`, `reuse`, `runs`, `awake` and `ahead` on the new one.
 Merge when it passes. It runs once more on `master` after the merge, and the run of the pull request ends.
 
 GitHub does not always have a Mac free. A run that got none is red although no test failed.

@@ -28,6 +28,7 @@
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
+#include <sys/acl.h>
 #include <sys/event.h>
 #include <sys/sysctl.h>
 #include <sys/mman.h>
@@ -435,6 +436,8 @@ struct Request {
     Hash128 file;   // of its name
 };
 constexpr u32 request_version = 6;
+// In its place, from the helper to a new process: no command waits for this one.
+constexpr u32 nobody_asked = 0;
 struct Answer {
     // done: 2 when the compile began before the command, and 3 when the command has to compile the file itself, but the
     // helper stays: the file has an error, or the messages would come in another order.
@@ -537,6 +540,14 @@ constexpr u8 ready_to_write = 255;
 void (*after_compile)(void*) = nullptr;
 void* after_compile_arg = nullptr;
 
+// macOS examines a program the first time it starts: it asks Apple's servers about it and looks for malware in it, which takes
+// 100 to 250 ms. So when a program was compiled before a command asks for it, the new process writes it to a file next to the
+// socket, and the helper starts it from there, but frozen: it ends without having run a single instruction, and macOS examines it
+// as always. A command then only has to move the file to its place, where macOS still knows it.
+bool check_ahead = false;
+// (Not ".app": macOS takes a file with such a name for a bundle.)
+String made_by(pid_t pid) { return socket_path + "." + std::to_string(pid) + ".made"; }
+
 struct Go {
     u32 ok, mask;
     u32 begun;  // the compile began before the command
@@ -545,15 +556,65 @@ struct Go {
 Track::Recorder* own_inputs = nullptr;
 usize shared_inputs = 0;
 
+#if defined(__APPLE__) && !defined(__FTLC__)
+// Whether the file can take the output's place and be what an ordinary compile writes there.
+bool can_move(const String& made, mode_t mask) {
+    const usize slash = output.rfind('/');
+    const String dir = slash == String::npos ? "." : output.substr(0, slash + 1);
+    struct stat there, st;
+    if (stat(dir.c_str(), &there) != 0 || lstat(made.c_str(), &st) != 0 || there.st_dev != st.st_dev) return false;
+    // A new file takes over the access list and the group of its directory.
+    if (acl_t acl = acl_get_file(dir.c_str(), ACL_TYPE_EXTENDED)) return acl_free(acl), false;
+    const mode_t mode = 0777 & ~mask;
+    if (there.st_gid != st.st_gid && chown(made.c_str(), uid_t(-1), there.st_gid) != 0 && (mode >> 3 & 7) != (mode & 7)) return false;
+    return (st.st_mode & 07777) == mode || chmod(made.c_str(), mode) == 0;
+}
+bool make_ahead(InitList<StringView> parts) {
+    const String made = made_by(getpid());
+    const int f = open(made.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0777);
+    if (f < 0) return false;
+    bool good = true;
+    for (StringView p : parts) good = good && Ftl::write_all(f, p) == 0;
+    return (close(f) == 0 && good) || (unlink(made.c_str()), false);
+}
+void examine(const String& made) {
+    if (access(made.c_str(), X_OK) != 0) return;
+    posix_spawn_file_actions_t f;
+    posix_spawnattr_t at;
+    posix_spawn_file_actions_init(&f), posix_spawnattr_init(&at);
+    for (int n : {0, 1, 2}) posix_spawn_file_actions_addopen(&f, n, "/dev/null", O_RDWR, 0);
+    posix_spawnattr_setflags(&at, short(POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT));
+    char* args[] = {const_cast<char*>(made.c_str()), nullptr};
+    char* none[] = {nullptr};
+    pid_t pid;
+    if (posix_spawn(&pid, made.c_str(), &f, &at, args, none) == 0) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+    posix_spawnattr_destroy(&at), posix_spawn_file_actions_destroy(&f);
+}
+#else
+bool can_move(const String&, mode_t) { return false; }
+bool make_ahead(InitList<StringView>) { return false; }
+void examine(const String&) {}
+#endif
+
 // A new process waits here until the one that started it knows that the outcome is good.
-void before_output() {
-    if (go_ahead < 0) return;
+String before_output(InitList<StringView> parts, bool executable) {
+    if (go_ahead < 0) return {};
+    String made = executable && check_ahead && make_ahead(parts) ? made_by(getpid()) : String();
+    auto none = [&] {
+        if (!made.empty()) unlink(made.c_str());
+        made.clear();
+    };
     write_all(tell_done, &ready_to_write, 1);
     Go go{};
-    if (!read_all(go_ahead, &go, sizeof go) || !go.ok) _exit(not_now);
+    if (!read_all(go_ahead, &go, sizeof go) || !go.ok) none(), _exit(not_now);
     umask(mode_t(go.mask));
-    if (own_inputs && ((go.begun && own_inputs->uncacheable) || !inputs_hold(*own_inputs, shared_inputs))) _exit(not_now);
+    if (own_inputs && ((go.begun && own_inputs->uncacheable) || !inputs_hold(*own_inputs, shared_inputs))) none(), _exit(not_now);
     go_ahead = -1;
+    if (!made.empty() && !can_move(made, mode_t(go.mask))) none();
+    return made;
 }
 
 // An error that comes from reading ahead is none in an ordinary compile.
@@ -738,6 +799,7 @@ void stop(Worker& w) {
     if (!w.pid) return;
     kill(w.pid, SIGKILL);
     while (waitpid(w.pid, nullptr, 0) < 0 && errno == EINTR) {}
+    if (check_ahead) unlink(made_by(w.pid).c_str());
     close(w.to), close(w.from), w = {};
 }
 
@@ -816,6 +878,7 @@ bool make_worker(Worker& w, const Worker& other) {
     if (!read_all(p[0], &q, sizeof q)) _exit(0);
     h.text.resize(q.size);
     if (!read_all(p[0], h.text.data(), q.size)) _exit(0);
+    check_ahead &= q.version == nobody_asked;
     use_all_jobs();
     h.rest = StringView(h.text).substr(h.headers.size());
     for (Track::Entry& e : Track::recorder->entries)
@@ -861,8 +924,8 @@ void wait(HeaderPause&) {
         String late;
         return text.starts_with(h.headers) && header_part(text, &late) == h.headers.size() && late == h.late_includes;
     };
-    auto send = [&](const Worker& w, const String& text, const Hash128& whole) {
-        const Request q{text.size(), 0, 0, u32(own_mask), request_version, whole, {}};
+    auto send = [&](const Worker& w, const String& text, const Hash128& whole, bool asked) {
+        const Request q{text.size(), 0, 0, u32(own_mask), asked ? request_version : nobody_asked, whole, {}};
         return write_all(w.to, &q, sizeof q) && write_all(w.to, text.data(), text.size());
     };
     // Has a process write its output, if a command still waits for it: what the process ends with.
@@ -925,7 +988,7 @@ void wait(HeaderPause&) {
         if (!settled(then, read, bytes.size())) return true;
         if (!next.pid && !make_worker(next, ahead)) return false;
         awake.compiles(true);
-        if (!send(next, text, saved_whole)) leave();
+        if (!send(next, text, saved_whole, false)) leave();
         ahead = next, next = {}, saved = std::move(text), ++unasked;
         awake.again();
         saved_same = same_choice(saved), saved_done = false;
@@ -969,6 +1032,7 @@ void wait(HeaderPause&) {
             if (ready > 0 && p[2].revents) {
                 // Ready to write, or at its end after an error.
                 saved_done = true;
+                if (check_ahead) examine(made_by(ahead.pid));
                 if (!next.pid && !make_worker(next, ahead)) return;
                 continue;
             }
@@ -1013,7 +1077,7 @@ void wait(HeaderPause&) {
                         return;
                     }
                     Worker& w = begun ? ahead : next;
-                    if (!begun && !send(w, h.text, known ? saved_whole : hash128(bytes))) leave();
+                    if (!begun && !send(w, h.text, known ? saved_whole : hash128(bytes), true)) leave();
                     end = finish(w, c, {begun ? saved_same : same_choice(h.text), q.mask, begun});
                     if (end == 0 || !begun || end != not_now) {
                         if (end == 0) answer.done = begun ? 2 : 1;
@@ -1069,7 +1133,11 @@ const char* newest(const Options& opt) {
 // Whether the options are ones a helper can serve.
 bool serves(const Options& opt) {
 #if defined(__APPLE__) || defined(__linux__)
-    if (mode == Mode::Off || !opt.libs.empty() || opt.link.debug) return false;
+    if (mode == Mode::Off) return false;
+    // A library that is built in: naming it changes nothing, unless a directory given with -L has a file for it.
+    for (const auto& [at, name] : opt.libs)
+        if (name.starts_with(':') || !runtime_library(name) || any_of(opt.lib_dirs, [&](const String& dir) { return file_exists(dir + "/lib" + name + ".a"); }))
+            return false;
     // A helper has another standard output.
     for (StringView out : {StringView(opt.output), StringView(opt.dep_file)})
         if (out == "-" || (out.starts_with("/dev/") && out != "/dev/null")) return false;
@@ -1124,6 +1192,9 @@ bool find_place(const Options& opt, const BuildCache::Config& cfg, const Hash128
     if (!input) return false;
     one_of_many = opt.compile_only;
     output = opt.output_set ? opt.output : opt.compile_only ? source_stem(input) + ".o" : String("a.out");
+    // `ftlc run` starts its programs from memory.
+    const char* v = std::getenv("FTLC_CHECK_AHEAD");
+    check_ahead = !(v && std::strcmp(v, "0") == 0) && !output.starts_with(cfg.dir + "/run/");
     if (socket_path.size() + 9 >= sizeof(sockaddr_un{}.sun_path)) return false;
     struct stat st;
     if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return false;

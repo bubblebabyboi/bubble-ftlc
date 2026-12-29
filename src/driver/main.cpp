@@ -3331,7 +3331,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         link_summary(prog, cxx, u);
         if (resumed) u.src = KeepHeaders::helper->text;
         String obj = Ftl::Backend::object_file(serialize_unit(u));
-        KeepHeaders::before_output();
+        KeepHeaders::before_output({}, false);
         write_whole(object, obj);
         if (cache_session) cache_session->wrote('f', object, std::move(obj));
         if (opt.deps) object_deps();
@@ -3648,7 +3648,7 @@ StringView uncached_variable() {
     static constexpr StringView same_output[] = {"FTLC_CACHE=", "FTLC_CACHE_DIR=", "FTLC_CACHE_SIZE=",
         "FTLC_CACHE_VERIFY=", "FTLC_NOCACHE=", "FTLC_JOBS=", "FTLC_UNIT_JOBS=", "FTLC_MIN_PARALLEL_WORK=",
         "FTLC_VERIFY_IR=", "FTLC_RUN_CACHE_MAX=", "FTLC_DIFF_TIMEOUT=", "FTLC_REQUIRE_LEVEL=",
-        "FTLC_LINK_AGAIN=", "FTLC_KEEP_HEADERS=", "FTLC_COMPILE_ON_SAVE=", "FTLC_RUN_MEMORY=",
+        "FTLC_LINK_AGAIN=", "FTLC_KEEP_HEADERS=", "FTLC_COMPILE_ON_SAVE=", "FTLC_CHECK_AHEAD=", "FTLC_RUN_MEMORY=",
         "FTLC_STAY_AWAKE="};
     for (char** e = environ; *e; ++e) {
         StringView v(*e);

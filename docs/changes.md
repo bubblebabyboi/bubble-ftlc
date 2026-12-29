@@ -46,6 +46,9 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
 - The compile already starts when the file is saved.
 - An idle Mac stays awake for 60 seconds after a save or a compile, so that the next one starts at full speed: 2.4 ms, not 10.7, for
   nlohmann/json. `FTLC_STAY_AWAKE=0` turns it off.
+- macOS examines a new program when the file is saved, not when you start the program: 2.3 ms for its first start, not 227.
+  `FTLC_CHECK_AHEAD=0` turns it off.
+- The header cache also works with `-g` and with `-lm` and other libraries that are built in.
 - `ftlc run` starts programs from memory on a Mac, when ftlc was built with Clang, without the wait of 100 ms or more
   for a new executable file. macOS then does not examine that file for malware; `FTLC_RUN_MEMORY=0` turns this off.
 - A build for Apple silicon Macs with Clang and a profile: `src/tools/macos_clang.sh`.

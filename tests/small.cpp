@@ -8,6 +8,7 @@
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
 //   ftlc run -O2 tests/small.cpp reuse NEW                 with --cache, a changed program gets the same bytes as without it
 //   ftlc run -O2 tests/small.cpp awake NEW                 a helper that keeps the Mac awake stops when it should
+//   ftlc run -O2 tests/small.cpp ahead NEW                 a program that macOS examines ahead of time is moved, and never runs before
 #include "tools.h"
 
 #include <atomic>
@@ -193,6 +194,9 @@ static int edits(const std::string& ftlc) {
     jobs.push_back({"json -c", "tests/programs/json/app.cpp", {"-O0", "-c", "-I", fs::absolute("tests/programs/json").string()}, true});
     jobs.push_back({"tinyxml2 -c", "tests/programs/tinyxml2/tinyxml2.cpp", {"-O3", "-c", "-I", fs::absolute("tests/programs/tinyxml2").string()}, true});
     jobs.push_back({"lua -c", "tests/programs/lua/lapi.c", {"-O3", "-c", "-I", fs::absolute("tests/programs/lua").string()}, true});
+    for (const char* o : {"-O0", "-O3"})
+        jobs.push_back({"json -g -lm", "tests/programs/json/app.cpp", {o, "-g", "-lm", "-w", "-I", fs::absolute("tests/programs/json").string()}});
+    jobs.push_back({"tinyxml2 -g -c", "tests/programs/tinyxml2/tinyxml2.cpp", {"-g", "-c", "-I", fs::absolute("tests/programs/tinyxml2").string()}, true});
     // Names that are keywords in C++ or in a later C, and words that are directives elsewhere.
     static const Changes in_words = {
         {"names", "int class = 3, new = 4;\nint main(void) { int template = 5, namespace = 6; return printf(\"%d\\n\", class + new + template + namespace) < 0; }\n"},
@@ -1204,6 +1208,60 @@ static int awake(const std::string& ftlc) {
     return bad != 0;
 }
 
+// The program that a helper has made and given to macOS to examine: it may not have run, and a command moves it to its place.
+static int ahead(const std::string& ftlc) {
+    int bad = 0;
+    auto wait = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+    for (const std::string how : {"moved", "umask 077", "turned off", "ftlc run"}) {
+        const fs::path dir = fs::absolute(work / "ahead" / how), app = dir / "app", ran = dir / "ran", file = dir / "a.c";
+        // The name of a socket is in there, which has to be short.
+        const fs::path cache = fs::temp_directory_path() / ("ahead" + std::to_string(getpid()));
+        fs::remove_all(dir), fs::create_directories(dir), fs::remove_all(cache);
+        setenv("FTLC_CACHE_DIR", cache.c_str(), 1), setenv("FTLC_CHECK_AHEAD", how == "turned off" ? "0" : "1", 1);
+        auto save = [&](int version) {
+            std::ofstream(file) << "#include <stdio.h>\n__attribute__((constructor)) static void begin(void) { fclose(fopen(\"" << ran.string()
+                                << "\", \"w\")); }\nint main(void) { printf(\"version " << version << "\\n\"); }\n";
+        };
+        auto waiting = [&]() -> ino_t {
+            struct stat st;
+            std::error_code none;
+            for (const auto& e : fs::directory_iterator(cache / "headers", none))
+                if (e.path().extension() == ".made" && stat(e.path().c_str(), &st) == 0) return st.st_ino;
+            return 0;
+        };
+        const bool runs = how == "ftlc run", made = how == "moved" || how == "umask 077";
+        const mode_t old = umask(how == "umask 077" ? 077 : 022);
+        const Args command = runs ? Args{"/usr/bin/env", "FTLC_NOCACHE=0", ftlc, "run", "--keep-headers", file.string()} : Args{ftlc, "--keep-headers", file.string(), "-o", app.string()};
+        std::string wrong;
+        save(1);
+        if (!run(command).ok()) wrong = "no program";
+        wait(1000), fs::remove(ran), save(2);
+        for (int k = 0; k < 50 && !waiting() && made; ++k) wait(100);
+        wait(1000);
+        const ino_t file_made = waiting();
+        if (fs::exists(ran)) wrong = "it ran before anybody started it";
+        if (made != (file_made != 0)) wrong = made ? "no program was made ahead" : "a program was made ahead";
+        const Result r = run(command);
+        struct stat st{};
+        if (!r.ok()) wrong = "no program after the change";
+        double ms = 0;
+        if (!runs) {
+            const std::string printed = (dir / "printed").string();
+            ms = run({app.string()}, "", printed).ms;
+            if (contents(printed) != "version 2\n") wrong = "it printed " + contents(printed);
+            stat(app.c_str(), &st);
+            if (made && st.st_ino != file_made) wrong = "the program was written again";
+            if ((st.st_mode & 0777) != (how == "umask 077" ? 0700 : 0755)) wrong = "other permissions";
+        }
+        if (waiting()) wrong = "a file was left";
+        umask(old), bad += !wrong.empty();
+        fs::remove_all(cache);
+        std::println("{}{}{}{}", wrong.empty() ? "" : "FAIL ", how, wrong.empty() ? "" : ": " + wrong, runs ? "" : std::format(": the first start took {:.0f} ms", ms));
+    }
+    std::println("ahead: {} wrong", bad);
+    return bad != 0;
+}
+
 static int speed(const std::string& ref, const std::string& now, int rounds) {
     struct Case {
         const Program* program;
@@ -1252,9 +1310,9 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
     const bool alone = what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs"
-        || what == "awake" || what == "reuse";
+        || what == "awake" || what == "ahead" || what == "reuse";
     if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW | small awake NEW | small reuse NEW");
+        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW | small awake NEW | small ahead NEW | small reuse NEW");
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
@@ -1262,7 +1320,7 @@ int main(int argc, char** argv) {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
-        return what == "reuse" ? reuse(ftlc) : what == "awake" ? awake(ftlc) : what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
+        return what == "reuse" ? reuse(ftlc) : what == "awake" ? awake(ftlc) : what == "ahead" ? ahead(ftlc) : what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";
     for (const std::string& f : {ref, now})

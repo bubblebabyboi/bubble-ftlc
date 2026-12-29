@@ -157,6 +157,8 @@ inline int main(int argc, char** argv, int first, bool diff) {
         for (const String& o : opts) av.push_back(o);
         for (const String& o : extra) av.push_back(o);
         av.push_back(cache ? "--cache=on" : "--cache=off");
+        // A program in a directory of its own is gone after this: a helper would wait for nothing.
+        if (!cache) av.push_back("--keep-headers=off");
         av.push_back("-o");
         av.push_back(out);
         av.push_back(script);
