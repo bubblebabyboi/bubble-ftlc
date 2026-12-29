@@ -278,6 +278,7 @@ const char* __ftl_str_cstr(struct __ftl_string* s) { return __ftl_sdata(s); }
 #if defined(__riscv)
 inline unsigned long __ftl_load8(const void* p) {
   unsigned long w;
+  if (((unsigned long)p & 7) == 0) return *(const unsigned long*)p; // from anywhere it takes eight loads
   memcpy(&w, p, 8);
   return w;
 }

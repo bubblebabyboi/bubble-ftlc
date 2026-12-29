@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Rysana, Inc.
 
 unsigned long strnlen(const char* s, unsigned long n);
+#if !defined(__riscv) // rt/arch/rv64.c has its own strcmp and strncmp
 long __ftl_strdiff16(const char* a, const char* b);
 __attribute__((noinline, pure)) int __ftl_strcmp_rest(const char* a, const char* b);
 __attribute__((pure)) int strcmp(const char* a, const char* b) {
@@ -42,6 +43,7 @@ __attribute__((noinline, pure)) int strncmp(const char* a, const char* b, unsign
   }
   return 0;
 }
+#endif
 char* stpcpy(char* d, const char* s) {
   unsigned long k = strlen(s);
   memcpy(d, s, k + 1);

@@ -414,6 +414,9 @@ status 0
 two numbers 09717d4d2bc92ce4
 constants 5451ed89c38b86c0
 status 0
+== odd_shapes
+odd_shapes 342ce792bba680c4
+status 0
 == overflow i8
 overflow a22eeff59543b2a3
 status 0
@@ -437,9 +440,6 @@ overflow 991d8ac44fb97f6a
 status 0
 == overflow u64
 overflow b771d33429456157
-status 0
-== odd_shapes
-odd_shapes 342ce792bba680c4
 status 0
 == packed u16
 packed 880e40c7672e39be
@@ -467,6 +467,9 @@ packed 803366f9e538dcaf
 status 0
 == packed_members
 packed_members d8df5c935a99f7a6
+status 0
+== places
+places 7c0bf8313263d64d
 status 0
 == print
 -5 7 4000000000 beef BEEF 10 x text %
@@ -527,6 +530,22 @@ select 60a3e3f1a226692f
 status 0
 == select double
 select 60a3e3f1a226692f
+status 0
+== sets int
+sets d250dfc78cf4008c
+bits f3c2fab0a5543571
+status 0
+== sets unsigned
+sets d250dfc78cf4008c
+bits b81fb9c23c97c46a
+status 0
+== sets i64
+sets d250dfc78cf4008c
+bits e61ecc88cabeb2df
+status 0
+== sets u64
+sets d250dfc78cf4008c
+bits 0fde922d49f325c3
 status 0
 == shift i8
 by a number b4469d51549102c9
