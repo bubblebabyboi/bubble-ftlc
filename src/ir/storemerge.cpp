@@ -445,7 +445,7 @@ bool split_combined_stores(Function& f) {
         Inst* lo = c.lo ? c.lo : ib.constant(Ty::I32, k->imm);
         Inst* hi = c.hi ? c.hi : ib.constant(Ty::I32, i64(u64(k->imm) >> 32));
         Inst* addr = ib.offset(st->ops[0], 4);
-        Inst* s2 = ib.at_index(b, at + 1).store(Ty::I32, addr, hi);
+        Inst* s2 = aligned(ib.at_index(b, at + 1).store(Ty::I32, addr, hi), st->align(), 4);
         s2->tbaa = st->tbaa;
         st->mem = Ty::I32;
         set_operand(st, 1, lo);
@@ -521,10 +521,10 @@ bool split_reloaded_copies(Function& f) {
             usize at = k;
             auto ib = IRBuilder(f).at(b, at);
             for (usize p = 0; p < n; ++p)
-                if (!parts[p].v) parts[p].v = ib.load(Ty::I32, parts[p].mem, ib.offset(l->ops[0], parts[p].at));
+                if (!parts[p].v) parts[p].v = aligned(ib.load(Ty::I32, parts[p].mem, ib.offset(l->ops[0], parts[p].at)), l->align(), parts[p].at);
             s += at - k;
             auto sb = IRBuilder(f).at(b, s);
-            for (usize p = 0; p < n; ++p) sb.store(parts[p].mem, sb.offset(st->ops[0], parts[p].at), parts[p].v);
+            for (usize p = 0; p < n; ++p) aligned(sb.store(parts[p].mem, sb.offset(st->ops[0], parts[p].at), parts[p].v), st->align(), parts[p].at);
             kill(st);
             k = s;
             changed = true;

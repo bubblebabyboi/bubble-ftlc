@@ -41,12 +41,13 @@ static i64 back_edge_step(const Block* h, const Inst* iv) {
     return step;
 }
 
-Inst* carried_phi(Function& f, Block* h, Block* pre, Inst* iv, const AddrForm& at, i64 off, Ty ty, u8 tbaa,
+Inst* carried_phi(Function& f, Block* h, Block* pre, Inst* iv, const AddrForm& at, i64 off, const Inst* like,
                   auto inside, auto carried) {
     IRBuilder b = IRBuilder(f).before_terminator(pre);
     Inst* scaled = b.make(Op::Mul, Ty::I64, {iv->ops[pred_index(h, pre)], b.constant(Ty::I64, at.scale)});
-    Inst* first = b.load(ty, ty, b.offset(b.make(Op::Add, Ty::I64, {at.base, scaled}), off));
-    first->tbaa = tbaa;
+    const Ty ty = like->ty;
+    Inst* first = aligned(b.load(ty, ty, b.offset(b.make(Op::Add, Ty::I64, {at.base, scaled}), off)), like->align());
+    first->tbaa = like->tbaa;
     touch(first);
     Inst* phi = IRBuilder(f).at_index(h, 0).make(Op::Phi, ty);
     for (Block* p : h->preds) add_operand(phi, inside(p) ? carried(p) : first);
@@ -131,7 +132,7 @@ bool forward_carried_store(Function& f, Block* h, Block* pre, const Vec<Block*>&
     walk(false);
     if (!ok) return false;
     walk(true);
-    Inst* phi = carried_phi(f, h, pre, iv, at, at.off - dist, ty, loads[0]->tbaa, inside,
+    Inst* phi = carried_phi(f, h, pre, iv, at, at.off - dist, *std::ranges::min_element(loads, {}, &Inst::align_log), inside,
                             [&](Block* p) { return out[p]; });
     auto replaced = [&](const Inst* i) { return contains(loads, i); };
     for (Inst* i : insts_of(f))
@@ -192,7 +193,7 @@ bool reuse_carried_loads(Function& f, Block* h, Block* pre, const Vec<Block*>& l
         bool ok = true;
         for (Inst* s : stores) ok = ok && tbaa_disjoint(s, l1) && tbaa_disjoint(s, l2);
         if (!ok) continue;
-        Inst* phi = carried_phi(f, h, pre, x2, f2, f2.off, l2->ty, l2->tbaa, inside, [&](Block*) { return l1; });
+        Inst* phi = carried_phi(f, h, pre, x2, f2, f2.off, l2, inside, [&](Block*) { return l1; });
         for (Inst* i : insts_of(f))
             replace_operand(i, l2, phi);
         kill(l2);
@@ -320,7 +321,8 @@ bool promote_loop_loads(Function& f, bool reuse_only) {
                 addr = IRBuilder(f).before_terminator(pre).make(Op::Add, Ty::I64, {c.at.base, k});
             }
             auto make_load = [&](Block* b, usize pos) {
-                Inst* l = IRBuilder(f).at_index(b, pos).load(c.ty, c.ty, addr);
+                const Inst* least = *std::ranges::min_element(c.loads, {}, &Inst::align_log);
+                Inst* l = aligned(IRBuilder(f).at_index(b, pos).load(c.ty, c.ty, addr), least->align());
                 l->tbaa = c.tbaa;
                 touch(l);
                 return l;

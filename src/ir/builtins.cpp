@@ -169,8 +169,8 @@ static bool lower_small_memcmp(const Module& m, Function& f, Vec<Inst*>& cand) {
         };
         SmallVec<Part, 4> parts{{0, w}};
         if (len > w) parts.push_back({len - w, w});
+        u32 a = 16;
         if constexpr (target_strict_align) {
-            u32 a = 16;
             for (int k = 0; k < 2; ++k)
                 if (u64 lit; !literal_word(m, c->ops[k], 0, 1, lit)) a = min(a, known_align(c->ops[k], &m));
             parts.clear();
@@ -185,7 +185,7 @@ static bool lower_small_memcmp(const Module& m, Function& f, Vec<Inst*>& cand) {
             u64 lit;
             if (literal_word(m, base, off, w, lit))
                 return sb.constant(ty, i64(lit));
-            return sb.load(ty, int_ty_of_width(w), sb.offset(base, off));
+            return aligned(sb.load(ty, int_ty_of_width(w), sb.offset(base, off)), a, off);
         };
         Inst* acc = nullptr;
         for (auto [off, w] : parts) {
@@ -519,10 +519,10 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
         auto sb = IRBuilder(f).collect(b, seq);
         for (i64 off = 0; off < len;) {
             i64 w = width(off);
-            loads.push_back({off, sb.load(w == 8 ? Ty::I64 : Ty::I32, int_ty_of_width(w), sb.offset(s, off))});
+            loads.push_back({off, aligned(sb.load(w == 8 ? Ty::I64 : Ty::I32, int_ty_of_width(w), sb.offset(s, off)), from, off)});
             off += w;
         }
-        for (auto& [off, l] : loads) sb.store(l->mem, sb.offset(d, off), l);
+        for (auto& [off, l] : loads) aligned(sb.store(l->mem, sb.offset(d, off), l), to, off);
         splice(b, k, seq);
         return true;
     }
@@ -557,7 +557,7 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
             Inst* v = w >= 4 ? word : byte;
             if (w == 2) v = sb.make(Op::Mul, Ty::I32, {byte, sb.constant(Ty::I32, 0x0101)});
             if (w == 4) v = sb.make(Op::Trunc, Ty::I32, {word});
-            sb.store(int_ty_of_width(w), a, v);
+            aligned(sb.store(int_ty_of_width(w), a, v), to, off);
             off += w;
         }
         splice(b, k, seq);

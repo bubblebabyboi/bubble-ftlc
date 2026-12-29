@@ -436,6 +436,7 @@ static bool trim_zero_fills(Function& f) {
             auto covered_at = [&cov](i64 x) { return cov[x >> 6] >> (x & 63) & 1; };
             i64 covered = 0;
             bool foreign = false;
+            u32 align = known_align(m->ops[0]); // the stores that follow may know more
             for (usize j = k + 1; j < b->insts.size() && covered < n; ++j) {
                 Inst* i = b->insts[j];
                 bool fill = i->op == Op::Call && zero_memset(i);
@@ -459,6 +460,7 @@ static bool trim_zero_fills(Function& f) {
                 } else if (!same) {
                     foreign = true;
                 } else if (lo < n && lo > -w) {
+                    align = max(align, align_at(i->align(), lo));
                     for (i64 x = max<i64>(lo, 0); x < min(lo + w, n); ++x)
                         if (!covered_at(x)) cov[x >> 6] |= u64{1} << (x & 63), ++covered;
                 }
@@ -475,10 +477,10 @@ static bool trim_zero_fills(Function& f) {
             if (lo == 0 && hi == n) continue;
             changed = true;
             IRBuilder ib = IRBuilder(f).at(b, k);
-            if (hi - lo <= 64 && (hi - lo) % 8 == 0) {
+            if (hi - lo <= 64 && (hi - lo) % 8 == 0 && (!target_strict_align || align >= 8)) {
                 Inst* zero = ib.constant(Ty::I64, 0);
                 for (i64 o = lo; o < hi; o += 8)
-                    if ((cov[o >> 6] >> (o & 63) & 255) != 255) ib.store(Ty::I64, ib.offset(m->ops[0], o), zero);
+                    if ((cov[o >> 6] >> (o & 63) & 255) != 255) aligned(ib.store(Ty::I64, ib.offset(m->ops[0], o), zero), align, o);
                 kill(m);
             } else {
                 set_operand(m, 0, ib.offset(m->ops[0], lo));

@@ -64,6 +64,11 @@ void realign_locals(Function& f);
 // The alignment that an address has for sure, up to 16. Without the module less is known of globals.
 [[nodiscard]] u32 known_align(const Inst* p, const Module* m = nullptr);
 [[nodiscard]] inline u32 align_at(u32 align, i64 off) { return off ? u32(min<u64>(align, u64(off) & -u64(off))) : align; }
+// A new load or store `off` bytes behind an address with this alignment. Without it, split_misaligned() would take the access apart.
+inline Inst* aligned(Inst* access, u32 align, i64 off = 0) {
+    if constexpr (target_strict_align) access->set_align(align_at(align, off));
+    return access;
+}
 bool split_misaligned(Function& f, const Module& m);
 [[nodiscard]] bool dense_switch(
     const Function& f, const Inst* t

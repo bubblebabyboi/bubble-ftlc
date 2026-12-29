@@ -668,7 +668,7 @@ static Inst* dense_index(const Module& m, Function& f, IRBuilder& ib, Inst* x, T
     if (ew > 1) di = ib.make(Op::Shl, Ty::I64, {di, ib.constant(Ty::I64, 1)});
     Inst* ga = ib.make(Op::GlobalAddr, Ty::I64);
     set_imm(ga, pool_constant(m, f, map.data(), u32(map.size())));
-    return ib.load(it, ew == 1 ? Ty::I8 : Ty::I16, ib.make(Op::Add, Ty::I64, {ga, di}));
+    return aligned(ib.load(it, ew == 1 ? Ty::I8 : Ty::I16, ib.make(Op::Add, Ty::I64, {ga, di})), ew);
 }
 
 bool search_sorted_tables(const Module& m, Function& f) {
@@ -792,7 +792,7 @@ bool search_sorted_tables(const Module& m, Function& f) {
             if (w > 1) off = ib.make(Op::Mul, Ty::I64, {off, ib.constant(Ty::I64, w)});
             Inst* ga = ib.make(Op::GlobalAddr, Ty::I64);
             set_imm(ga, g->imm);
-            Inst* ld = ib.load(v->ty, v->mem, ib.make(Op::Add, Ty::I64, {ga, off}), v->mem_signed);
+            Inst* ld = aligned(ib.load(v->ty, v->mem, ib.make(Op::Add, Ty::I64, {ga, off}), v->mem_signed), v->align());
             ld->tbaa = v->tbaa;
             base = ib.select(ib.cmp(le, ld, x), idx, base);
             left -= half;
@@ -930,7 +930,7 @@ bool scan_sorted_tables(const Module& m, Function& f) {
                 if (w > 1) o = ib.make(Op::Mul, Ty::I64, {o, ib.constant(Ty::I64, w)});
                 Inst* ga = ib.make(Op::GlobalAddr, Ty::I64);
                 set_imm(ga, g->imm);
-                Inst* ld = ib.load(vt, v->mem, ib.make(Op::Add, Ty::I64, {ib.make(Op::Add, Ty::I64, {ga, ib.constant(Ty::I64, off)}), o}), v->mem_signed);
+                Inst* ld = aligned(ib.load(vt, v->mem, ib.make(Op::Add, Ty::I64, {ib.make(Op::Add, Ty::I64, {ga, ib.constant(Ty::I64, off)}), o}), v->mem_signed), v->align());
                 ld->tbaa = v->tbaa;
                 return kadd ? ib.make(Op::Add, vt, {ld, ib.constant(vt, kadd)}) : ld;
             };
@@ -2108,7 +2108,7 @@ bool form_value_tables(const Module& m, Function& f) {
             set_imm(ga, pool_constant(m, f, data.data(), u32(data.size())));
             Inst* off = bytes == 1 ? idx : ib.make(Op::Shl, Ty::I64, {idx, ib.constant(Ty::I64, std::countr_zero(u32(bytes)))});
             Ty mem = bytes == 1 ? Ty::I8 : bytes == 2 ? Ty::I16 : bytes == 4 ? Ty::I32 : Ty::I64;
-            loaded.push_back(ib.load(pl.phi->ty, mem, ib.make(Op::Add, Ty::I64, {ga, off}), sgn));
+            loaded.push_back(aligned(ib.load(pl.phi->ty, mem, ib.make(Op::Add, Ty::I64, {ga, off}), sgn), u32(bytes)));
         }
         usize rk = pred_index(join, root);
         if (rk == SIZE_MAX) {
@@ -2180,7 +2180,7 @@ bool reload_constant_loads(const Module& m, Function& f) {
                 for (Inst* i : ul.of(ld))
                     if (i->op != Op::Phi && i->block != b && dominates(s, i->block)) uses.push_back(i);
                 if (uses.empty()) continue;
-                Inst* c = IRBuilder(f).after_phis(s).load(ld->ty, ld->mem, ld->ops[0], ld->mem_signed);
+                Inst* c = aligned(IRBuilder(f).after_phis(s).load(ld->ty, ld->mem, ld->ops[0], ld->mem_signed), ld->align());
                 c->tbaa = ld->tbaa;
                 c->boolean = ld->boolean;
                 for (Inst* u : uses) replace_operand(u, ld, c);

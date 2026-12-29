@@ -84,7 +84,7 @@ void unpack_words(IRBuilder ib, const Pieces& ps, Inst** w, const Ty* wty, const
 }
 template <class Pieces>
 void pack_words(
-    IRBuilder ib, const Pieces& ps, Inst** w, const Ty* wty, const bool* pair, Inst* base, Inst* const* vals, usize most
+    IRBuilder ib, const Pieces& ps, Inst** w, const Ty* wty, const bool* pair, Inst* base, Inst* const* vals, usize most, u32 align = 1
 ) {
     int bytes = word_bytes(ps, most);
     w[0] = w[1] = w[2] = w[3] = nullptr;
@@ -98,7 +98,7 @@ void pack_words(
         }
         bool sse = wty[k] == Ty::F32 || wty[k] == Ty::F64;
         Ty lt = p.mem == Ty::I64 || p.mem == Ty::F64 ? p.mem : p.mem == Ty::F32 ? Ty::F64 : Ty::I32;
-        Inst* l = vals ? vals[pi] : ib.load(lt, p.mem, ib.offset(base, p.offset), p.sign);
+        Inst* l = vals ? vals[pi] : aligned(ib.load(lt, p.mem, ib.offset(base, p.offset), p.sign), align, p.offset);
         if (p.mem == Ty::F32) l = ib.make(Op::FTrunc, Ty::F32, {l});
         if (sse) {
             if (!pair[k]) {
@@ -350,14 +350,15 @@ void pass_in_registers(Module& m) {
                     Inst* from = c->ops[j];
                     Inst* vals[16];
                     bool stored = false;
+                    u32 align = 1;
                     if (Inst* mc = copied_from(b, k, c, from, pl.pieces[j])) {
-                        from = mc->ops[1];
+                        from = mc->ops[1], align = mc->align();
                         kill(mc), erase = true;
                     } else if (pl.pieces[j].size() <= 16 && stored_values(b, k, c, from, pl.pieces[j], vals)) {
                         stored = erase = true;
                     }
                     pack_words(IRBuilder(f).at(b, at), pl.pieces[j], w, wt, pr, from, stored ? vals : nullptr,
-                               most_arg_words);
+                               most_arg_words, align);
                     for (int q = 0; q < n; ++q) ops.push_back(w[q]);
                 }
                 edit_ops(c, [&](OpList& o) { o = std::move(ops); });

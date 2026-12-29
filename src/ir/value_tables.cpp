@@ -278,7 +278,7 @@ Inst* ValueTables::table(IRBuilder& ib, const Vec<Val>& vals, Ty ty, Inst* idx) 
     set_imm(ga, pool_constant(m, f, data.data(), u32(data.size())));
     Inst* off = bytes == 1 ? idx : ib.make(Op::Shl, Ty::I64, {idx, ib.constant(Ty::I64, std::countr_zero(u32(bytes)))});
     Ty mem = flt ? ty : bytes == 1 ? Ty::I8 : bytes == 2 ? Ty::I16 : bytes == 4 ? Ty::I32 : Ty::I64;
-    return ib.load(ty, mem, ib.make(Op::Add, Ty::I64, {ga, off}), sgn);
+    return aligned(ib.load(ty, mem, ib.make(Op::Add, Ty::I64, {ga, off}), sgn), u32(bytes));
 }
 
 bool ValueTables::form(Block* root) {
