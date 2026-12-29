@@ -541,6 +541,12 @@ static void linux_call() {
         case 101: wait_for(1, word(x[10]) * 1000000000 + word(x[10], 1) + 1); x[10] = 0; return;
         case 124: look_at = 0, x[10] = 0; return;
         case 220: x[10] = u64(i64(new_thread(x[10]))); return;
+        case 279: { // memfd_create: a file without a name
+            char path[] = "/tmp/rv64_run.XXXXXX";
+            const int fd = mkstemp(path);
+            if (fd >= 0) unlink(path);
+            return result(fd);
+        }
         case 221: { // execve: the simulator again, with the other program. One that is not for RV64, like /bin/sh, runs by itself.
             std::vector<char*> args{self, const_cast<char*>("-e"), name(10)}, more;
             for (u64 p = x[11]; word(p) && word(p, 1); p += 8) args.push_back(reinterpret_cast<char*>(ram) + word(p, 1));

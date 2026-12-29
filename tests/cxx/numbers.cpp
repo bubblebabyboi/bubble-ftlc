@@ -60,6 +60,10 @@ template <class F> [[gnu::noinline]] void reals(F x, F y) {
     take(std::hypot(x / 1024, y / 1024) > 0), take(std::lerp(x, y, F(0.25))), take(std::ilogb(x)), take(std::ldexp(x, 3)), take(std::fmod(x, y));
 }
 
+// Plain char is no number for <bit>, also where it is unsigned.
+template <class T> constexpr bool counts = requires(T v) { std::popcount(v); };
+static_assert(counts<unsigned char> && !counts<char> && !counts<signed char> && !counts<bool> && !counts<wchar_t>);
+
 int main() {
     check<signed char>("i8"), check<unsigned char>("u8"), check<short>("i16"), check<unsigned short>("u16"), check<int>("i32"), check<unsigned>("u32"), check<i64>("i64"), check<u64>("u64");
 

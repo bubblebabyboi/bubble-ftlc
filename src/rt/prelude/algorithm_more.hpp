@@ -783,7 +783,7 @@ template <class It> constexpr It prev(It a, typename __ftl_itd<It>::type n = 1) 
   advance(a, -n);
   return a;
 }
-template <class T> concept __ftl_bit_uint = is_unsigned_v<T> && !is_same_v<T, bool> && !is_same_v<T, char8_t>
+template <class T> concept __ftl_bit_uint = is_unsigned_v<T> && !is_same_v<T, bool> && !is_same_v<T, char> && !is_same_v<T, char8_t>
     && !is_same_v<T, char16_t> && !is_same_v<T, char32_t> && !is_same_v<T, wchar_t>;
 template <__ftl_bit_uint T> constexpr int popcount(T x) {
   return __builtin_popcountg(x);
