@@ -275,6 +275,11 @@ that they are still in the cache when their lines are moved. And a header that i
 `compress/../common/mem.h` and `common/mem.h`, is read from disk once. zstd compiles in 6% less time at
 `-O0`. Lua and zlib, with few such headers, did not change.
 
+The files of a program are also preprocessed at the same time. A header with two paths used to stop that for all files, because
+the second path only turned up while reading. These paths are now followed before the threads start. For the 26 files of
+zstd this halves the time until parsing begins, and the whole compile at `-O0` takes 13% less time in the median and 21% less
+at best.
+
 ### Less work on every thread
 
 - Dead code is found in one walk backwards over a function. Before, it took a walk and a list of everything alive.
@@ -296,6 +301,10 @@ Together: 2 to 4% less time at `-O3` and 1 to 3% less at `-O0` on an M4, for up 
 - Generating code for the first functions while the rest is still parsed. In a prototype for C, 94% of SQLite's functions
   were ready early, but the parser became slower by as much as was saved, and code can only be generated when the whole
   program is known, because of inlining.
+- Parsing the bodies of C functions on several threads. In a prototype one thread read the file and gave 2,703 of the
+  bodies in SQLite to three others. The output stayed the same, but the whole compile took 5 to 6% longer in the median and
+  was no faster at best. The first thread saved 9 of its 39 ms: it still reads all declarations, looks through each body to
+  see if it can be moved, and waits about 50 times until all bodies are done.
 - Parsing the bodies of C++ functions on several threads. In a prototype 120 of 438 compiles gave another result than
   before, and each cause that we fixed led to the next one.
 - Skipping optimizer passes that will find nothing, by first noting what a function contains. Most passes do change

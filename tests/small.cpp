@@ -9,6 +9,7 @@
 //   ftlc run -O2 tests/small.cpp reuse NEW                 with --cache, a changed program gets the same bytes as without it
 //   ftlc run -O2 tests/small.cpp c NEW [NATIVE]            the C programs of tests/c, and the real ones, print what they should.
 //                                                          NEW may make RV64 programs; NATIVE then builds the simulator for them
+//   ftlc run -O2 tests/small.cpp threads NEW               any number of threads writes the same bytes
 //   ftlc run -O2 tests/small.cpp awake NEW                 a helper that keeps the Mac awake stops when it should
 //   ftlc run -O2 tests/small.cpp ahead NEW                 a program that macOS examines ahead of time is moved, and never runs before
 #include "tools.h"
@@ -149,7 +150,8 @@ static std::pair<std::string, std::string> first_difference(const std::string& a
 
 // The programs in tests/c, each at four levels, and those of the real programs that are C. A program with a line of types
 // is built once for each. What they should print is in expected.txt; WRITE=1 writes it, which takes a compiler that is right.
-static int c_programs(const std::string& ftlc, const std::string& native) {
+static std::string native; // an ftlc for this machine, when the one to test makes RV64 programs
+static int c_programs(const std::string& ftlc) {
     const fs::path from = "tests/c", dir = work / "c";
     struct Job {
         std::string name, file, type, level;
@@ -1286,6 +1288,77 @@ static int reuse(const std::string& ftlc) {
     return bad != 0;
 }
 
+// Two units whose headers reach each other by two paths. What `__FILE__` says depends on the path that came first.
+static const std::vector<std::pair<const char*, const char*>> two_paths = {
+    {"left/a.c", R"(#include "a.h"
+#include "../right/b.h"
+#include "part.h"
+int main(void) { return puts(types_file()), puts(a_file()), puts(b_file()), other() + part_1 + part_2 != 6; })"},
+    {"right/b.c", R"(#include "b.h"
+#define SECOND
+#include "../left/part.h"
+#include "../left/a.h"
+int other(void) { struct A a = {1, 0}; struct B b = {&a, part_2}; return puts(types_file()), puts(a_file()), b.a->x + b.y; })"},
+    {"left/a.h", R"(#ifndef A_H
+#define A_H
+#include "../right/b.h"
+#include "types.h"
+#include <stdio.h>
+static const char* a_file(void) { return __FILE__; }
+#endif)"},
+    {"right/b.h", R"(#pragma once
+#include "../left/types.h"
+#include "../left/a.h"
+static const char* b_file(void) { return __FILE__; }
+int other(void);)"},
+    {"left/types.h", R"(#pragma once
+struct A { int x; struct B* b; };
+struct B { struct A* a; int y; };
+static const char* types_file(void) { return __FILE__; })"},
+    {"left/part.h", R"(#ifdef SECOND
+enum { part_2 = 2 };
+#else
+enum { part_1 = 1 };
+#define SECOND
+#include "../left/part.h"
+#endif)"},
+};
+
+static int threads(const std::string& ftlc) {
+    const fs::path dir = fs::absolute(work / "threads");
+    Args own;
+    for (auto& [name, text] : two_paths) {
+        const fs::path file = dir / name;
+        fs::create_directories(file.parent_path());
+        std::ofstream to(file);
+        to << text << "\n";
+        if (file.extension() != ".c") continue;
+        own.push_back(file.string());
+        for (int k = 0; k < 10'000; ++k) to << "int unused" << k << "(int);\n";  // small files are read one after the other
+    }
+    const std::string out = (dir / "program").string(), errors = (dir / "errors").string();
+    int builds = 0, bad = 0;
+    auto check = [&](const std::string& what, const Args& args, auto works) {
+        std::string one;
+        for (const char* jobs : {"1", "2", "4", "8"}) {
+            const bool built = run(args, "", "", errors, (std::string("FTLC_JOBS=") + jobs).c_str()).ok();
+            if (*jobs == '1') one = contents(out);
+            const bool good = built && contents(out) == one && works();
+            ++builds, bad += !good;
+            if (!good) std::println("FAIL {} with {} threads\n{}", what, jobs, contents(errors).substr(0, 600));
+        }
+    };
+    for (const char* level : {"-O0", "-O3"}) {
+        Args args{ftlc, "-w", level};
+        append(args, own), append(args, {"-o", out});
+        check(std::string("two paths ") + level, args, [&] { return run({out}, "", out + ".txt").ok(); });
+        for (const Program& p : all)
+            check(p.name + " " + level, command(ftlc, p, {level}, out), [&] { return works(p.name, {out}, dir); });
+    }
+    std::println("threads: {} builds, {} wrong", builds, bad);
+    return bad != 0;
+}
+
 // How many seconds the processes with this word in their command have worked.
 static double worked(const std::string& word) {
     double sum = 0;
@@ -1436,10 +1509,20 @@ static int speed(const std::string& ref, const std::string& now, int rounds) {
 
 int main(int argc, char** argv) {
     std::string what = argc > 2 ? argv[1] : "";
-    const bool alone = what == "c" || what == "edits" || what == "meanings" || what == "links" || what == "sources" || what == "runs"
-        || what == "awake" || what == "ahead" || what == "reuse";
+    // The tests that look at one compiler. The others compare two.
+    static constexpr std::pair<std::string_view, int (*)(const std::string&)> tests[] = {
+        {"edits", edits}, {"meanings", meanings}, {"runs", runs}, {"awake", awake}, {"ahead", ahead}, {"reuse", reuse}, {"threads", threads},
+        {"links", [](const std::string& ftlc) { return links(ftlc, false); }},
+        {"sources", [](const std::string& ftlc) { return links(ftlc, true); }},
+        {"c", c_programs},
+    };
+    const auto* test = std::ranges::find(tests, what, [](const auto& t) { return t.first; });
+    const bool alone = test != std::end(tests);
     if (!alone && (argc < 4 || (what != "same" && what != "speed"))) {
-        std::println(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small edits NEW | small meanings NEW | small links NEW | small sources NEW | small runs NEW | small awake NEW | small ahead NEW | small reuse NEW | small c NEW [NATIVE]");
+        std::print(stderr, "usage: small same REF NEW [changes] | small speed REF NEW [rounds] | small c NEW [NATIVE]");
+        for (const auto& [name, _] : tests)
+            if (name != "c") std::print(stderr, " | small {} NEW", name);
+        std::println(stderr);
         return 2;
     }
     if (!fs::exists(programs)) return std::println(stderr, "run this from the top directory of the repository"), 2;
@@ -1447,8 +1530,8 @@ int main(int argc, char** argv) {
         std::string ftlc = fs::absolute(argv[2]).string();
         if (access(ftlc.c_str(), X_OK)) return std::println(stderr, "{}: no such program", ftlc), 2;
         clean_environment();
-        if (what == "c") return c_programs(ftlc, argc > 3 ? fs::absolute(argv[3]).string() : "");
-        return what == "reuse" ? reuse(ftlc) : what == "awake" ? awake(ftlc) : what == "ahead" ? ahead(ftlc) : what == "runs" ? runs(ftlc) : what == "meanings" ? meanings(ftlc) : what == "links" || what == "sources" ? links(ftlc, what == "sources") : edits(ftlc);
+        if (argc > 3) native = fs::absolute(argv[3]).string();
+        return test->second(ftlc);
     }
     std::string ref = fs::absolute(argv[2]).string(), now = fs::absolute(argv[3]).string(), more = argc > 4 ? argv[4] : "";
     for (const std::string& f : {ref, now})

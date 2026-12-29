@@ -1307,6 +1307,7 @@ struct IncludePlan : Ftl::ProgramFiles, DirectiveMarks {
                 auto same = canon_ids.find(files->identity(path));
                 if (same != canon_ids.end()) {
                     if (share) other_reads.push_back({line + m.line, id_file[same->second]});
+                    if (keeps_names()) includes.push_back({line + m.line, Unseen}), include_names.emplace_back(name), second_paths = true;
                     continue;
                 }
             }
