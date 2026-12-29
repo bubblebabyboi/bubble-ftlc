@@ -200,10 +200,12 @@ static int code(const std::string& ftlc, const std::string& language) {
     if (!cxx) add_real(several);
     for (const Program& p : all)
         if (p.name == "cjson" || p.name == "zlib" || p.name == "lua" ? !cxx && !bare : cxx) add_real(p);
-    // simd needs an x86 processor, cfiles prints its own size, and strings how far apart two letters are, or only that they are.
+    // Not simd, which needs an x86 processor, cfiles, which prints its own size, strings, which prints how far apart two letters are
+    // (or only that they are), and print_threads, whose lines come in any order.
+    static constexpr std::string_view differ[] = {"simd", "cfiles", "strings", "print_threads"};
     if (cxx && !bare && !native.empty())
         for (const std::string& file : sources("src/tools/train"))
-            if (std::string name = fs::path(file).stem().string(); file.ends_with(".cpp") && name != "simd" && name != "cfiles" && name != "strings")
+            if (std::string name = fs::path(file).stem().string(); file.ends_with(".cpp") && !std::ranges::contains(differ, name))
                 for (const std::string& level : levels) jobs.push_back({name, file, "", level, nullptr, true});
 
     std::map<std::string, std::string> expected;
