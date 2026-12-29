@@ -70,6 +70,19 @@ ftlc run -O2 tests/small.cpp links $after
 ftlc run -O2 tests/small.cpp sources $after
 ```
 
+`large` puts all of Lua in one file, as SQLite does with `sqlite3.c`, and changes it at its start, in the middle, at its end and in
+a file that it includes: numbers, new functions, macros, structs and mistakes. It fails when a build is wrong, or when a helper
+made fewer than a third of them.
+
+`bodies` changes the body of one function in a large file. Most of the new bodies say something that has another meaning, or
+none, at the end of the file, where the helper is when it reads them: a macro, a type or a variable from further down. Each new
+rule for such a file needs a program here.
+
+```sh
+ftlc run -O2 tests/small.cpp large $after
+ftlc run -O2 tests/small.cpp bodies $after
+```
+
 `runs` tests [`ftlc run`](command-line.md#ftlc-run). On a Mac it starts programs from memory; this runs each one that way
 and from its file, and compares output, messages and status. Some of the programs crash, abort or throw on purpose. Then
 it runs one program eight times at once, just after a change.
@@ -136,7 +149,7 @@ the output on the programs in [Benchmarks](benchmarks.md).
 
 Changes reach `master` through a pull request. The [`tests`](../.github/workflows/tests.yml) workflow builds the
 compiler with and without the change on an Apple silicon runner, then runs `same` and `speed` on the two, and `edits`,
-`links`, `sources`, `reuse`, `runs`, `awake` and `ahead` on the new one.
+`meanings`, `large`, `bodies`, `links`, `sources`, `reuse`, `runs`, `awake` and `ahead` on the new one.
 Merge when it passes. It runs once more on `master` after the merge, and the run of the pull request ends.
 
 GitHub does not always have a Mac free. A run that got none is red although no test failed.

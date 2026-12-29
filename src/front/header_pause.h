@@ -79,11 +79,31 @@ struct HeaderPause {
     // the files gives up then.
     usize units = 0, unit = 0, place = 0;
     bool moved = false;
+    // The pause is at the end of a large C file. `functions` are those whose bodies may change, by the lines that they have in
+    // the compile, and `edits` the ones that have, with the place of the new text in `rest`: src/front/edited_functions.cpp.
+    bool at_end = false;
+    struct Function {
+        u32 line;
+        SrcLoc open, close;               // its { and }
+        usize from = 0, body = 0, to = 0;  // in the text
+        bool has_line = false;             // such as an assert()
+    };
+    struct Edit {
+        usize from, to;
+        u32 line, function;
+    };
+    Vec<Function> functions;
+    Vec<Edit> edits;
+    Vec<u32> line_uses;  // the lines whose number the program contains
     // Strings in the files after the paused one.
     usize later_strings = 0;
     Shared<void> state;
 };
 inline HeaderPause* header_pause = nullptr;
+inline bool pauses_at_end() { return header_pause && header_pause->at_end; }
+inline void uses_line(u32 line) {
+    if (pauses_at_end()) [[unlikely]] header_pause->line_uses.push_back(line);
+}
 inline constexpr usize header_pause_strings = usize{1} << 14;
 
 [[noreturn]] void give_up();

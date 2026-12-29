@@ -3638,6 +3638,7 @@ struct Preprocessor {
             l.kind = Tok::IntLit;
             l.suffix = 0;
             u32 at = use_line(t);
+            uses_line(at);
             const LineState* st = line_states.empty() ? nullptr : line_state(map_file(at));
             l.ival = logical_line(at) + (st ? st->delta : 0);
             dst->push_back(l);
@@ -4771,7 +4772,62 @@ struct Preprocessor {
         saved.log.clear();
     }
     bool share = false, no_new_read = false;
+    // For a pause at the end of a file: the lines of the file where a macro changed first and last. The line of an #include counts
+    // for all that is in it.
+    struct Change {
+        u32 first = 0, last = 0;
+        bool had = false;  // defined before the first
+    };
+    Vec<Change> changes;
+    Vec<u32> own_macros;
+    void note_change(u32 sym) {
+        if (program_files && !program_files->units.empty() && unit_at != header_pause->unit) return;
+        if (sym >= changes.size()) changes.resize(sym + 4096);
+        Change& c = changes[sym];
+        const bool first = !c.last;
+        c.last = frames.empty() ? in[i ? i - 1 : 0].line : frames[0].in[frames[0].i ? frames[0].i - 1 : 0].line;
+        if (first) c.first = c.last, c.had = macros.find(sym);
+    }
+    bool changed_after(u32 sym, u32 line) const { return sym < changes.size() && changes[sym].last > line; }
+    // Whether the words of a function mean at the end of the file what they did at these lines, and the words that their macros
+    // lead to, and all groups of #if in it end in it. Macros that only the function itself defines are forgotten before it is read
+    // again.
+    bool same_later(std::span<const Token> text, u32 first, u32 last) {
+        Vec<u32> work;
+        UnorderedSet<u32> seen;
+        int depth = 0;
+        for (usize k = 0; k + 1 < text.size(); ++k) {
+            const u32 sym = name_sym(text[k]);
+            if (text[k].kind == Tok::Hash && text[k].line_start) {
+                const u32 name = name_sym(text[k + 1]);
+                const StringView d = name == ~0u ? StringView() : interner().name(name);
+                if (d.starts_with("if")) ++depth;
+                else if (d == "endif" ? !depth-- : d.starts_with("el") ? !depth : d != "define" && d != "undef") return false;
+            }
+            if (sym == ~0u || !seen.insert(sym).second) continue;
+            if (!changed_after(sym, first)) work.push_back(sym);
+            else if (const Change& c = changes[sym]; c.had || c.first < first || c.last > last) return false;
+            else own_macros.push_back(sym);
+        }
+        if (depth) return false;
+        const u32 counter = interner().intern("__COUNTER__");
+        while (!work.empty())
+            if (const Macro* m = macros.find(take_back(work)))
+                for (const Token& t : m->body) {
+                    const u32 sym = name_sym(t);
+                    if (sym == counter || (sym != ~0u && changed_after(sym, first))) return false;
+                    if (sym != ~0u && seen.insert(sym).second) work.push_back(sym);
+                }
+        return true;
+    }
+    void forget_own_macros() {
+        for (u32 sym : exchange(own_macros, {})) {
+            if (sym < def_read.size()) def_read[sym] = 0;
+            macros.erase(sym);
+        }
+    }
     void unit_change(u32 sym) {
+        if (pauses_at_end()) [[unlikely]] note_change(sym);
         Saved& saved = saving_target ? target_saved : unit_saved;
         if (!((program_files && !program_files->units.empty()) || saving_target)) return;
         if (sym >= saved.in.size()) saved.in.resize(sym + 256);

@@ -5,6 +5,8 @@
 //   ftlc run -O2 tests/small.cpp meanings NEW              the same where the file changes what its headers do
 //   ftlc run -O2 tests/small.cpp links NEW                 the same for a link of several .o files, one of them changed
 //   ftlc run -O2 tests/small.cpp sources NEW               the same for several source files in one command
+//   ftlc run -O2 tests/small.cpp large NEW                 the same for one large file, changed at its start, in the middle, at its end
+//   ftlc run -O2 tests/small.cpp bodies NEW                the same for function bodies in it that mean something else further down
 //   ftlc run -O2 tests/small.cpp runs NEW                  ftlc run: programs do the same from memory as from their file
 //   ftlc run -O2 tests/small.cpp reuse NEW                 with --cache, a changed program gets the same bytes as without it
 //   ftlc run -O2 tests/small.cpp c NEW [NATIVE]            the C programs of tests/c, and the real ones, print what they should.
@@ -1074,6 +1076,301 @@ static int links(const std::string& ftlc, bool sources_only) {
     return wrong || used * 10 < total * 8 || small_used * 5 < small_total;
 }
 
+// All of Lua in one file, like sqlite3.c: with its headers in the middle and nothing but an #ifndef in front. The program
+// also prints what four small functions return, which the test changes: at the start of the file, in its middle, at its end and
+// in a file that it includes.
+static std::string all_of_lua(const std::map<std::string, std::string>& own) {
+    const fs::path from = programs / "lua";
+    std::set<std::string> seen;
+    auto take = [&](auto& self, const std::string& name) -> std::string {
+        std::istringstream in(contents(from / name));
+        std::string text;
+        for (std::string line; std::getline(in, line);) {
+            if (!line.starts_with("#include \"")) text += line + "\n";
+            else if (std::string other = line.substr(10, line.find('"', 10) - 10); seen.insert(other).second) text += self(self, other);
+        }
+        return text;
+    };
+    std::string text = "/* All of Lua in one file. */\n#ifndef ONE_C\n#define ONE_C\n";
+    for (const char* f : {"lzio", "START", "lctype", "lopcodes", "lmem", "lundump", "ldump", "lstate", "lgc", "llex", "lcode", "lparser", "ldebug", "MIDDLE", "INSIDE",
+                          "lfunc", "lobject", "ltm", "lstring", "ltable", "ldo", "lvm", "lapi", "lauxlib", "lbaselib", "lcorolib", "ldblib", "liolib",
+                          "lmathlib", "loadlib", "loslib", "lstrlib", "ltablib", "lutf8lib", "linit", "END"})
+        if (auto it = own.find(f); it == own.end()) text += take(take, f + std::string(".c"));
+        else text += f == std::string("INSIDE") ? "#include \"inside.h\"\n" : it->second;
+    return text + "#endif\n";
+}
+
+// One program compiled with a helper and without one: the same messages and status, and programs that print the same, or
+// object files that say the same.
+struct Compared {
+    bool good = false, by_helper = false, told = false;
+};
+static Compared with_and_without(const std::string& ftlc, const fs::path& dir, const std::string& name, const Args& options, const Args& files, const Args& input, int first) {
+    constexpr std::string_view note = "ftlc: kept headers: ";
+    const std::string out = (dir / "program").string();
+    // A short path: the helper has a socket there.
+    const std::string cache = "FTLC_CACHE_DIR=" + fs::relative(dir / "c").string();
+    const bool object = files.back().empty();
+    std::string said[2], printed[2];
+    Result r[2];
+    // Every second change is asked for at once, the others when the helper had time to begin.
+    for (int with : {first, 1 - first}) {
+        fs::remove(out);
+        Args a{"/usr/bin/env", cache, with ? "FTLC_KEEP_HEADERS=trace" : "FTLC_KEEP_HEADERS=0", "FTLC_NOCACHE=1", ftlc};
+        append(a, options), append(a, {"-I", fs::absolute(programs / "lua").string(), "-I", dir.string(), "-o", out});
+        for (const std::string& f : files)
+            if (!f.empty()) a.push_back((dir / f).string());
+        r[with] = run(a, "", "", (dir / "said").string());
+        said[with] = contents(dir / "said");
+        if (!r[with].ok()) continue;
+        Args go{out};
+        append(go, input);
+        if (object) printed[with] = facts(contents(out));
+        else printed[with] = std::to_string(run(go, "", (dir / "printed").string()).status) + contents(dir / "printed");
+    }
+    Compared c;
+    if (size_t at = said[1].find(note); at != std::string::npos) {
+        const std::string how = said[1].substr(at + note.size(), said[1].find('\n', at) - at - note.size());
+        // Not when a helper only started an ordinary compile.
+        c.by_helper = how.starts_with("used") && !how.ends_with("in an ordinary compile"), c.told = how.starts_with("not used");
+        said[1].erase(at, note.size() + how.size() + 1);
+    }
+    c.good = r[0].status == r[1].status && said[0] == said[1] && printed[0] == printed[1];
+    if (std::getenv("SHOW")) std::println("{}: {}", name, c.by_helper ? "by the helper" : c.told ? "not used, there are messages" : "none");
+    if (!c.good)
+        std::println("FAIL {}{}: status {} and {}\n--- without\n{}\n--- with\n{}\n{}", name, c.by_helper ? " by the helper" : "", r[0].status,
+                     r[1].status, (said[0] + printed[0]).substr(0, 600), (said[1] + printed[1]).substr(0, 600), object ? extra(printed[1], printed[0]).substr(0, 600) : "");
+    return c;
+}
+
+// Changes one large file again and again, and compiles it with a helper and without one: the same messages and status, and
+// programs that print the same, or object files that say the same.
+static int large(const std::string& ftlc) {
+    struct Edit {
+        std::string what, place, text;
+    };
+    auto returns = [](const std::string& name, const std::string& value) { return "int " + name + "(void) { return " + value + "; }\n"; };
+    const std::vector<Edit> edits = {
+        {"a number at the start", "START", returns("at_start", "2")},
+        {"another number at the start", "START", returns("at_start", "3")},
+        {"a number in the middle", "MIDDLE", returns("in_the_middle", "4")},
+        {"a number at the end", "END", returns("at_the_end", "5")},
+        {"a number in the included file", "INSIDE", returns("inside", "6")},
+        {"another number in the included file", "INSIDE", returns("inside", "7")},
+        {"a line number in the middle", "MIDDLE", returns("in_the_middle", "__LINE__")},
+        {"more lines at the start", "START", "\n\n\n" + returns("at_start", "8") + "\n"},
+        {"fewer lines", "START", returns("at_start", "9")},
+        {"another function in the middle", "MIDDLE", "static int added(int n) { return n * n; }\n" + returns("in_the_middle", "added(10)")},
+        {"that function with a variable", "MIDDLE", "static int added(int n) { static int all = 5; all += n; return all; }\n" + returns("in_the_middle", "added(10) + added(1)")},
+        {"without the function", "MIDDLE", returns("in_the_middle", "11")},
+        {"a macro of the start used at the end", "END", returns("at_the_end", "NOT_YET + 1")},
+        {"that macro", "START", "#define NOT_YET 12\n" + returns("at_start", "NOT_YET")},
+        {"another value of it", "START", "#define NOT_YET 13\n" + returns("at_start", "NOT_YET")},
+        {"a type at the start", "START", "#define NOT_YET 14\nstruct Pair { char a; int b; };\n" + returns("at_start", "(int)sizeof(struct Pair)")},
+        {"a larger type", "START", "#define NOT_YET 14\nstruct Pair { char a; int b[4]; };\n" + returns("at_start", "(int)sizeof(struct Pair)")},
+        {"a mistake in the middle", "MIDDLE", returns("in_the_middle", "no_such_name")},
+        {"a missing brace in the middle", "MIDDLE", "int in_the_middle(void) { return 15;\n"},
+        {"mended", "MIDDLE", returns("in_the_middle", "15")},
+        {"a warning at the end", "END", returns("at_the_end", "1 << 40")},
+        {"no warning", "END", returns("at_the_end", "(int)sizeof \"some \\\"words\\\"\"")},
+    };
+    struct Job {
+        std::string name;
+        Args options;
+        bool object;
+    };
+    const std::vector<Job> jobs = {{"-O0", {"-O0"}, false}, {"-O3", {"-O3"}, false}, {"-c -O0", {"-O0", "-c"}, true}, {"-O0 -Wall", {"-O0", "-Wall"}, false}};
+    std::atomic<size_t> next = 0;
+    int wrong = 0, total = 0, used = 0, errors = 0;
+    std::mutex mu;
+    auto worker = [&] {
+        for (size_t k; (k = next++) < jobs.size();) {
+            const Job& j = jobs[k];
+            const fs::path dir = fs::absolute(work / "large" / std::to_string(k));
+            fs::remove_all(dir), fs::create_directories(dir);
+            std::map<std::string, std::string> own = {{"START", returns("at_start", "1")}, {"MIDDLE", returns("in_the_middle", "1")}, {"INSIDE", returns("inside", "1")}, {"END", returns("at_the_end", "1")}};
+            std::ofstream(dir / "main.c") << "#define main lua_main\n#include \"lua.c\"\n#undef main\nint at_start(void); int in_the_middle(void); int inside(void); int at_the_end(void);\n"
+                                             "int main(int n, char** v) { printf(\"%d %d %d %d\\n\", at_start(), in_the_middle(), inside(), at_the_end()); return lua_main(n, v); }\n";
+            for (size_t n = 0; n <= edits.size(); ++n) {
+                if (n) own[edits[n - 1].place] = edits[n - 1].text;
+                std::ofstream(dir / "inside.h") << own["INSIDE"];
+                std::ofstream(dir / "one.c") << all_of_lua(own);
+                const Compared c = with_and_without(ftlc, dir, j.name + " with " + (n ? edits[n - 1].what : "nothing"), j.options, {"one.c", j.object ? "" : "main.c"}, {(programs / "lua/test.lua").string()}, n % 2);
+                {
+                    std::lock_guard lock(mu);
+                    wrong += !c.good, total += n > 0, used += n > 0 && c.by_helper, errors += n > 0 && c.told;
+                }
+                const bool by_helper = c.by_helper;
+                if (!by_helper) std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+            }
+            fs::remove_all(dir / "c");
+        }
+    };
+    {
+        std::vector<std::jthread> pool;
+        for (int t = 0; t < 2; ++t) pool.emplace_back(worker);
+    }
+    std::println("{} changes to one large file, {} compiled by a helper, and {} more with messages; {} wrong", total, used, errors, wrong);
+    // An ftlc that does not watch files compiles new functions, macros and types in the ordinary way.
+    return wrong || used * 3 < total;
+}
+
+// Changes the body of one function near the start of a large file. The new body often says something that has a meaning only
+// further down, where a helper may be when it reads the body again. All of them by the helper would be wrong: some need a full compile.
+// [[this=>that]] is this first and then that.
+static int bodies(const std::string& ftlc) {
+    struct Case {
+        std::string name, before, first, then, after;
+    };
+    const std::vector<Case> cases = {
+        {"a number", "", "return a + 1;", "return a + 2;", ""},
+        {"more lines", "", "return a;", "\n\n\nreturn a + 2;", "int line(void) { return __LINE__; }"},
+        {"fewer lines", "", "\n\n\nreturn a;", "return a + 2;", "int line(void) { return __LINE__; }"},
+        {"its own line", "", "return a;", "\nreturn __LINE__;", ""},
+        {"its own name", "", "return a;", "return (int)sizeof __func__;", ""},
+        {"a string", "", "return \"one\"[a % 3];", "return \"two\"[a % 3];", "const char* s(void) { return \"one\"; }"},
+        {"a macro defined later", "", "return a;", "return LATER;", "#define LATER 5\nint later(void) { return LATER; }"},
+        {"a macro in a macro defined later", "#define OUTER INNER\n", "return a;", "return OUTER;", "#define INNER 6"},
+        {"a macro undefined later", "#define GONE 7\n", "return a;", "return GONE;", "#undef GONE"},
+        {"a macro with another value later", "#define VALUE 7\n", "return a;", "return VALUE;", "#undef VALUE\n#define VALUE 8"},
+        {"a condition on a later macro", "", "return a;", "#ifdef LATER\nreturn 1;\n#else\nreturn 2;\n#endif\n", "#define LATER 5"},
+        {"a macro of the function", "", "#define OWN 5\nreturn a + OWN;", "#define OWN 6\nreturn a + OWN;", "int own(void) { return OWN; }"},
+        {"a macro only of the function", "", "#ifndef OWN\n#define OWN 5\n#endif\nreturn a + OWN;", "a += 2;\n#ifndef OWN\n#define OWN 5\n#endif\nreturn a + OWN;", "int own(void) { return OWN; }"},
+        {"a pasted name defined later", "#define PASTE(a, b) a##b\n", "return a;", "return PASTE(LA, TER);", "#define LATER 5"},
+        {"a macro of a header with __COUNTER__, only in functions", "#include \"next.h\"\n", "return a;", "return NEXT;", "int count(void) { return NEXT; } __attribute__((constructor)) static void say(void) { printf(\"%d\\n\", count()); }"},
+        {"__COUNTER__", "", "return a;", "return __COUNTER__;", "int count(void) { return __COUNTER__; }"},
+        {"a macro of a header with __COUNTER__", "#include \"next.h\"\nint zero(void) { return NEXT; }\n", "return a;", "return NEXT;", "int count(void) { return NEXT; }"},
+        {"_Pragma", "", "return a;", "_Pragma(\"pack(1)\") struct { char c; int n; } s; return sizeof s;", "struct Packed { char c; int n; }; int packed(void) { return sizeof(struct Packed); }"},
+        {"a pragma", "", "return a;", "\n#pragma pack(1)\nstruct { char c; int n; } s; return sizeof s;", "struct Packed { char c; int n; }; int packed(void) { return sizeof(struct Packed); }"},
+        {"a header that packs all after it", "", "return a;", "struct { char c; int n; } s; return sizeof s;", "#include \"pack.h\"\nstruct Packed { char c; int n; }; int packed(void) { return sizeof(struct Packed); }"},
+        {"a function declared later", "", "return a;", "return later(a);", "int later(int a) { return a * 2; }"},
+        {"a function with another type later", "int later();\n", "return a;", "return later(3);", "int later(long a) { return (int)a; }"},
+        {"a variable declared later", "", "return a;", "return later;", "int later = 4;"},
+        {"a variable defined later", "extern int later;\n", "return a;", "return later + 1;", "int later = 4;"},
+        {"a constant defined later", "extern const int later;\n", "return a;", "int v[later]; return __builtin_constant_p(later) * 100 + (int)sizeof v;", "const int later = 4;"},
+        {"a case of a constant defined later", "static const int later;\n", "return a;", "switch (a) { case later: return 1; } return 0;", "static const int later = 3;"},
+        {"an array with a length later", "extern int later[];\n", "return a;", "return (int)sizeof later;", "int later[7];"},
+        {"the size of an object known later", "extern char later[];\n", "return a;", "return (int)__builtin_object_size(later, 0);", "char later[8];"},
+        {"an alignment given later", "extern int later;\n", "return a;", "return (int)_Alignof(later);", "_Alignas(64) int later;"},
+        {"an attribute with an alignment later", "extern char later[4];\n", "return a;", "return (int)__alignof__(later);", "extern char later[4] __attribute__((aligned(64))); char later[4];"},
+        {"another name for the linker later", "int later(void);\n", "return a;", "return later ? 1 : 0;", "int later(void) __asm__(\"_other\"); int later(void) { return 1; }"},
+        {"a table filled later", "extern int later[4];\n", "return a;", "return later[a & 1];", "int later[4] = {5, 6};"},
+        {"a weak function later", "int later(void);\n", "return a;", "return later ? 1 : 0;", "int later(void) __attribute__((weak));"},
+        {"a function that does not return, later", "void later(void);\n", "return a;", "if (a) return 1; later();", "__attribute__((noreturn)) void later(void); void later(void) { __builtin_trap(); }"},
+        {"a function deprecated later", "int later(void);\n", "return a;", "return later();", "__attribute__((deprecated)) int later(void); int later(void) { return 1; }"},
+        {"a result to use, later", "int later(void);\n", "return a;", "later(); return 2;", "__attribute__((warn_unused_result)) int later(void); int later(void) { return 1; }"},
+        {"an enumerator declared later", "", "return a;", "return LATER;", "enum { LATER = 3 };"},
+        {"an enum completed later", "enum Later;\n", "return a;", "return (int)sizeof(enum Later);", "enum Later { BIG = 0x100000000 };"},
+        {"a type declared later", "", "return a;", "return (int)sizeof(Later);", "typedef long Later;"},
+        {"a variable with the name of a later type", "", "return a;", "int Later = 2; return a * Later;", "typedef long Later;"},
+        {"a struct completed later", "struct Later;\n", "return a;", "struct Later* p = 0; return (int)sizeof *p;", "struct Later { int a, b; };"},
+        {"a member of a struct completed later", "struct Later; extern struct Later* later;\n", "return a;", "return later->b;", "struct Later { int a, b; } it = {1, 2}; struct Later* later = &it;"},
+        {"a pointer to a struct completed later", "struct Later; extern struct Later* later;\n", "return a;", "struct Later* p = later; return p != 0;", "struct Later { int a, b; } it = {1, 2}; struct Later* later = &it;"},
+        {"its own struct with a later name", "", "return a;", "struct Later { char c[3]; }; return (int)sizeof(struct Later);", "struct Later { int a, b; }; int size(void) { return (int)sizeof(struct Later); }"},
+        {"a struct without a type, later", "", "return a;", "struct Later* p = 0; return _Generic(p, struct Later*: 1, default: 2);", "struct Later { int a; };"},
+        {"a static variable", "", "static int n; return ++n;", "static int n = 5, m = 6; n += m; return ++n;", "int other(void) { static int n = 1; return ++n; }"},
+        {"no static variable", "", "static int n; return ++n;", "return a;", "int other(void) { static int n = 1; return ++n; }"},
+        {"static variables that point to others", "", "static int n; return ++n;", "static int n = 3; static int* p = &n; return ++*p;", ""},
+        {"a static compound literal", "", "return a;", "static int* p = (int[]){1, 2, 3}; return p[a % 3]++;", ""},
+        {"a static variable that nothing uses now", "static int only;\n", "return only;", "return a;", ""},
+        {"a static function that nothing uses now", "static int only(int a) { return a; }\n", "return only(a);", "return a;", ""},
+        {"a constructor", "__attribute__((constructor)) ", "static int n; return n += a > 3 ? 0 : 1;", "static int n; return n += a > 3 ? 0 : 2;", ""},
+        {"a constructor by the line before", "__attribute__((constructor))\n", "static int n; return n += a > 3 ? 0 : 1;", "static int n; return n += a > 3 ? 0 : 2;", ""},
+        {"attributes by the line before", "__attribute__((noinline, aligned(64)))\n", "return a;", "return ((long)f & 63) == 0;", ""},
+        {"a section for the function", "__attribute__((section(\"__TEXT,__own\")))\n", "return a;", "return a + 1;", ""},
+        {"a line number outside of functions", "", "return a;", "\nreturn a + 1;", "int place = __LINE__; int at(void) { return place; }"},
+        {"a comment that takes a function too", "/* [[*/=>]]\nint gone(int a) { return a; }\n/* one */\n", "return a;", "return a;", "int gone(int a); __attribute__((constructor)) static void use(void) { if (gone(1) > 5) puts(\"no\"); }"},
+        {"a comment and the function after it", "/* [[some=>other]] words */\nint near(int a) { return a; }\n", "return a + near(1);", "return a + near(2);", ""},
+        {"a line comment in front of a function", "[[=>//]]int gone(int a) { return a; }\n", "return a;", "return a;", "int gone(int a); __attribute__((constructor)) static void use(void) { if (gone(1) > 5) puts(\"no\"); }"},
+        {"a line comment that goes on", "int y;\n// c[[=> \\ ]]\nint y = 4;\n", "return y;", "return y;", ""},
+        {"an empty line after one that goes on", "int y;\n#define Z 1 \\\n[[\n=>]]int y = 4;\n", "return y;", "return y;", ""},
+        {"a comment around a macro of the function", "", "\n[[=>/*]]\n#define OWN 5\n[[=>*/]]\nreturn a;", "\n[[=>/*]]\n#define OWN 5\n[[=>*/]]\nreturn a;", "#ifdef OWN\n#define f(x) 99\n#endif"},
+        {"a comment around #undef", "#define GONE 7\n", "\n[[=>/*]]\n#undef GONE\n[[=>*/]]\nreturn a;", "\n[[=>/*]]\n#undef GONE\n[[=>*/]]\nreturn a;", "#ifdef GONE\n#define f(x) 99\n#endif"},
+        {"a macro that goes on after a comment", "", "\n#define OWN 5 /* five,\n not six */ * 2\nreturn a;", "\n#define OWN 5 /* five,\n not six */ * 3\nreturn a;", "#define f(x) OWN"},
+        {"a prototype that only the old body had", "", "int abs(int); return abs(-a);", "return abs(-a);", ""},
+        {"a prototype in another body", "", "return a;", "return abs(-a);", "int other(int a) { int abs(int); return abs(a); }"},
+        {"a function of another file", "", "return a;", "return in_two(a);", "int other(int a) { return a; }"},
+        {"a function of another file, declared later", "", "return a;", "return in_two(a);", "int in_two(int a);"},
+        {"an enum completed later, in a struct", "enum Later; struct Has { enum Later* p; }; extern struct Has has;\n", "return a;", "return (int)sizeof *has.p;", "enum Later { BIG = 0x100000000 }; struct Has has;"},
+        {"a macro of the function after a form feed", "", "return a;", "\n\f#define OWN 5\nreturn a;", "#ifdef OWN\n#define f(x) 99\n#endif"},
+        {"a string after a digit separator", "int n = 1'000; const char s[] = \"it's /* [[x=>y]] */\";\n", "return s[8];", "return s[8];", ""},
+        {"a line comment after the function", "", "return a;", "return a; }\n// \\\nint gone(int a) { return a;", "int gone(int a);"},
+        {"a column after the function", "", "return a; } int column(void) { return __builtin_COLUMN();", "return a + 1; } int column(void) { return __builtin_COLUMN();", ""},
+        {"a warning", "", "return a;", "int x; return x;", ""},
+        {"a warning about a format", "", "return a;", "return printf(\"%d\\n\", 1L);", ""},
+        {"a warning about an index", "", "return a;", "int v[3] = {0}; for (int i = 0; i <= 3; i++) a += v[i]; return a;", ""},
+        {"a warning that an attribute had taken away", "", "int x __attribute__((unused)); return a;", "int x; return a;", ""},
+        {"a warning that a comment had taken away", "", "switch (a) { case 1: a++; /* fall through */ default: a++; } return a;", "switch (a) { case 1: a++; default: a++; } return a;", ""},
+        {"noreturn in the old body", "", "void other(int) __attribute__((noreturn)); if (a > 100) other(1); return a;", "return a;", "int calls(int a) { void other(int); other(a); return a + 1; }\nvoid other(int a) { printf(\"%d\\n\", a); }\n__attribute__((constructor)) static void use(void) { calls(1); }"},
+        {"weak in the old body", "", "int none(void) __attribute__((weak)); return none ? a : 1;", "return a;", "int has(void) { int none(void); return none ? 1 : 0; }"},
+        {"extern in the old body", "int later;\n", "extern int later __attribute__((aligned(64))); return a;", "return a;", "int aligned(void) { return __alignof__(later); }"},
+        {"extern in another body", "", "return a;", "return later;", "int other(void) { extern int later; return later; }\nint later = 4;"},
+        {"a header that packs, and another one that ends it", "#include \"pack.h\"\n", "return a;", "struct { char c; int n; } s; return sizeof s;", "#include \"unpack.h\""},
+        {"a macro that a header pushes, and another one pops", "#include \"push.h\"\n", "return a;", "return PUSHED;", "#include \"pop.h\""},
+        {"__has_include", "", "return a;", "\n#if __has_include(\"next.h\")\nreturn 1;\n#endif\nreturn 2;", ""},
+        {"addresses of labels", "", "static void* t[] = {&&x, &&y}; goto *t[a & 1]; x: return 1; y: return 2;", "static void* t[] = {&&y, &&x}; goto *t[a & 1]; x: return 1; y: return 2;", ""},
+        {"extern in the body", "", "extern int later; return later;", "extern int later; return later + 1;", "int later = 4;"},
+        {"extern in the new body", "", "return a;", "extern int later; return later + 1;", "int later = 4;"},
+        {"a header in the body", "", "return a;", "\n#include <limits.h>\nreturn INT_MAX;", ""},
+        {"a library function without its header", "", "return a;", "return (int)strlen(\"four\");", "#include <string.h>\nint length(void) { return (int)strlen(\"four\"); }"},
+        {"a mistake", "", "return a;", "return no_such_name;", ""},
+        {"another type for the result", "", "return a;", "return \"text\";", ""},
+        {"a warning", "", "return a;", "return 1 << 40;", ""},
+        {"a comment that does not end", "", "return a;", "return a; /*", "int later(void) { return 1; } /* here */"},
+        {"a condition that does not end", "", "return a;", "return a;\n#if 1\n", ""},
+        {"a string that does not end", "", "return a;", "return \"a;", ""},
+        {"a brace too many", "", "return a;", "return a; }", ""},
+        {"a brace too few", "", "return a;", "if (a) { return a;", ""},
+        {"two functions", "", "return a;", "return a; } int more(int a) { return a + 1;", ""},
+        {"a line that goes on", "", "return a;", "return a\\\n + 1;", ""},
+        {"assembly", "", "return a;", "__asm__(\"\"); return a + 1;", ""},
+    };
+    std::string filler;
+    for (int k = 0; filler.size() < 150000; ++k) filler += std::format("int filler_{}(int a) {{\n    return a > 0 ? a * {} + filler_{}(a - 1) : 0;\n}}\n", k, k, k ? k - 1 : 0);
+    const std::vector<Args> options = {{"-O2"}, {"-O0", "-Wall", "-Wextra"}};
+    std::atomic<size_t> next = 0;
+    int wrong = 0, total = 0, used = 0, errors = 0;
+    std::mutex mu;
+    auto worker = [&] {
+        for (size_t k; (k = next++) < cases.size() * options.size() * 2;) {
+            const Case& c = cases[k / options.size() % cases.size()];
+            const bool swapped = k >= cases.size() * options.size();  // what the old body leaves behind counts as much as what the new one needs
+            const Args& o = options[k % options.size()];
+            const fs::path dir = fs::absolute(work / "bodies" / std::to_string(k));
+            fs::remove_all(dir), fs::create_directories(dir);
+            std::ofstream(dir / "pack.h") << "#pragma pack(1)\n";
+            std::ofstream(dir / "unpack.h") << "#pragma pack()\n";
+            std::ofstream(dir / "push.h") << "#define PUSHED 1\n#pragma push_macro(\"PUSHED\")\n#undef PUSHED\n#define PUSHED 2\n";
+            std::ofstream(dir / "pop.h") << "#pragma pop_macro(\"PUSHED\")\n";
+            std::ofstream(dir / "two.c") << "int in_two(int a) { return a + 6; }\n";
+            std::ofstream(dir / "next.h") << "#define NEXT __COUNTER__\n";
+            for (int n = 0; n <= 2; ++n) {
+                const bool then = (n == 1) != swapped;
+                std::string text = "#include <stdio.h>\n" + c.before + "int f(int a) {\n    " + (then ? c.then : c.first) + "\n}\n" + filler + c.after
+                    + "\nint main(void) {\n    printf(\"%d %d %d\\n\", f(3), f(2), __LINE__);\n}\n";
+                for (size_t at; (at = text.find("[[")) != std::string::npos;) {
+                    const size_t arrow = text.find("=>", at), end = text.find("]]", at);
+                    text.replace(at, end + 2 - at, then ? text.substr(arrow + 2, end - arrow - 2) : text.substr(at + 2, arrow - at - 2));
+                }
+                std::ofstream(dir / "one.c") << text;
+                const Compared r = with_and_without(ftlc, dir, c.name + ", " + o.back() + (swapped ? ", swapped" : "") + (n == 2 ? ", and back" : ""), o, k % 2 ? Args{"one.c", "two.c"} : Args{"one.c"}, {}, int(k / 2 % 2));
+                {
+                    std::lock_guard lock(mu);
+                    wrong += !r.good, total += n > 0, used += n > 0 && r.by_helper, errors += n > 0 && r.told;
+                }
+                if (!r.by_helper && n < 2) std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+            }
+            fs::remove_all(dir);
+        }
+    };
+    {
+        std::vector<std::jthread> pool;
+        for (int t = 0; t < 4; ++t) pool.emplace_back(worker);
+    }
+    std::println("{} changed bodies in a large file, {} compiled by a helper, and {} more with messages; {} wrong", total, used, errors, wrong);
+    return wrong || used * 3 < total;
+}
+
 // Without what is different in every run of some programs: addresses, and the time of day.
 static std::string steady(std::string s) {
     auto digit = [&](size_t k) { return k < s.size() && std::isdigit(static_cast<unsigned char>(s[k])); };
@@ -1512,6 +1809,7 @@ int main(int argc, char** argv) {
     // The tests that look at one compiler. The others compare two.
     static constexpr std::pair<std::string_view, int (*)(const std::string&)> tests[] = {
         {"edits", edits}, {"meanings", meanings}, {"runs", runs}, {"awake", awake}, {"ahead", ahead}, {"reuse", reuse}, {"threads", threads},
+        {"large", large}, {"bodies", bodies},
         {"links", [](const std::string& ftlc) { return links(ftlc, false); }},
         {"sources", [](const std::string& ftlc) { return links(ftlc, true); }},
         {"c", c_programs},
