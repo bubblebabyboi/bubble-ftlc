@@ -6976,6 +6976,7 @@ void Parser::function_body(Func* f, Vec<Var*>& params) {
                 if (Expr* e = freeze_vla_bounds(p->ty, f->loc)) pre.push_back(expr_stmt(e, f->loc));
         }
     if (wall_ && cxx() && !f->lazy && !in_runtime() && warn_on(Warn::UseAfterMove)) body_at_[f] = pos_;
+    if (target_is_rv64 && lx_.may_alias && !cxx() && !sees_may_alias(peek().loc())) prog_.strict_alias_fns.insert(f);
     f->body = f->attrs & FnAttr::Naked ? naked_body(f) : function_block(depth());
     if (!pre.empty()) {
         if (f->body->kind == StmtKind::Block)

@@ -66,7 +66,10 @@ static bool works(const std::string& name, const Args& program, const fs::path& 
     }
     Args args = program;
     if (name == "lua") args.push_back((programs / "lua/test.lua").string());
-    return run(args, "", a).ok() && contents(a) == contents(programs / name / "expected.txt");
+    const bool ok = run(args, "", a).ok();
+    // Without an operating system one more line comes after the program's own.
+    if (name == "files") return ok && contents(a).starts_with(contents(programs / name / "expected.txt"));
+    return ok && contents(a) == contents(programs / name / "expected.txt");
 }
 
 static int same(const std::string& ref, const std::string& now, bool allow_changes) {
@@ -187,6 +190,8 @@ static int c_programs(const std::string& ftlc) {
         for (const std::string& t : types)
             for (const char* level : {"-O0", "-O1", "-O2", "-O3"}) jobs.push_back({name + (t.empty() ? "" : " " + t), file, t, level});
     }
+    static const Program several{"files", {}};
+    for (const char* level : {"-O0", "-O1", "-O2", "-O3"}) jobs.push_back({several.name, "", "", level, &several});
     for (const Program& p : all)
         if (!bare && (p.name == "cjson" || p.name == "zlib" || p.name == "lua"))
             for (const char* level : {"-O0", "-O1", "-O2", "-O3"}) jobs.push_back({p.name, "", "", level, &p});

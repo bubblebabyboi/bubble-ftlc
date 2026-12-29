@@ -1134,7 +1134,7 @@ class Lowerer {
         vol_objs_ = prog_.has_volatile || src->vol_locals
             || (src->c_runtime && prog_.cxx && (src->rt_vol || prog_.rt_vol_global));
         f->user_body = src->user_def;
-        tbaa_ = opts_.strict_aliasing && !src->c_runtime;
+        tbaa_ = (opts_.strict_aliasing || (opts_.strict_alias_fns && prog_.strict_alias_fns.contains(src))) && !src->c_runtime;
         vec_tbaa_ = opts_.strict_aliasing && src->c_runtime;
         entry_ = cur_ = new_block();
         i32 id = 0;

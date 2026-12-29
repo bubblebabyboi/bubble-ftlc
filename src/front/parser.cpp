@@ -1085,7 +1085,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     if (a == "deprecated") fattrs |= FnAttr::Deprecated;
                     if (sanitize.checks & (SanNonnull | SanReturnsNonnull)) [[unlikely]]
                         nonnull |= nonnull_bits(t, i, a);
-                    lx.may_alias |= is_may_alias(t[i].sym);
+                    if (is_may_alias(t[i].sym)) lx.may_alias = true, lx.may_alias_lines.push_back(t[i].loc().line);
                 }
                 ++i;
             } while (i < t.size() && t[i].kind != Tok::Eof && (d > 0 || t[i - 1].kind != Tok::RParen));
@@ -1339,7 +1339,7 @@ static void strip_attributes(LexResult& lx, usize from, bool cxx) {
                     u32 sym = t[k].sym;
                     StringView a = interner().name(sym);
                     if (sym == sym_likely || sym == sym_unlikely) hint = sym;
-                    lx.may_alias |= is_may_alias(sym);
+                    if (is_may_alias(sym)) lx.may_alias = true, lx.may_alias_lines.push_back(t[k].loc().line);
                     if (sym == sym_ai || sym == sym_ai2) fattrs |= FnAttr::AlwaysInline;
                     if (a == "ms_abi") fatal_unsupported(t[k].loc(), Unsupported::ms_abi);
                     nua |= sym == sym_nua;
@@ -1474,6 +1474,20 @@ u32 Parser::read_of_line(u32 line) const {
     const auto& lr = *parse_setup.line_reads;
     auto it = std::ranges::upper_bound(lr, line, {}, &Pair<u32, u32>::first);
     return it == lr.begin() ? 0 : std::prev(it)->second;
+}
+
+// Whether code at `loc` can use a type with the attribute may_alias. It cannot when it lies in one source file and all of those
+// types in other source files; a header may be anyone's.
+bool Parser::sees_may_alias(SrcLoc loc) {
+    if (!tu_main_lines_ || header_pause || main_line(loc.line) != 1) return true;
+    if (unit_end_lines_.empty())
+        for (const Token& t : toks_)
+            if (t.kind == Tok::Ident && t.sym == sym_tu_end_) unit_end_lines_.push_back(t.loc().line);
+    auto other_file = [&](u32 line) {
+        auto [first, last] = std::minmax(line, loc.line);
+        return main_line(line) == 1 && any_of(unit_end_lines_, [&](u32 end) { return first < end && end < last; });
+    };
+    return !std::ranges::all_of(lx_.may_alias_lines, other_file);
 }
 
 bool Parser::reads_have(const Vec<u32>& reads, u32 read) const {

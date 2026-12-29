@@ -3387,6 +3387,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     IR::LowerOptions lo;
     lo.lifetime_marks = opt.opt_level > 0;
     lo.strict_aliasing = opt.link.strict_aliasing && !lx.may_alias;
+    lo.strict_alias_fns = opt.link.strict_aliasing;
     lo.debug = opt.link.debug || !opt.facts.empty();
     lo.debug_vars = opt.link.debug && opt.opt_level == 0;
     lo.call_scan = opt.opt_level == 0;
