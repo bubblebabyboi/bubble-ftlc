@@ -954,7 +954,11 @@ void lex_rest(HeaderPause& hp, LexResult& lx, Vec<Token>& out) {
     for (const HeaderPause::Edit& e : hp.edits) {
         if (!raw.empty()) raw.pop_back();
         const usize first = raw.size();
-        read(hp.rest.substr(e.from, e.to - e.from), e.line);
+        const StringView text = hp.rest.substr(e.from, e.to - e.from);
+        read(text, e.line);
+        // Not when a comment hides the end, or goes on after it.
+        const Token brace = raw.size() < first + 2 ? Token{} : raw[raw.size() - 2];
+        good &= brace.kind == Tok::RBrace && brace.line == raw.back().line && brace.col == text.size() - (text.rfind('\n') + 1);
         good &= pp.same_later(std::span(raw.data() + first, raw.size() - first), hp.functions[e.function].line, hp.functions[e.function].close.line);
     }
     // The library's headers count for the whole file, wherever it includes them.

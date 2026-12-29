@@ -4790,17 +4790,26 @@ struct Preprocessor {
     }
     bool changed_after(u32 sym, u32 line) const { return sym < changes.size() && changes[sym].last > line; }
     // Whether the words of a function mean at the end of the file what they did at these lines, and the words that their macros
-    // lead to. Macros that only the function itself defines are forgotten before it is read again.
+    // lead to, and all groups of #if in it end in it. Macros that only the function itself defines are forgotten before it is read
+    // again.
     bool same_later(std::span<const Token> text, u32 first, u32 last) {
         Vec<u32> work;
         UnorderedSet<u32> seen;
-        for (const Token& t : text) {
-            const u32 sym = name_sym(t);
+        int depth = 0;
+        for (usize k = 0; k + 1 < text.size(); ++k) {
+            const u32 sym = name_sym(text[k]);
+            if (text[k].kind == Tok::Hash && text[k].line_start) {
+                const u32 name = name_sym(text[k + 1]);
+                const StringView d = name == ~0u ? StringView() : interner().name(name);
+                depth += d.starts_with("if") ? 1 : d == "endif" ? -1 : 0;
+                if (depth < 0 || !(d.starts_with("if") || d == "endif" || d == "define" || d == "undef" || (depth && d.starts_with("el")))) return false;
+            }
             if (sym == ~0u || !seen.insert(sym).second) continue;
             if (!changed_after(sym, first)) work.push_back(sym);
             else if (const Change& c = changes[sym]; c.had || c.first < first || c.last > last) return false;
             else own_macros.push_back(sym);
         }
+        if (depth) return false;
         const u32 counter = interner().intern("__COUNTER__");
         while (!work.empty())
             if (const Macro* m = macros.find(take_back(work)))

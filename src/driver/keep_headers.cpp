@@ -361,61 +361,6 @@ bool can_pause_at_end(StringView s, usize headers) {
         && !Ftl::sanitize.checks && find_word(s, "__builtin_COLUMN", 0) == StringView::npos && !marked(".front");
 }
 
-// A text without its comments and empty lines, and the directives in it. Closed: no comment or literal goes on after its end.
-// Good: only whole groups of #if, #define, #undef and #error.
-struct Plain {
-    bool closed = false, good = false, defines = false;
-    String text, directives;
-    Plain(StringView s) {
-        constexpr StringView blank = " \t\r\f\v";
-        auto goes_on = [&](StringView t, usize newline) {
-            const usize last = t.substr(0, newline).find_last_not_of(blank);
-            return last != StringView::npos && t[last] == '\\';
-        };
-        for (usize k = 0, e; k < s.size(); k = e) {
-            const char c = s[k];
-            e = k + 1;
-            if (c == '"' || c == '\'') {
-                if (c == '\'' && k && std::isxdigit(u8(s[k - 1]))) return;  // 1'000
-                while (e < s.size() && s[e] != c && s[e] != '\n') e += s[e] == '\\' ? 2 : 1;
-                if (e >= s.size() || s[e++] != c) return;
-            } else if (s.substr(k, 2) == "//") {
-                do e = s.find('\n', e);
-                while (e != StringView::npos && goes_on(s, e) && ++e);
-                if (e == StringView::npos) return;
-                continue;
-            } else if (const bool comment = s.substr(k, 2) == "/*"; comment || blank.contains(c)) {
-                if (comment && (e = s.find("*/", k + 2)) == StringView::npos) return;
-                if (comment) e += 2;
-                if (!text.empty() && text.back() != ' ' && text.back() != '\n') text += ' ';
-                continue;
-            } else if (c == '\n') {
-                if (text.ends_with(' ')) text.pop_back();
-                if (text.empty() || (text.back() == '\n' && !goes_on(text, text.size() - 1))) continue;
-            }
-            text += s.substr(k, e - k);
-        }
-        if (text.contains("%:") || s.contains("??=") || s.contains("??/")) return;
-        closed = true;
-        int depth = 0;
-        for (usize at = 0, end; at < text.size(); at = end) {
-            end = at;
-            do end = min(text.find('\n', end), text.size() - 1) + 1;
-            while (end < text.size() && goes_on(text, end - 1));
-            if (text[at] != '#') continue;
-            StringView word = StringView(text).substr(at + 1, end - at - 1);
-            if (word.starts_with(' ')) word.remove_prefix(1);
-            const bool own = word.starts_with("define") || word.starts_with("undef");
-            if (word.starts_with("if")) ++depth;
-            else if (word.starts_with("endif")) --depth;
-            else if (!own && !word.starts_with("error") && !(word.starts_with("el") && depth)) return;
-            if (depth < 0) return;
-            defines |= own, directives += word;
-        }
-        good = !depth && !text.contains("__has_include");
-    }
-};
-
 // The places of the functions in the text. Some get none and cannot change, as with a brace from a macro. But every line number
 // in the program has to be in one that can.
 void place_functions(Helper& h) {
@@ -426,8 +371,7 @@ void place_functions(Helper& h) {
     auto at = [&](SrcLoc l) { return l.line > first && l.line - first < lines.size() ? lines[l.line - first - 1] + l.col - 1 : s.size(); };
     for (HeaderPause::Function& f : h.functions) {
         const usize from = at({f.line, 1}), open = at(f.open), close = at(f.close);
-        if (from <= open && open < close && close < s.size() && s[open] == '{' && s[close] == '}'
-            && (!s.substr(from, close - from).contains('#') || Plain(s.substr(from, close - from)).good))
+        if (from <= open && open < close && close < s.size() && s[open] == '{' && s[close] == '}')
             f.from = from, f.body = open + 1, f.to = close + 1;
     }
     for (u32 l : h.line_uses) {
@@ -449,7 +393,7 @@ usize common(StringView a, StringView b) {
 }
 
 // Finds the functions that have other bodies in this text, for a pause at the end of the file, and those with other line
-// numbers. False if anything else is different but comments.
+// numbers. False if anything else is different, or a macro that the functions further down may use.
 bool find_edits(Helper& h, StringView now) {
     const StringView was = h.headers;
     h.edits.clear(), h.edited.clear();
@@ -462,6 +406,9 @@ bool find_edits(Helper& h, StringView now) {
         h.edits.push_back({h.edited.size(), h.edited.size() + body.size(), u32(isize(h.functions[k].line) + more), u32(k)});
         h.edited += body, h.edited += '\n';
     };
+    auto plain = [](StringView t) {
+        return !has_directive(t, "define") && !has_directive(t, "undef") && !t.contains("\\\n") && !t.contains("\\\r");
+    };
     // Where the new text goes on like the old one does from here.
     auto find = [&](usize from, usize to) {
         const StringView after = was.substr(from);
@@ -471,26 +418,18 @@ bool find_edits(Helper& h, StringView now) {
     };
     for (;;) {
         const usize same = common(was.substr(a), now.substr(b)), differ = a + same;
-        usize from = a;
         for (; k < n && h.functions[k].to <= differ; ++k)
-            if (h.functions[k].to) {
-                from = h.functions[k].to;
-                if (more && h.functions[k].has_line) add(text(h.functions[k]));
-            }
-        if (differ == was.size() && b + same == now.size()) return h.rest = h.edited, !unusual_words(h.edited);
-        const bool inside = k < n && differ >= h.functions[k].body;
-        const usize next = inside ? h.functions[k].to : k < n ? h.functions[k].from : was.size();
-        if (inside) from = h.functions[k].from;
-        const usize start = b + from - a, end = find(next, b + same);
+            if (more && h.functions[k].has_line) add(text(h.functions[k]));
+        if (differ == was.size() && b + same == now.size())
+            return h.rest = h.edited, !unusual_words(h.edited) && find_word(h.edited, "__has_include", 0) == StringView::npos;
+        if (k == n || differ < h.functions[k].body) return false;
+        const StringView then = text(h.functions[k]);
+        const usize start = b + h.functions[k].from - a, end = find(h.functions[k].to, b + same);
         if (end == StringView::npos) return false;
-        const StringView then = was.substr(from, next - from), body = now.substr(start, end - start);
-        const Plain x(then), y(body);
-        if (!x.closed || !y.closed) return false;
-        if (inside) {
-            if (!y.good || !body.ends_with('}') || ((x.defines || y.defines) && x.directives != y.directives)) return false;
-            add(body), ++k;
-        } else if (x.text != y.text || (end && now[end - 1] != '\n')) return false;
-        a = next, b = end, more += std::ranges::count(body, '\n') - std::ranges::count(then, '\n');
+        const StringView body = now.substr(start, end - start);
+        if (!plain(then) || !plain(body)) return false;
+        add(body);
+        a = h.functions[k++].to, b = end, more += std::ranges::count(body, '\n') - std::ranges::count(then, '\n');
     }
 }
 
