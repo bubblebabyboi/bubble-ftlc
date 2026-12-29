@@ -2,7 +2,7 @@
 
 ## bubble-ftlc
 
-Based on FTLC 0.5.2. The programs it writes do the same as upstream's, with the same optimizations. Most are identical, except
+Based on FTLC 0.5.3. The programs it writes do the same as upstream's, with the same optimizations. Most are identical, except
 that programs with tables of function pointers call through them [in a shorter way](speed.md#calls-through-tables-of-pointers),
 that a few functions of large programs [differ a little](speed.md#fewer-phis), and that the [header cache](command-line.md#the-header-cache) can change the order of functions and data.
 
@@ -82,7 +82,7 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
   "cannot write" when several runs of a program start at once just after it changed.
 - Fixed: about one helper in 15 ended with an internal error while it started, so the next compile was an ordinary one. The
   programs were right, only later.
-- Merged FTLC 0.4.27 to 0.5.2, with its new parser tables, preprocessor and arm64 optimizations. Everything in this list is
+- Merged FTLC 0.4.27 to 0.5.3, with its new parser tables, preprocessor and arm64 optimizations. Everything in this list is
   still there, or FTLC now does the same itself.
 - Quick tests on real programs, set up for every pull request.
 - New documentation.
@@ -90,6 +90,11 @@ that a few functions of large programs [differ a little](speed.md#fewer-phis), a
 [What makes it faster](speed.md) has the details.
 
 ## Upstream releases
+
+### 0.5.3 (2026-12-28)
+
+- More Linux library names: `close_range`, `mkdirat`, `fchmodat`, `preadv`, `pwritev`, `splice`, `sendfile`, `<linux/openat2.h>` and others.
+- Various bug fixes and performance improvements.
 
 ### 0.5.2 (2026-12-28)
 
