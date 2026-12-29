@@ -176,6 +176,7 @@ static int code(const std::string& ftlc, const std::string& language) {
         if (native.empty() || !run({native, "-O2", "src/tools/rv64_run.cpp", "-o", runner[0]}).ok()) return std::println("a native ftlc is needed for the simulator"), 2;
         run({runner[0], first}, "", first + ".out");
         bare = contents(first + ".out").contains("SLOP TEST");
+        runner.push_back("-e");
     }
     Args files = sources(from);
     if (bare) {
@@ -225,8 +226,8 @@ static int code(const std::string& ftlc, const std::string& language) {
         return a;
     };
     auto print = [&](const Args& before, const std::string& program) {
-        Args a = before;
-        a.push_back(program);
+        Args a{"/usr/bin/env", "TMPDIR=" + fs::path(program).parent_path().string()}; // no two of them write to the same place
+        append(a, before), a.push_back(program);
         int status = run(a, "", program + ".out", program + ".err").status;
         std::string text = contents(program + ".out");
         // Without an operating system the last line says how it ended.
