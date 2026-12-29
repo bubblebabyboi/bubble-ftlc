@@ -1059,6 +1059,26 @@ int Parser::hide_path(const StructDef* sd, const StructDef* to, u32 name) {
     return r == 1 && hides_base_fields(sd, name) ? 2 : r;
 }
 
+static void index_fields(StructDef* sd) {
+    static Mutex mutex;
+    Guard lock(mutex);
+    const ThinVec<Field>& fs = sd->fields;
+    if (sd->field_index_n == fs.size()) return;
+    usize cap = sd->field_index.size();
+    if (!sd->field_index_n || sd->field_index_n > fs.size() || cap < fs.size() * 2) {
+        cap = 16;
+        while (cap < fs.size() * 2) cap *= 2;
+        sd->field_index.assign(cap, 0);
+        sd->field_index_n = 0;
+    }
+    for (usize i = sd->field_index_n; i < fs.size(); ++i) {
+        usize h = (fs[i].name * 0x9E3779B1u) & (cap - 1);
+        while (sd->field_index[h] && fs[sd->field_index[h] - 1].name != fs[i].name) h = (h + 1) & (cap - 1);
+        if (!sd->field_index[h]) sd->field_index[h] = u32(i + 1);
+    }
+    __atomic_store_n(&sd->field_index_n, u32(fs.size()), __ATOMIC_RELEASE);
+}
+
 const Field* Parser::own_field(StructDef* sd, u32 name) {
     const ThinVec<Field>& fs = sd->fields;
     if (fs.size() < 8) {
@@ -1066,21 +1086,7 @@ const Field* Parser::own_field(StructDef* sd, u32 name) {
             if (f.name == name) return &f;
         return nullptr;
     }
-    if (sd->field_index_n != fs.size()) {
-        usize cap = sd->field_index.size();
-        if (!sd->field_index_n || sd->field_index_n > fs.size() || cap < fs.size() * 2) {
-            cap = 16;
-            while (cap < fs.size() * 2) cap *= 2;
-            sd->field_index.assign(cap, 0);
-            sd->field_index_n = 0;
-        }
-        for (usize i = sd->field_index_n; i < fs.size(); ++i) {
-            usize h = (fs[i].name * 0x9E3779B1u) & (cap - 1);
-            while (sd->field_index[h] && fs[sd->field_index[h] - 1].name != fs[i].name) h = (h + 1) & (cap - 1);
-            if (!sd->field_index[h]) sd->field_index[h] = u32(i + 1);
-        }
-        sd->field_index_n = u32(fs.size());
-    }
+    if (__atomic_load_n(&sd->field_index_n, __ATOMIC_ACQUIRE) != fs.size()) index_fields(sd);
     usize mask = sd->field_index.size() - 1;
     for (usize h = (name * 0x9E3779B1u) & mask; sd->field_index[h]; h = (h + 1) & mask)
         if (const Field& f = fs[sd->field_index[h] - 1]; f.name == name) return &f;

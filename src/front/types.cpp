@@ -250,12 +250,17 @@ void init() {
     float32x_type->alt = 3;
 }
 
+// Threads that parse bodies make types at the same time. What is made already is read without the lock.
+static Mutex type_mutex;
+
 Type* ptr(Type* base) {
-    if (base->ptr_cache) return base->ptr_cache;
+    if (Type* known = __atomic_load_n(&base->ptr_cache, __ATOMIC_ACQUIRE)) return known;
     Type* t = basic(TypeKind::Ptr, target_ptr_size);
     t->base = unqual(base);
     t->pcv = base->cv;
-    base->ptr_cache = t;
+    Guard lock(type_mutex);
+    if (base->ptr_cache) return base->ptr_cache;
+    __atomic_store_n(&base->ptr_cache, t, __ATOMIC_RELEASE);
     return t;
 }
 
@@ -280,8 +285,9 @@ static Vec<Type*>& open_arrays() {
     return open;
 }
 static void note_if_open(Type* a) {
-    if (!a->base->size && a->count > 0 && (a->base->is_struct() || a->base->kind == TypeKind::Array))
-        open_arrays().push_back(a);
+    if (a->base->size || a->count <= 0 || !(a->base->is_struct() || a->base->kind == TypeKind::Array)) return;
+    Guard lock(type_mutex);
+    open_arrays().push_back(a);
 }
 Type* qual(Type* t, u8 cv) {
     if (!cv || (t->cv & cv) == cv || t->kind == TypeKind::Ref || t->kind == TypeKind::Func) return t;
@@ -298,15 +304,20 @@ Type* qual(Type* t, u8 cv) {
     }
     Type* u = unqual(t);
     cv |= t->cv;
-    for (Type* q = u->quals; q; q = q->quals)
-        if (q->cv == cv) return q;
+    auto known = [&](Type* q) {
+        while (q && q->cv != cv) q = q->quals;
+        return q;
+    };
+    if (Type* q = known(__atomic_load_n(&u->quals, __ATOMIC_ACQUIRE))) return q;
+    Guard lock(type_mutex);
+    if (Type* q = known(u->quals)) return q;
     Type* q = arena().make<Type>();
     *q = *u;
     q->ptr_cache = nullptr;
     q->cv = cv;
     q->unq = u;
     q->quals = u->quals;
-    u->quals = q;
+    __atomic_store_n(&u->quals, q, __ATOMIC_RELEASE);
     return q;
 }
 
@@ -333,6 +344,7 @@ Type* array(Type* base, i64 count) {
     return t;
 }
 Type* complete_arrays() {
+    Guard lock(type_mutex);
     Type* big = nullptr;
     erase_if(open_arrays(), [&](Type* a) {
         if (!a->base->size) return false;
