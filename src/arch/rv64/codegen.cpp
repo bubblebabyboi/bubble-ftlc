@@ -777,6 +777,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         Inst* x = i->ops.empty() ? nullptr : i->ops[0];
         switch (i->op) {
             case Op::Add: {
+                if (skip_[x->id] == Fold::Page) return fold_reader(i, Fold::Address);
                 if (i->ty != Ty::I64 || x == i->ops[1] || i->ops[1]->op != Op::Const || !fits12(i->ops[1]->imm)) return;
                 if (skip_[x->id] != Fold::None && x->op != Op::Alloca) return;
                 if (std::ranges::all_of(users, [&](Inst* u) { return near(u) && mem_user(u, i); })) fold_reader(i, Fold::Address);
