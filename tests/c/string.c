@@ -16,6 +16,9 @@ EACH
 #undef X
 
 int main(void) {
+    void* volatile nothing = 0; // copies of nothing from and to nowhere, as an empty std::vector makes them
+    volatile size_t no_bytes = 0;
+    memcpy(nothing, nothing, no_bytes), memmove(nothing, nothing, no_bytes), memset(nothing, 1, no_bytes);
     for (int k = 0; k < 256; ++k) from[k] = 'A' + k * 7 % 26;
     for (int i = 0; i < 9; ++i)
         for (int j = 0; j < 9; ++j)

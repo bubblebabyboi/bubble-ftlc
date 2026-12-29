@@ -33,9 +33,6 @@ APART i64 distance(const T* p, const T* q) { return q - p; }
 APART void change(T* p, int n) { for (int k = 0; k < n; ++k) p[k] = p[k] + 1; }
 
 int main(void) {
-    void* volatile nothing = 0; // copies of nothing from and to nowhere, as an empty std::vector makes them
-    volatile size_t none = 0;
-    memcpy(nothing, nothing, none), memmove(nothing, nothing, none), memset(nothing, 1, none);
     struct Part parts[3] = {};
     for (int i = 0; i < COUNT(edge); ++i) {
         T v = (i8)edge[i];
