@@ -21,6 +21,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <algorithm>
 #include <initializer_list>
 #include <vector>
 
@@ -507,6 +508,8 @@ static i64 linux_errno() { // the numbers are Linux's up to 34, but for one
 static int at_folder(u64 v) { return int(v) == -100 ? AT_FDCWD : int(v); }
 
 static char self[PATH_MAX]; // where the simulator is
+struct Hole { u64 at, size; };
+static std::vector<Hole> holes; // what was unmapped, for the next map of the same size
 
 static void linux_call() {
     Thread& me = threads[now];
@@ -656,15 +659,19 @@ static void linux_call() {
         case 214: if (x[10] > brk_at) brk_at = x[10]; x[10] = brk_at; return;
         case 222: {
             u64 n = (x[11] + 4095) & ~u64{4095}, at = x[13] & 16 ? x[10] : (map_at + 0xFFFF) & ~u64{0xFFFF};
-            if (at + n >= room - 0x10000000) return void(x[10] = u64(-12));
-            if (x[13] & 16) memset(ram + at, 0, n);
+            const auto hole = std::ranges::find(holes, n, &Hole::size);
+            if (at + n >= room - 0x10000000 && hole == holes.end()) return void(x[10] = u64(-12));
+            if (x[13] & 16) memset(ram + at, 0, n), std::erase_if(holes, [&](Hole h) { return h.at < at + n && at < h.at + h.size; });
+            else if (hole != holes.end()) at = hole->at, *hole = holes.back(), holes.pop_back();
             else map_at = at + n;
             // A file is read; what is written to a shared one stays here.
             if (!(x[13] & 32) && pread(int(x[14]), ram + at, x[11], i64(x[15])) < 0) return result(-1);
             x[10] = at;
             return;
         }
-        case 215: memset(ram + x[10], 0, x[11] < u64{1} << 26 ? x[11] : 0); [[fallthrough]];
+        case 215:
+            if (x[11] < u64{1} << 26) memset(ram + x[10], 0, x[11]), holes.push_back({x[10], (x[11] + 4095) & ~u64{4095}});
+            [[fallthrough]];
         case 96: case 178: x[10] = u64(me.id); return;
         case 99: case 226: x[10] = 0; return;
         case 132: { // sigaltstack
