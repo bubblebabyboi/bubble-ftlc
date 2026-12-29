@@ -1076,6 +1076,14 @@ class Lowerer {
         l->boolean = t->kind == TypeKind::Bool;
         return l;
     }
+    // A load of p->x says how much of *p lies around x: if_convert() may read that much without asking.
+    static void note_struct(Inst* l, const Expr* e) {
+        if (l->op != Op::Load || e->kind != ExprKind::Member) return;
+        i64 off = 0;
+        for (; e->kind == ExprKind::Member; e = e->a) off += e->ival;
+        if (e->kind == ExprKind::Deref && off >= 0 && e->ty->size <= 4096 && u64(off) < e->ty->size)
+            l->imm = i64(StructAround{u32(off), u32(e->ty->size - u64(off))}.bits());
+    }
     void store_imm(const Type* t, Inst* base, i64 off, i64 v) {
         Inst* c = iconst(v, Ty::I32);
         store(t, offset(base, off), c, TbaaAny, false, 1);
@@ -3022,7 +3030,9 @@ class Lowerer {
                 if (e->kind == ExprKind::Member && e->bit_width) return bit_read(e, a);
                 if (ub_) [[unlikely]]
                     return ub_load(e, a);
-                return load(e->ty, a, tbaa_of(e, e->ty), vol_lvalue(e), lvalue_align(e));
+                Inst* l = load(e->ty, a, tbaa_of(e, e->ty), vol_lvalue(e), lvalue_align(e));
+                if constexpr (target_reads_ahead) note_struct(l, e);
+                return l;
             }
             case ExprKind::AddrOf:
                 if (e->vec_elem && ub_ && e->a->kind == ExprKind::Deref && !array_element(e->a) && san(SanNull))

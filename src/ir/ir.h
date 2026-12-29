@@ -233,6 +233,12 @@ struct alignas(64) Inst {
 };
 static_assert(sizeof(Inst) == 64, "Inst: one cache line");
 
+// Where target_reads_ahead: `imm` of a load from a struct, the bytes of the struct before its address and from there on.
+struct StructAround {
+    u32 before = 0, after = 0;
+    [[nodiscard]] u64 bits() const { return u64(before) | u64(after) << 32; }
+    static StructAround of(const Inst* load) { return {u32(load->imm), u32(u64(load->imm) >> 32)}; }
+};
 [[nodiscard]] inline bool is_prefetch(const Inst* i) { return i->op == Op::VMem && i->ops.size() == 1; }
 [[nodiscard]] inline AsmOp asm_kind(const Inst* i) { return asm_imm_kind(i->imm); }
 [[nodiscard]] inline i64 asm_arg(const Inst* i) { return asm_imm_arg(i->imm); }

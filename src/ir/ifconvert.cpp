@@ -60,12 +60,34 @@ Inst* select_offset(IRBuilder& ab, Inst* cond, Inst* vt, Inst* ve, const Block* 
     return ab.make(Op::FToSI, vt->ty, {ab.make(Op::FAdd, fty, {x, ab.select(cond, ct, ce)})});
 }
 
-bool is_arm(Block* b, Block* a, usize& count, usize max_insts, bool floats, bool wide) {
+// Whether memory that `l` reads is there for certain when the branch at the end of `a` goes to `other`: it is part of a struct that
+// is read at that moment or was before.
+bool reads_ahead(const Inst* l, const Block* a, const Block* other) {
+    if (l->op != Op::Load || !is_int_ty(l->mem)) return false;
+    const auto at = base_offset(l->ops[0]);
+    const i64 size = ty_size(l->mem);
+    if (at.base->op == Op::Alloca) return within(at.off, size, 0, at.base->imm);
+    auto shows = [&](const Block* b) {
+        return any_of(b->insts, [&](const Inst* i) {
+            if (i->op != Op::Load || i == l) return false;
+            const auto by = base_offset(i->ops[0]);
+            const StructAround room = StructAround::of(i);
+            return by.base == at.base && std::abs(by.off - at.off) <= 64 && within(at.off, size, by.off - room.before, i64(room.before) + room.after);
+        });
+    };
+    if (other && shows(other)) return true;
+    for (int steps = 0; steps < 4; ++steps, a = a->preds[0])
+        if (shows(a)) return true;
+        else if (a->preds.size() != 1) break;
+    return false;
+}
+
+bool is_arm(Block* b, Block* a, usize& count, usize max_insts, bool floats, bool wide, bool loads = false) {
     if (b->preds.size() != 1 || b->preds[0] != a || b->succs.size() != 1) return false;
     count = 0;
     for (Inst* i : b->insts) {
         if (i->op == Op::Br) continue;
-        if (!hoistable(i, floats, wide)) return false;
+        if (!hoistable(i, floats, wide) && !(loads && reads_ahead(i, a, a->succs[a->succs[0] == b]))) return false;
         if (i->op != Op::Const && i->op != Op::FConst) ++count;
     }
     return count <= max_insts;
@@ -296,8 +318,8 @@ bool blend_condition(const Inst* c, Ty ty) {
     return c->op >= Op::FEq && c->op <= Op::FGe && (c->ops[0]->ty == ty || c->ops[0]->ty == Ty::F64);
 }
 
-bool if_convert(Function& f, bool wide, bool floats, bool extremes) {
-    bool changed = !floats && !extremes && hoist_common_arm_code(f), depths = false;
+bool if_convert(Function& f, bool wide, bool floats, bool extremes, bool loads) {
+    bool changed = !floats && !extremes && !loads && hoist_common_arm_code(f), depths = false;
     for (usize bi = 0; bi < f.blocks.size(); ++bi) {
         Block* a = f.blocks[bi];
         Inst* br = a->terminator();
@@ -307,7 +329,7 @@ bool if_convert(Function& f, bool wide, bool floats, bool extremes) {
         if (t == e) continue;
         usize nt = 0, ne = 0;
         const ArmLimits& lim = br->unpredictable ? unpredictable_limits : arm_limits;
-        bool arm_t = is_arm(t, a, nt, lim.arm_insts, floats, wide), arm_e = is_arm(e, a, ne, lim.arm_insts, floats, wide);
+        bool arm_t = is_arm(t, a, nt, lim.arm_insts, floats, wide, loads), arm_e = is_arm(e, a, ne, lim.arm_insts, floats, wide, loads);
         Block* j = nullptr;
         Block* from_t = nullptr;
         Block* from_e = nullptr;
@@ -334,8 +356,10 @@ bool if_convert(Function& f, bool wide, bool floats, bool extremes) {
         if (floats && (!(arm_t && arm_e) || nt == 0 || ne == 0) && !br->unpredictable
             && !(nt + ne == 0 && score_update(j, br->ops[0], k_t, k_e)))
             continue;
-        if (!br->unpredictable && retested(a, br->ops[0])) continue;
+        if (!br->unpredictable && !loads && retested(a, br->ops[0])) continue;
         const Inst* c = br->ops[0];
+        // Whatever equals something seldom does, so that a branch over a load is guessed right.
+        if (loads && !(arm_t && arm_e) && nt + ne > 0 && !br->unpredictable && (c->op == Op::Eq || c->op == Op::Ne)) continue;
         auto keeps_extreme = [&](const Inst* phi) {
             return phi->op == Op::Phi && compares_pair(c, phi->ops[k_t], phi->ops[k_e]);
         };
