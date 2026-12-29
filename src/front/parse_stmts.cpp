@@ -1884,8 +1884,7 @@ Stmt* Parser::local_decl() {
         if (ds.is_typedef) {
             if (Expr* pre = freeze_vla_bounds(ty, dloc))
                 group->list().push_back(expr_stmt(pre, dloc));
-            if (cxx() && ds.align > ty->align && ty->kind != TypeKind::Void && ty->kind != TypeKind::Func)
-                ty = aligned_type(ty, ds.align);
+            ty = aligned_typedef(ty, ds.align);
             declare(name, EntryKind::Type, typedef_type(ty), c_const ? Entry::c_const_typedef : 0, dloc);
         } else if (ty->kind == TypeKind::Func) {
             if (!cxx() && is(Tok::LBrace)) fatal_unsupported(dloc, Unsupported::nested_functions);

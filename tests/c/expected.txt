@@ -438,6 +438,9 @@ status 0
 == overflow u64
 overflow b771d33429456157
 status 0
+== odd_shapes
+odd_shapes 342ce792bba680c4
+status 0
 == packed u16
 packed 880e40c7672e39be
 status 0
