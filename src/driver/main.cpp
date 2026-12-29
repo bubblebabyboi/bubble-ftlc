@@ -3786,6 +3786,8 @@ int main_on_large_stack(int argc, char** argv) {
         if (*helper_color) std::sscanf(helper_color + 1, "%d:%d", &KeepHeaders::unasked, &KeepHeaders::idle_before);
         unsetenv(KeepHeaders::helper_variable);
     }
+    const char* held = std::getenv(KeepHeaders::ordinary_variable);
+    if (held && !KeepHeaders::held(held)) return 1;
     bool keyed = false, keep = false;
     KeepHeaders::choose_mode(opt);
     if (KeepHeaders::serves(opt)) {
@@ -3794,7 +3796,8 @@ int main_on_large_stack(int argc, char** argv) {
         keyed = cache_key(opt, argc, argv, cfg, key, pack_key);
         keep = keyed && KeepHeaders::find_place(opt, cfg, key);
     }
-    if (helper && !keep) return 1;
+    if ((helper || held) && !keep) return 1;
+    if (held) return KeepHeaders::become_ordinary(), compile_main(opt);
     if (cache_cfg.enabled && (keyed || cache_key(opt, argc, argv, cache_cfg, key, pack_key))) {
         static CacheSession session;
         session.key = key;

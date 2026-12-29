@@ -49,6 +49,7 @@ constexpr usize max_watched = 64;
 constexpr double least_ms = 10, least_edited_ms = 3;
 constexpr usize max_memory = usize{512} << 20;
 constexpr const char* helper_variable = "FTLC_HEADER_HELPER";
+constexpr const char* ordinary_variable = "FTLC_HELD_COMPILE";
 constexpr usize max_text = usize{64} << 20;
 // A file up to this size is written at once.
 constexpr usize one_piece = 4096;
@@ -532,6 +533,7 @@ void report(HeaderPause& hp, const Vec<u64>& used) {
 struct Worker {
     pid_t pid = 0;
     int to = -1, from = -1;
+    bool ordinary = false;  // an ordinary compile, whose errors count
 };
 int go_ahead = -1, tell_done = -1;
 // What a new process says when all that is left is to write the output.
@@ -555,6 +557,13 @@ struct Go {
 // What only this process has looked at, after the fork: the one that waits cannot check it.
 Track::Recorder* own_inputs = nullptr;
 usize shared_inputs = 0;
+// In an ordinary compile that a helper has started: the version of the file that it is about.
+String held_version;
+bool read_that_version() {
+    return held_version.empty() || any_of(own_inputs->entries, [](const Track::Entry& e) {
+        return e.kind == Track::Read && e.path == input && e.value.starts_with(held_version);
+    });
+}
 
 #if defined(__APPLE__) && !defined(__FTLC__)
 // Whether the file can take the output's place and be what an ordinary compile writes there.
@@ -611,7 +620,8 @@ String before_output(InitList<StringView> parts, bool executable) {
     Go go{};
     if (!read_all(go_ahead, &go, sizeof go) || !go.ok) none(), _exit(not_now);
     umask(mode_t(go.mask));
-    if (own_inputs && ((go.begun && own_inputs->uncacheable) || !inputs_hold(*own_inputs, shared_inputs))) none(), _exit(not_now);
+    if (own_inputs && ((go.begun && own_inputs->uncacheable) || !read_that_version() || !inputs_hold(*own_inputs, shared_inputs)))
+        none(), _exit(not_now);
     go_ahead = -1;
     if (!made.empty() && !can_move(made, mode_t(go.mask))) none();
     return made;
@@ -663,6 +673,57 @@ void done(int status) {
     if (std::fflush(nullptr) != 0 || std::ferror(stderr)) status = not_now;
     if (u8 s = u8(status); tell_done >= 0) write_all(tell_done, &s, 1);
 }
+
+// The errors of a helper need not be those of an ordinary compile, or in the same order. So when a saved version has one, the
+// helper also starts an ordinary compile, and that waits with its messages until a command asks for them.
+void hold_errors() {
+    before_output({}, false);
+    done(1);
+}
+void become_ordinary() {
+    own_inputs = Track::recorder = &(new Helper)->own;
+    at_failed_end = hold_errors;
+}
+bool held(const char* v) {
+    char color = 0, version[33] = "";
+    if (std::sscanf(v, "%c:%d:%d:%32s", &color, &go_ahead, &tell_done, version) != 4) return false;
+    diag_set_color(color == '1' ? ColorMode::Always : ColorMode::Never);
+    held_version = version;
+    unsetenv(ordinary_variable);
+    signal(SIGPIPE, SIG_IGN);
+    return true;
+}
+#if defined(__APPLE__) && !defined(__FTLC__)
+bool ended_with_error(pid_t pid) {
+    siginfo_t how{};
+    return waitid(P_PID, id_t(pid), &how, WEXITED | WNOWAIT) == 0 && how.si_code == CLD_EXITED && how.si_status > 0
+        && how.si_status < cannot_serve;
+}
+Worker start_ordinary(const Hash128& whole) {
+    int p[2], back[2];
+    if (pipe(p) != 0) return {};
+    if (pipe(back) != 0) return close(p[0]), close(p[1]), Worker{};
+    String mark = String(ordinary_variable) + (diag_color() ? "=1:" : "=0:") + std::to_string(p[0]) + ":" + std::to_string(back[1]) + ":" + whole.hex();
+    Vec<char*> env, args(main_argv, main_argv + main_argc);
+    for (char** e = environ; *e; ++e) env.push_back(*e);
+    env.push_back(mark.data()), env.push_back(nullptr), args.push_back(nullptr);
+    posix_spawn_file_actions_t f;
+    posix_spawnattr_t at;
+    posix_spawn_file_actions_init(&f), posix_spawnattr_init(&at);
+    for (int n : {0, 1}) posix_spawn_file_actions_addopen(&f, n, "/dev/null", O_RDWR, 0);
+    for (int n : {2, p[0], back[1]}) posix_spawn_file_actions_addinherit_np(&f, n);
+    posix_spawnattr_setflags(&at, short(POSIX_SPAWN_CLOEXEC_DEFAULT));
+    Worker w{0, p[1], back[0], true};
+    const bool good = posix_spawn(&w.pid, self_exe(), &f, &at, args.data(), env.data()) == 0;
+    posix_spawnattr_destroy(&at), posix_spawn_file_actions_destroy(&f);
+    close(p[0]), close(back[1]);
+    if (!good) close(w.to), close(w.from), w = {};
+    return w;
+}
+#else
+bool ended_with_error(pid_t) { return false; }
+Worker start_ordinary(const Hash128&) { return {}; }
+#endif
 
 #if defined(__APPLE__) && !defined(__FTLC__)
 void warm_memory() {
@@ -1033,6 +1094,11 @@ void wait(HeaderPause&) {
                 // Ready to write, or at its end after an error.
                 saved_done = true;
                 if (check_ahead) examine(made_by(ahead.pid));
+                if ((p[2].revents & POLLHUP) && !ahead.ordinary && ended_with_error(ahead.pid)) {
+                    forget_saved();
+                    ahead = start_ordinary(saved_whole);
+                    saved_same = true, saved_done = false;
+                }
                 if (!next.pid && !make_worker(next, ahead)) return;
                 continue;
             }
@@ -1069,6 +1135,7 @@ void wait(HeaderPause&) {
             if (known) h.text = saved;
             if ((known || get_text()) && inputs_hold(rec)) {
                 int end = not_now;
+                bool counts = false;
                 // What was compiled when it was saved can be out of date where a new compile is not.
                 for (bool begun = known || (ahead.pid && saved == h.text);; begun = false) {
                     if (!begun) forget_saved();
@@ -1077,6 +1144,7 @@ void wait(HeaderPause&) {
                         return;
                     }
                     Worker& w = begun ? ahead : next;
+                    counts = w.ordinary;
                     if (!begun && !send(w, h.text, known ? saved_whole : hash128(bytes), true)) leave();
                     end = finish(w, c, {begun ? saved_same : same_choice(h.text), q.mask, begun});
                     if (end == 0 || !begun || end != not_now) {
@@ -1088,7 +1156,8 @@ void wait(HeaderPause&) {
                 words.resize(usize(max<off_t>(n, 0)));
                 if (n < 0 || pread(2, words.data(), words.size(), 0) != ssize_t(words.size())) answer.done = 0;
                 // The messages of a link come in the order of the files. An error counts when the ordinary compile has it too.
-                if ((end == 0 && link && !words.empty()) || (end > 0 && end < cannot_serve)) answer.done = 3;
+                if (counts && end >= 0 && end < cannot_serve) answer.status = u32(end), answer.done = 2;
+                else if ((end == 0 && link && !words.empty()) || (end > 0 && end < cannot_serve)) answer.done = 3;
                 if (answer.done == 3) words.clear();
                 answer.said = words.size();
                 forget_said();

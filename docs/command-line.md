@@ -126,8 +126,9 @@ A helper ends after 10 minutes without a command, and there are at most 4. One t
 depending on the headers. A disk with the project cannot be ejected while a helper is there. A change to a header, to the
 options or to the compiler is noticed, and the file is then compiled in the ordinary way.
 
-When a helper finds an error, the ordinary compile runs as well and has the last word, so a build with an error takes as
-long as without a helper.
+When a helper finds an error, the ordinary compile runs as well and has the last word. After a save the helper starts that one
+itself and keeps its messages, so they are often there when your command comes. Right after a save, a build with an error
+takes as long as without a helper.
 
 **The bytes can differ.** A program compiled from the header cache has the same optimizations and does the same, but its
 functions and data can be in another order, and so can the numbers in the names of unnamed types. In a `.o` file, only the
