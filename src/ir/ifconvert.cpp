@@ -318,6 +318,46 @@ bool blend_condition(const Inst* c, Ty ty) {
     return c->op >= Op::FEq && c->op <= Op::FGe && (c->ops[0]->ty == ty || c->ops[0]->ty == Ty::F64);
 }
 
+// `if (c) return x; return y;`: where both sides are short they meet in one return, and if_convert() can choose between the values.
+bool join_returns(Function& f) {
+    auto short_way = [](const Block* b) {
+        const Inst* r = b->terminator();
+        if (!r || r->op != Op::Ret || r->ops.size() != 1 || !is_int_ty(r->ops[0]->ty)) return false;
+        const bool shared = b->preds.size() != 1; // a copy of it is for this way alone
+        return b->insts.size() <= (shared ? 1 : arm_limits.arm_insts + 1)
+            && std::ranges::all_of(b->insts, [](const Inst* i) { return i->op == Op::Ret || hoistable(i); });
+    };
+    bool changed = false;
+    for (usize bi = 0; bi < f.blocks.size(); ++bi) {
+        Block* a = f.blocks[bi];
+        const Inst* br = a->terminator();
+        if (!br || br->op != Op::CondBr || a->succs[0] == a->succs[1] || !short_way(a->succs[0]) || !short_way(a->succs[1])) continue;
+        Block* j = f.new_block();
+        j->count = a->count;
+        Inst* v[2];
+        for (usize k = 0; k < 2; ++k) {
+            Block* way = a->succs[k];
+            v[k] = way->terminator()->ops[0];
+            if (way->preds.size() == 1) {
+                set_form(way->terminator(), Op::Br, {});
+            } else {
+                remove_pred(way, a);
+                way = f.new_block();
+                IRBuilder(f, way).make(Op::Br, Ty::None);
+                way->preds = {a};
+                a->succs.set(k, way);
+            }
+            way->succs = {j};
+            j->preds.push_back(way);
+        }
+        Inst* phi = IRBuilder(f, j).make(Op::Phi, v[0]->ty, {v[0], v[1]});
+        IRBuilder(f, j).make(Op::Ret, Ty::None, {phi});
+        changed = true;
+    }
+    if (changed) f.cfg_changed();
+    return changed;
+}
+
 bool if_convert(Function& f, bool wide, bool floats, bool extremes, bool loads) {
     bool changed = !floats && !extremes && !loads && hoist_common_arm_code(f), depths = false;
     for (usize bi = 0; bi < f.blocks.size(); ++bi) {
@@ -726,6 +766,7 @@ struct Recurrence {
         if (s->op != Op::Select || (s->ty != Ty::I32 && s->ty != Ty::I64)) return -1;
         const Inst* c = s->ops[0];
         if (!is_int_compare(c->op) || c->op == Op::Eq || c->op == Op::Ne || c->block != s->block) return -1;
+        if (target_has_int_min_max && compares_pair(c, s->ops[1], s->ops[2])) return -1;
         int side = -1;
         walk_operands<16, true>(c, [&](const Inst* x) {
             if (x->op == Op::Phi && in(x->block)) {
