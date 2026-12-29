@@ -355,6 +355,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         }
         if (GATED(loops, recognize_bit_loops(f, (isa_of(m.isa, f) & Popcnt) && !f.no_popcnt && !f.is_runtime)))
             checked_dominance(f, "bitloop"), clean();
+        if (target_has_clmul && GATED(loops, recognize_crc_loops(f))) checked_dominance(f, "crc loop"), clean();
         if (GATED(has_equality_chain(f), merge_equality_chains(f))) {
             simplify_cfg(f);
             eliminate_dead_code(f);

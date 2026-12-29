@@ -1701,6 +1701,11 @@ class FuncGen : public LoopSteps<FuncGen> {
         };
         u32 dbl = dbl_of(i->ty);
         switch (i->op) {
+            case Op::GOp: {
+                u32 a = R(x, S0), b = R(i->ops[1], S1), d = D(i, S0);
+                a_.ins(clmul(GOpKind(i->imm) == GOpKind::ClmulH, d, a, b));
+                return done(i, d);
+            }
             case Op::Bswap:
                 return ints([&](u32 d, u32 r) {
                     a_.ins(rev8(d, r));

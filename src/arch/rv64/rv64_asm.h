@@ -38,6 +38,7 @@ constexpr u32 alu(Alu op, bool w, u32 d, u32 a, u32 b) {
         {0x10, 2}, {0x10, 4}, {0x10, 6}, {0x24, 1}, {0x24, 5}, {0x34, 1}, {0x14, 1}, {7, 5}, {7, 7}};
     return r_type(w ? 0x3B : 0x33, t[u8(op)].f3, t[u8(op)].f7, d, a, b);
 }
+constexpr u32 clmul(bool high, u32 d, u32 a, u32 b) { return r_type(0x33, high ? 3 : 1, 5, d, a, b); }
 constexpr u32 add_uw(u32 d, u32 a, u32 b) { return r_type(0x3B, 0, 4, d, a, b); }
 
 constexpr u32 addi(u32 d, u32 a, i32 k) { return i_type(0x13, 0, d, a, k); }

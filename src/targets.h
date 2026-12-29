@@ -127,6 +127,7 @@ inline constexpr int target_vector_bits = per_arch(512, 128, 128, 0);
 inline constexpr bool target_has_mulh = per_arch(true, true, false, true);
 inline constexpr bool target_has_base_index_disp = per_arch(true, false, false, false);
 inline bool a64_lse = target_os_macos;
+inline constexpr bool target_has_clmul = per_arch(false, false, false, true); // GOpKind::Clmul and ClmulH
 inline constexpr bool target_has_fma = per_arch(true, true, false, true);
 inline constexpr bool target_fma_is_baseline = per_arch(false, true, false, true);
 inline constexpr bool target_popcnt_is_baseline = per_arch(false, true, true, true);
